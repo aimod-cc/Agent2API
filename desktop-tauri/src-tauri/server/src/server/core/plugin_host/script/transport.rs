@@ -65,9 +65,40 @@ pub(in crate::server::core::plugin_host) enum RequestBody {
     Multipart(reqwest::multipart::Form),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server::core::plugin_host) enum SubmissionFailureKind {
+    /// 宿主传输层已确认任何请求字节都未发出（发送前校验/建连/TLS/DNS/代理握手阶段失败）。
+    ConfirmedNotSent,
+    /// 请求可能已送达上游（已开始发送、等待响应头超时、等待中途被取消，或非建连阶段错误）。
+    SentOrUncertain,
+}
+
+#[derive(Debug)]
+pub(in crate::server::core::plugin_host) struct SubmissionOpenError {
+    pub error: proto::WireError,
+    pub kind: SubmissionFailureKind,
+}
+
+impl SubmissionOpenError {
+    fn not_sent(error: proto::WireError) -> Self {
+        Self { error, kind: SubmissionFailureKind::ConfirmedNotSent }
+    }
+
+    fn uncertain(error: proto::WireError) -> Self {
+        Self { error, kind: SubmissionFailureKind::SentOrUncertain }
+    }
+}
+
 pub(in crate::server::core::plugin_host) async fn open_body_with_policy(params: &Value, body: Option<RequestBody>,
     system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    open_with_client(params, body, None, system_proxy_when_unset, deadline).await
+    open_body_submission(params, body, system_proxy_when_unset, deadline)
+        .await
+        .map_err(|failure| failure.error)
+}
+
+pub(in crate::server::core::plugin_host) async fn open_body_submission(params: &Value, body: Option<RequestBody>,
+    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), SubmissionOpenError> {
+    open_with_client_classified(params, body, None, system_proxy_when_unset, deadline).await
 }
 
 // 客户端和期限都是宿主构造的类型化值，不能从插件 JSON 注入 DNS/代理/重定向/期限策略。
@@ -76,9 +107,9 @@ pub(in crate::server::core::plugin_host) async fn open_pinned(params: &Value, cl
     open_with_client(params, None, Some(client), false, deadline).await
 }
 
-pub(in crate::server::core::plugin_host) async fn open_pinned_body(params: &Value, body: Option<RequestBody>,
-    client: reqwest::Client, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    open_with_client(params, body, Some(client), false, deadline).await
+pub(in crate::server::core::plugin_host) async fn open_pinned_submission(params: &Value, body: Option<RequestBody>,
+    client: reqwest::Client, deadline: HttpDeadline) -> Result<(Value, HttpHandle), SubmissionOpenError> {
+    open_with_client_classified(params, body, Some(client), false, deadline).await
 }
 
 // 仅宿主可传整个冻结包装、原强执行占用和非Clone发送票；JSON不能替换它们。
@@ -93,40 +124,54 @@ where F: FnOnce(&reqwest::Request) -> Result<(), proto::WireError> + Send + 'sta
 
 async fn open_with_client(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
     system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    deadline.run(open_inner(params, body, pinned, system_proxy_when_unset, deadline)).await
+    open_with_client_classified(params, body, pinned, system_proxy_when_unset, deadline)
+        .await
+        .map_err(|failure| failure.error)
 }
 
-async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
-    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    deadline.check()?;
+async fn open_with_client_classified(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
+    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), SubmissionOpenError> {
+    deadline.check().map_err(SubmissionOpenError::not_sent)?;
+    deadline
+        .run_result(
+            open_inner_classified(params, body, pinned, system_proxy_when_unset, deadline),
+            || SubmissionOpenError::uncertain(HttpDeadline::error()),
+        )
+        .await
+}
+
+async fn open_inner_classified(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
+    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), SubmissionOpenError> {
+    deadline.check().map_err(SubmissionOpenError::not_sent)?;
     let sensitive = pinned.is_some();
     let url = params["url"]
         .as_str()
-        .ok_or_else(|| error("脚本请求缺少地址"))?;
-    let url = url::Url::parse(url).map_err(|_| error("脚本请求地址无效"))?;
+        .ok_or_else(|| SubmissionOpenError::not_sent(error("脚本请求缺少地址")))?;
+    let url = url::Url::parse(url).map_err(|_| SubmissionOpenError::not_sent(error("脚本请求地址无效")))?;
     if !matches!(url.scheme(), "https" | "http")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(error("脚本请求只允许不含账号信息的 HTTP 地址"));
+        return Err(SubmissionOpenError::not_sent(error("脚本请求只允许不含账号信息的 HTTP 地址")));
     }
     let client = match pinned {
         Some(client) => client,
         None => {
-            let proxy = proxy_for(&url, params)?;
-            egress::resolved_client(proxy.as_ref(), system_proxy_when_unset && !is_loopback(&url), "", &[]).map_err(error)?
+            let proxy = proxy_for(&url, params).map_err(SubmissionOpenError::not_sent)?;
+            egress::resolved_client(proxy.as_ref(), system_proxy_when_unset && !is_loopback(&url), "", &[])
+                .map_err(|msg| SubmissionOpenError::not_sent(error(msg)))?
         }
     };
-    deadline.check()?;
+    deadline.check().map_err(SubmissionOpenError::not_sent)?;
     let method = reqwest::Method::from_bytes(params["method"].as_str().unwrap_or("GET").as_bytes())
-        .map_err(|_| error("脚本请求方法无效"))?;
+        .map_err(|_| SubmissionOpenError::not_sent(error("脚本请求方法无效")))?;
     let mut request = client.request(method, url.clone());
     let multipart = matches!(body, Some(RequestBody::Multipart(_)));
     let mut sent_headers = Vec::new();
     if let Some(headers) = params["headers"].as_object() {
         if headers.len() > 128 {
-            return Err(error("脚本请求头过多"));
+            return Err(SubmissionOpenError::not_sent(error("脚本请求头过多")));
         }
         for (key, value) in headers {
             if multipart && key.eq_ignore_ascii_case("content-type") { continue; }
@@ -161,18 +206,18 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
         };
     } else if let Some(body) = params["body"].as_str() {
         if body.len() > 120 * 1024 * 1024 {
-            return Err(error("脚本请求体过大"));
+            return Err(SubmissionOpenError::not_sent(error("脚本请求体过大")));
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(body)
-            .map_err(|_| error("脚本请求体编码无效"))?;
-        deadline.check()?;
+            .map_err(|_| SubmissionOpenError::not_sent(error("脚本请求体编码无效")))?;
+        deadline.check().map_err(SubmissionOpenError::not_sent)?;
         if capture.is_some() {
             sent_body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         }
         request = request.body(bytes);
     }
-    deadline.check()?;
+    deadline.check().map_err(SubmissionOpenError::not_sent)?;
     if let Some(capture) = &capture {
         capture.reset_request(
             url.as_str(),
@@ -181,26 +226,37 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
             &sent_body,
         );
     }
-    let handle = lifecycle::register(params, deadline, capture.clone(), sensitive, system_proxy_when_unset)?;
+    let handle = lifecycle::register(params, deadline, capture.clone(), sensitive, system_proxy_when_unset)
+        .map_err(SubmissionOpenError::not_sent)?;
     let download = &handle.download;
-    let mut guard = download.wait(download.response.lock()).await?;
+    let mut guard = download.wait(download.response.lock()).await
+        .map_err(SubmissionOpenError::not_sent)?;
     let timeout = crate::server::config::timeout_settings()
         .headers_ms()
         .clamp(1000, 600_000);
-    let response = download.wait(tokio::time::timeout(Duration::from_millis(timeout), request.send())).await?
+    let response = download.wait(tokio::time::timeout(Duration::from_millis(timeout), request.send())).await
+        .map_err(SubmissionOpenError::uncertain)?
         .map_err(|_| {
             if let Some(trace) = &download.usage_trace {
                 trace.failed(crate::server::core::usage_query::network::FailureKind::RequestTimeout,
                     "连接或等待响应头超时");
             }
-            proto::WireError::with_code("脚本上游连接等待超时", "timeout")
+            SubmissionOpenError::uncertain(proto::WireError::with_code("脚本上游连接等待超时", "timeout"))
         })?
         .map_err(|failure| {
+            // reqwest::Error::is_connect / is_builder 仅在请求报文未写出任何字节到已建立连接之前出现；
+            // 其余发送中或等待响应头阶段错误均保持 SentOrUncertain。
+            let confirmed_not_sent = failure.is_connect() || failure.is_builder();
             if let (Some(trace), Some(kind)) = (&download.usage_trace,
                 crate::server::core::usage_query::network::classify(&failure, false)) {
                 trace.failed(kind, &egress::describe_error_detail(&failure));
             }
-            if sensitive { error("受控账号服务器连接失败") } else { error(egress::describe_error_detail(&failure)) }
+            let wire = if sensitive { error("受控账号服务器连接失败") } else { error(egress::describe_error_detail(&failure)) };
+            if confirmed_not_sent {
+                SubmissionOpenError::not_sent(wire)
+            } else {
+                SubmissionOpenError::uncertain(wire)
+            }
         })?;
     if let Some(trace) = &download.usage_trace { trace.response(response.status().as_u16()); }
     if let Some(trace_id) = params["trace"].as_str() {
@@ -225,9 +281,9 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
     }).collect();
     let result = json!({ "id": handle.id(), "status": response.status().as_u16(), "headers": headers,
         "headers_raw": headers_raw, "url": response.url().as_str() });
-    download.check()?;
+    download.check().map_err(SubmissionOpenError::uncertain)?;
     *guard = Some(response);
-    download.check()?;
+    download.check().map_err(SubmissionOpenError::uncertain)?;
     drop(guard);
     Ok((result, handle))
 }
@@ -400,7 +456,10 @@ pub fn convert(params: &Value) -> Result<Value, proto::WireError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{convert, io_read_failure_kind, open_body_with_policy, HttpDeadline};
+    use super::{
+        convert, io_read_failure_kind, open_body_with_policy, open_pinned_submission,
+        HttpDeadline, SubmissionFailureKind,
+    };
     use serde_json::json;
 
     /// 回归：chat 协议的 `body` 不是对象时回 `bad_params`，而不是按 key 写入。
@@ -491,5 +550,94 @@ mod tests {
             let error = std::io::Error::new(kind, "Authorization: secret");
             assert_eq!(io_read_failure_kind(&error), expected, "{kind:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn open_pinned_submission_refused_connect_is_confirmed_not_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let params = json!({
+            "id": "open-connect-refused",
+            "method": "POST",
+            "url": format!("http://{address}/api/v2/chat/completions"),
+            "provider": "codearts",
+        });
+        let client = reqwest::Client::new();
+        let failure = open_pinned_submission(&params, None, client, HttpDeadline::default())
+            .await
+            .err()
+            .expect("已关闭端口建连必须失败");
+        assert_eq!(failure.kind, SubmissionFailureKind::ConfirmedNotSent);
+    }
+
+    #[tokio::test]
+    async fn open_pinned_submission_disconnect_after_request_write_is_sent_or_uncertain() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncReadExt;
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0, "测试需要确认请求头已写出到服务端后再断开");
+                request.extend_from_slice(&buf[..read]);
+            }
+            drop(socket);
+        });
+
+        let params = json!({
+            "id": "open-disconnect-after-send",
+            "method": "POST",
+            "url": format!("http://{address}/api/v2/chat/completions"),
+            "provider": "codearts",
+        });
+        let client = reqwest::Client::new();
+        let failure = open_pinned_submission(&params, None, client, HttpDeadline::default())
+            .await
+            .err()
+            .expect("请求已写出但服务端未返回响应头就断开必须报错");
+        assert_eq!(failure.kind, SubmissionFailureKind::SentOrUncertain);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn open_pinned_submission_deadline_during_headers_wait_is_sent_or_uncertain() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (_release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncReadExt;
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buf[..read]);
+            }
+            let _ = seen_tx.send(());
+            let _ = release_rx.await;
+        });
+
+        let params = json!({
+            "id": "open-headers-deadline",
+            "method": "POST",
+            "url": format!("http://{address}/api/v2/chat/completions"),
+            "provider": "codearts",
+        });
+        let client = reqwest::Client::new();
+        let deadline = HttpDeadline::at(tokio::time::Instant::now() + std::time::Duration::from_millis(80));
+        let failure = open_pinned_submission(&params, None, client, deadline)
+            .await
+            .err()
+            .expect("等待响应头超时必须失败");
+        let _ = seen_rx.await;
+        assert_eq!(failure.kind, SubmissionFailureKind::SentOrUncertain);
+        drop(server);
     }
 }

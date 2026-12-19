@@ -471,9 +471,9 @@ impl Context {
                         let body = super::http::body(self, &params, deadline)?;
                         deadline.check()?;
                         self.guard_http_submission(&params)?;
-                        let opened = script::open_pinned_body(&params, body, client, deadline.cap_at(self.call_deadline)).await;
+                        let opened = script::open_pinned_submission(&params, body, client, deadline.cap_at(self.call_deadline)).await;
                         self.finish_http_submission(&opened);
-                        let (result, handle) = opened?;
+                        let (result, handle) = opened.map_err(|failure| failure.error)?;
                         return self.keep_http(result,handle,deadline);
                     }
                     let body = super::http::body(self, &params, deadline)?;
@@ -499,11 +499,11 @@ impl Context {
                     deadline.check()?;
                     self.guard_http_submission(&params)?;
                     let opened = match direct_pinned {
-                        Some(client) => script::open_pinned_body(&params, body, client, deadline).await,
-                        None => script::open_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await,
+                        Some(client) => script::open_pinned_submission(&params, body, client, deadline).await,
+                        None => script::open_body_submission(&params, body, self.system_proxy_when_unset, deadline).await,
                     };
                     self.finish_http_submission(&opened);
-                    let (result, handle) = opened?;
+                    let (result, handle) = opened.map_err(|failure| failure.error)?;
                     self.keep_http(result, handle, deadline)
                 }
             }

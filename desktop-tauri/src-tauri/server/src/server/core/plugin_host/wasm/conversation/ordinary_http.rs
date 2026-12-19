@@ -23,28 +23,21 @@ use crate::server::core::plugin_host::wasm::context::{Context, Shared};
 impl Context {
     pub(in crate::server::core::plugin_host::wasm) fn finish_http_submission(
         &mut self,
-        result: &Result<(Value, crate::server::core::plugin_host::script::HttpHandle), proto::WireError>,
+        result: &Result<
+            (Value, crate::server::core::plugin_host::script::HttpHandle),
+            crate::server::core::plugin_host::script::SubmissionOpenError,
+        >,
     ) {
         let Some(call) = self.conversation.as_ref() else { return };
         let Ok(state) = call.signal.state.lock() else { return };
         if !state.http_submission { return; }
         drop(state);
-        if let Ok((value, handle)) = result.as_ref() {
-            if value["status"].as_u64().is_some_and(|status| is_safe_http_rejection(status as u16)) {
-                call.preparation.confirm_unsubmitted_http_rejection();
-                return;
-            }
-            if let Some(observer) = HttpRejectionObserver::for_response(
-                &self.shared.options.provider,
-                handle.id(),
-                value,
-                call.preparation.clone(),
-            ) {
-                self.http_rejection = Some(observer);
-                return;
-            }
-        }
-        call.preparation.lock_permanent_replay_block();
+        settle_http_submission(
+            &self.shared.options.provider,
+            &call.preparation,
+            &mut self.http_rejection,
+            result,
+        );
     }
 
     pub(in crate::server::core::plugin_host::wasm) fn attach_http_rejection_observer(
@@ -109,7 +102,9 @@ impl Context {
         }
         if let Some(call) = self.conversation.as_ref() {
             call.revoke_workbuddy_retry();
-            call.preparation.lock_permanent_replay_block();
+            call.preparation.lock_permanent_replay_block_with_reason(
+                "已开始接收上游响应流，保持不可重放，不重发不换号",
+            );
         }
     }
 
@@ -239,6 +234,127 @@ pub(in crate::server::core::plugin_host::wasm) fn is_safe_http_rejection(status:
     matches!(status, 400 | 401 | 402 | 403 | 404 | 409 | 413 | 422 | 429 | 501 | 503 | 507)
 }
 
+fn settle_http_submission(
+    provider: &str,
+    preparation: &crate::server::core::upstream::replay_guard::PreparationRef,
+    http_rejection: &mut Option<HttpRejectionObserver>,
+    result: &Result<
+        (Value, crate::server::core::plugin_host::script::HttpHandle),
+        crate::server::core::plugin_host::script::SubmissionOpenError,
+    >,
+) {
+    match result {
+        Ok((value, handle)) => {
+            if value["status"].as_u64().is_some_and(|status| is_safe_http_rejection(status as u16)) {
+                preparation.confirm_unsubmitted_http_rejection();
+                return;
+            }
+            if let Some(observer) = HttpRejectionObserver::for_response(
+                provider,
+                handle.id(),
+                value,
+                preparation.clone(),
+            ) {
+                *http_rejection = Some(observer);
+                return;
+            }
+            preparation.lock_permanent_replay_block_with_reason(
+                "已收到上游非安全拒收状态，无法确认未受理；保持不可重放，不重发不换号",
+            );
+        }
+        Err(failure)
+            if failure.kind
+                == crate::server::core::plugin_host::script::SubmissionFailureKind::ConfirmedNotSent =>
+        {
+            preparation.confirm_unsubmitted_before_send();
+        }
+        Err(_) => {
+            preparation.lock_permanent_replay_block_with_reason(
+                "请求在发送或等待上游响应阶段失败，无法确认未提交；保持不可重放，不重发不换号",
+            );
+        }
+    }
+}
+
 fn invalid() -> proto::WireError {
     proto::WireError::with_code("Tabbit 消息提交地址或方法格式无效", "bad_params")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settle_http_submission;
+    use crate::server::core::plugin_host::script::{open_pinned_submission, HttpDeadline};
+    use crate::server::core::upstream::replay_guard::ReplayError;
+    use crate::server::core::upstream::usage::RequestTelemetry;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn settle_http_submission_unlocks_connect_failure_and_locks_post_send_disconnect() {
+        // 1. 确认未发出（端口未监听 / 建连被拒）→ 租约关闭后放行外层重试与换号
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+
+        let telemetry = RequestTelemetry::new();
+        let guard = telemetry.replay_guard().clone();
+        let lease = guard.open_call().unwrap();
+        let prep = lease.preparation();
+        prep.freeze().unwrap();
+        let mut observer = None;
+        let refused = open_pinned_submission(
+            &json!({
+                "id": "ordinary-connect-refused",
+                "method": "POST",
+                "url": format!("http://{closed_addr}/api/v2/chat/completions"),
+                "provider": "codearts",
+            }),
+            None,
+            reqwest::Client::new(),
+            HttpDeadline::default(),
+        )
+        .await;
+        settle_http_submission("codearts", &prep, &mut observer, &refused);
+        lease.close();
+        assert!(!guard.blocked(), "建连阶段确认未提交后必须允许后续重试或换号");
+
+        // 2. 已写出请求头后连接断开（结果不确定）→ 保持永久不可重放并记录依据
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncReadExt;
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let read = socket.read(&mut buf).await.unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buf[..read]);
+            }
+            drop(socket);
+        });
+
+        let lease2 = guard.open_call().unwrap();
+        let prep2 = lease2.preparation();
+        prep2.freeze().unwrap();
+        let mut observer2 = None;
+        let disconnected = open_pinned_submission(
+            &json!({
+                "id": "ordinary-post-send-disconnect",
+                "method": "POST",
+                "url": format!("http://{addr}/api/v2/chat/completions"),
+                "provider": "codearts",
+            }),
+            None,
+            reqwest::Client::new(),
+            HttpDeadline::default(),
+        )
+        .await;
+        settle_http_submission("codearts", &prep2, &mut observer2, &disconnected);
+        lease2.close();
+        server.await.unwrap();
+
+        assert!(guard.blocked(), "已写出请求但结果不确定必须永久锁死重放");
+        assert_eq!(guard.open_call().err(), Some(ReplayError::Blocked));
+        assert!(guard.block_reason().is_some_and(|reason| reason.contains("发送或等待上游响应阶段失败")));
+    }
 }

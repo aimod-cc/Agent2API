@@ -31,6 +31,7 @@ pub(crate) struct ReplayGuard {
 struct State {
     blocked: bool,
     permanent_block: bool,
+    block_reason: Option<&'static str>,
     last_generation: u64,
     active_generation: Option<u64>,
     frozen_generation: Option<u64>,
@@ -44,6 +45,7 @@ impl ReplayGuard {
             state: Mutex::new(State {
                 blocked: false,
                 permanent_block: false,
+                block_reason: None,
                 last_generation: 0,
                 active_generation: None,
                 frozen_generation: None,
@@ -58,6 +60,15 @@ impl ReplayGuard {
         match self.lock() {
             Ok(state) => state.blocked || state.permanent_block,
             Err(_) => true,
+        }
+    }
+
+    /// 供请求详情记录禁止重放的具体宿主依据；未禁止时返回 None。
+    pub(crate) fn block_reason(&self) -> Option<&'static str> {
+        match self.lock() {
+            Ok(state) if state.blocked || state.permanent_block => state.block_reason,
+            Ok(_) => None,
+            Err(_) => Some("重放保护锁状态异常，已永久禁止重放"),
         }
     }
 
@@ -79,6 +90,7 @@ impl ReplayGuard {
         };
         state.last_generation = generation;
         state.active_generation = Some(generation);
+        state.block_reason = None;
         state.frozen_generation = None;
         state.rejection_verified_generation = None;
         Ok(CallLease { request: Arc::clone(self), generation })
@@ -94,6 +106,7 @@ impl ReplayGuard {
                 // 否则保持永久禁止重放，不从插件侧恢复发送资格。
                 if !state.permanent_block && state.rejection_verified_generation == Some(generation) {
                     state.blocked = false;
+                    state.block_reason = None;
                 } else {
                     state.permanent_block = true;
                 }
@@ -185,6 +198,16 @@ impl PreparationRef {
     /// 仅供宿主 HTTP 层调用：当单次出站明确收到「未开始流、未受理任务」的 HTTP 拒绝状态码时标记，
     /// 允许本轮租约撤销后释放跨账号/重试资格。
     pub(crate) fn confirm_unsubmitted_http_rejection(&self) {
+        self.mark_unsubmitted_verified();
+    }
+
+    /// 仅供宿主 HTTP 层调用：当宿主传输层在任何请求字节发出前失败（建连/TLS/DNS/代理握手等），
+    /// 确认未向上游提交，允许本轮租约撤销后释放同账号重试与跨账号换号资格。
+    pub(crate) fn confirm_unsubmitted_before_send(&self) {
+        self.mark_unsubmitted_verified();
+    }
+
+    fn mark_unsubmitted_verified(&self) {
         if let Ok(mut state) = self.request.lock() {
             if !state.permanent_block
                 && state.active_generation == Some(self.generation)
@@ -212,6 +235,16 @@ impl PreparationRef {
         if let Ok(mut state) = self.request.lock() {
             state.blocked = true;
             state.permanent_block = true;
+            state.rejection_verified_generation = None;
+        }
+    }
+
+    /// 永久锁死当前请求的重放资格并记录宿主判定依据（仅限静态可读说明）。
+    pub(crate) fn lock_permanent_replay_block_with_reason(&self, reason: &'static str) {
+        if let Ok(mut state) = self.request.lock() {
+            state.blocked = true;
+            state.permanent_block = true;
+            state.block_reason.get_or_insert(reason);
             state.rejection_verified_generation = None;
         }
     }
@@ -261,6 +294,29 @@ mod tests {
         prep.revoke_unsubmitted_http_rejection();
         lease.close();
         assert!(guard.blocked());
+        assert_eq!(guard.open_call().err(), Some(ReplayError::Blocked));
+    }
+
+    #[test]
+    fn unsubmitted_before_send_releases_outer_replay_while_sent_or_uncertain_locks_with_reason() {
+        let guard = Arc::new(ReplayGuard::new());
+        let lease = guard.open_call().expect("首次开启调用应成功");
+        let prep = lease.preparation();
+
+        assert_eq!(prep.freeze(), Ok(()));
+        prep.confirm_unsubmitted_before_send();
+        lease.close();
+        assert!(!guard.blocked(), "确认未发出请求后应放行外层重试与换号");
+        assert_eq!(guard.block_reason(), None);
+
+        let retry_lease = guard.open_call().expect("释放后应允许开启下一轮重试调用");
+        let retry_prep = retry_lease.preparation();
+        assert_eq!(retry_prep.freeze(), Ok(()));
+        let reason = "请求在发送或等待上游响应阶段失败，无法确认未提交；保持不可重放，不重发不换号";
+        retry_prep.lock_permanent_replay_block_with_reason(reason);
+        retry_lease.close();
+        assert!(guard.blocked(), "结果不确定时必须永久锁死重放");
+        assert_eq!(guard.block_reason(), Some(reason));
         assert_eq!(guard.open_call().err(), Some(ReplayError::Blocked));
     }
 }

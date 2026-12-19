@@ -44,9 +44,22 @@ impl HttpDeadline {
     }
 
     pub async fn run<T>(self, work: impl Future<Output = Result<T, proto::WireError>>) -> Result<T, proto::WireError> {
-        let result = self.run_until(work).await;
+        self.run_result(work, Self::error).await
+    }
+
+    pub async fn run_result<T, E>(self, work: impl Future<Output = Result<T, E>>, on_timeout: impl Fn() -> E) -> Result<T, E> {
+        if self.check().is_err() {
+            return Err(on_timeout());
+        }
+        let result = tokio::select! {
+            biased;
+            _ = self.elapsed() => Err(on_timeout()),
+            result = work => result,
+        };
         // 同步准备/序列化可能在一次 poll 内跨过期限，不能只依赖计时器唤醒。
-        self.check()?;
+        if self.check().is_err() {
+            return Err(on_timeout());
+        }
         result
     }
 

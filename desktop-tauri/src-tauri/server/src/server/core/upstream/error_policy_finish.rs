@@ -52,6 +52,21 @@ pub(super) fn forget_sticky(
     }
 }
 
+pub(super) fn blocked_reason(telemetry: &super::usage::RequestTelemetry) -> Option<&'static str> {
+    if telemetry.response_started() {
+        Some("响应已开始，未重放；只记录原账号的恢复时间")
+    } else if telemetry.replay_guard().blocked() {
+        Some(
+            telemetry
+                .replay_guard()
+                .block_reason()
+                .unwrap_or("已进入不可重放状态，只记录账号状态，不重发不换号"),
+        )
+    } else {
+        None
+    }
+}
+
 pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_>, providers: &[&str], keys: &rotate::CooldownKeys<'_>,
     target: &RouteTarget, error: &mut GatewayError, tried: &mut Vec<String>, switches_left: &mut usize, switch_total: usize,
     sticky: StickyContext<'_>) -> bool {
@@ -63,14 +78,7 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
     let decision = error.routing_error.clone().unwrap_or_else(|| error_policy::for_error_with(&ctx.error_policy, &target.provider, &model, error, false));
     error_policy::attach(error, &decision);
     let replay_or_started = ctx.telemetry.replay_guard().blocked() || ctx.telemetry.response_started();
-    let blocked_reason = if ctx.telemetry.response_started() {
-        Some("响应已开始，未重放；只记录原账号的恢复时间")
-    } else if ctx.telemetry.replay_guard().blocked() {
-        Some("已进入不可重放状态，只记录账号状态，不重发不换号")
-    } else {
-        None
-    };
-    error_policy::note(ctx.telemetry, &decision, blocked_reason);
+    error_policy::note(ctx.telemetry, &decision, blocked_reason(ctx.telemetry));
     if decision.hard_stop || ctx.telemetry.is_cancelled() { return false; }
     if let Some(account) = target.account_id.as_deref() {
         if decision.deprioritizes() {

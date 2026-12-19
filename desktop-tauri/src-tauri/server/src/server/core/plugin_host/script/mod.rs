@@ -55,8 +55,10 @@ pub(super) use trace::{
     register as register_trace,
 };
 pub(super) use transport::{
-    clear as clear_transport, close as close_http, convert as convert_request, open, open_body_with_policy, open_frozen_once, open_pinned, open_pinned_body, RequestBody,
-    read as read_http, resolve_proxy, HttpDeadline, HttpHandle,
+    clear as clear_transport, close as close_http, convert as convert_request, open, open_body_submission,
+    open_body_with_policy, open_frozen_once, open_pinned, open_pinned_submission, RequestBody,
+    read as read_http, resolve_proxy, HttpDeadline, HttpHandle, SubmissionFailureKind,
+    SubmissionOpenError,
 };
 
 pub const HOST_ID: &str = "agent2api-script-host";
