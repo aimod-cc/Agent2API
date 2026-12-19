@@ -20,6 +20,7 @@ pub async fn verification(State(state): State<ServerState>, body: Bytes) -> Resp
         Err(error) => return management_error(400, error.message),
     };
     let complete = match payload.get("action").and_then(Value::as_str) {
+        Some("pending") => return ok_json(json!({ "targets": bridge::waiting_targets() })),
         Some("poll") => false,
         Some("complete") => true,
         _ => return management_error(400, "领取验证操作无效"),
