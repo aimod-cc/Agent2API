@@ -26,6 +26,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 use crate::server::core::billing::{WorkbuddyActivity, BillingError};
+use crate::server::core::account_store::AccountStore;
 use crate::server::errors::GatewayError;
 use crate::server::http::ok_json;
 use crate::server::logging;
@@ -112,30 +113,23 @@ pub async fn get_keepalive() -> Response {
     ok_json(crate::server::core::billing::keepalive::state())
 }
 
-fn resolve_daily_activity_account(state: &ServerState, raw_id: &str) -> Result<(String, Value, String), Response> {
+fn resolve_daily_activity_account(
+    store: &AccountStore,
+    raw_id: &str,
+) -> Result<(String, Value, String), Response> {
     let id = raw_id.trim().to_string();
     if id.is_empty() {
         return Err(GatewayError::with_status(400, "缺少账号 id").into_response());
     }
-    let account = state
-        .store()
-        .list_accounts()
-        .get("accounts")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .find(|account| account.get("id").and_then(Value::as_str) == Some(id.as_str()))
-        })
-        .cloned();
-    let Some(account) = account else {
+    // 按 id 从选路缓存里取，不整表读、不进账号库的锁（签到中心会同时发一批「按账号」的请求）。
+    let Some(account) = store.cached_public_account(&id) else {
         return Err(GatewayError::with_status(404, "账号不存在").into_response());
     };
     let provider = account.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
     if !crate::server::core::plugin_host::supports_daily_activity(&provider) {
         return Err(GatewayError::with_status(400, "该账号所属提供商不支持每日活跃任务").into_response());
     }
-    if state.store().plugin_account(&id).is_none() && state.store().get_session_by_id(&id).is_none() {
+    if store.plugin_account(&id).is_none() && store.get_session_by_id(&id).is_none() {
         return Err(GatewayError::with_status(400, "没有可用凭证").into_response());
     }
     let name = account
@@ -161,7 +155,7 @@ pub async fn run_activity(State(state): State<ServerState>, body: Bytes) -> Resp
         }
     };
     let raw_id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-    let (id, name, provider) = match resolve_daily_activity_account(&state, raw_id) {
+    let (id, name, provider) = match resolve_daily_activity_account(state.store(), raw_id) {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
@@ -209,7 +203,7 @@ pub async fn activity_status(
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Response {
     let raw_id = params.get("id").map(String::as_str).unwrap_or("");
-    let (id, _, provider) = match resolve_daily_activity_account(&state, raw_id) {
+    let (id, _, provider) = match resolve_daily_activity_account(state.store(), raw_id) {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
@@ -228,7 +222,7 @@ pub async fn reset_activity(State(state): State<ServerState>, body: Bytes) -> Re
         }
     };
     let raw_id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-    let (id, _, provider) = match resolve_daily_activity_account(&state, raw_id) {
+    let (id, _, provider) = match resolve_daily_activity_account(state.store(), raw_id) {
         Ok(resolved) => resolved,
         Err(response) => return response,
     };
@@ -276,5 +270,35 @@ pub async fn save_keepalive(body: Bytes) -> Response {
     match crate::server::core::billing::keepalive::set_models(&raw, api_key_id) {
         Ok(_) => ok_json(crate::server::core::billing::keepalive::state()),
         Err(message) => GatewayError::new(message).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::resolve_daily_activity_account;
+    use crate::server::db::test_temp;
+
+    #[test]
+    fn daily_activity_refuses_an_empty_id_and_an_unknown_account() {
+        let (_db, store, _id) = test_temp::store_with_account("daily-activity-account");
+        assert_eq!(resolve_daily_activity_account(&store, "  ").err().map(|response| response.status().as_u16()), Some(400));
+        assert_eq!(resolve_daily_activity_account(&store, "no-such-account").err().map(|response| response.status().as_u16()), Some(404));
+    }
+
+    /// 「账号不存在」这一步不该等账号库的锁，也不该把整张账号表读出来。
+    ///
+    /// 以前这里在 `list_accounts()` 里逐条找：每来一条请求就把全部账号读出来解码一遍，
+    /// 而且要抢账号库的锁。签到中心一页会同时发一批，账号多的部署上内存被顶穿。
+    #[test]
+    fn an_unknown_account_is_refused_while_the_store_lock_is_held() {
+        let (_db, store, _id) = test_temp::store_with_account("daily-activity-lock");
+        let (locked, release, done) = test_temp::hold_store_lock(&store);
+        locked.recv_timeout(Duration::from_secs(5)).expect("另一个线程应当拿到锁");
+        let refused = resolve_daily_activity_account(&store, "no-such-account").err().map(|response| response.status().as_u16());
+        let _ = release.send(());
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)), Ok(true), "找不到账号的判定不该等账号库的写锁");
+        assert_eq!(refused, Some(404));
     }
 }
