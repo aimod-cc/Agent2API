@@ -24,7 +24,7 @@
   const isZcode = provider => provider === 'zcode' || provider === 'zcode-intl';
   const hasExactWatcher = accountId => {
     if (!accountId) return false;
-    for (const watched of watchers.values()) if (watched === accountId) return true;
+    for (const watched of watchers.values()) if (watched.accountId === accountId) return true;
     return false;
   };
   const notifyWatchers = () => {
@@ -223,45 +223,78 @@
     if (active?.awaitingFollowup) { scheduleNext(WATCH_POLL_MS); return; }
     const list = accounts();
     const owned = active;
-    let selected = null;
-    if (owned) {
-      selected = list.find(account => account.id === owned.task.accountId && account.provider === owned.task.provider);
-    } else if (watching) {
-      const watchedIds = new Set([...watchers.values()].filter(Boolean));
-      const preferred = watchedIds.size > 0
-        ? list.filter(account => watchedIds.has(account.id))
-        : list;
-      const candidates = preferred.length > 0 ? preferred : list;
-      selected = candidates[(candidates.findIndex(account => accountKey(account) === lastAccount) + 1) % Math.max(1, candidates.length)];
-      if (selected) lastAccount = accountKey(selected);
-    } else if (waking) {
-      while (wakeQueue.length > 0) {
-        const target = wakeQueue.shift();
-        const match = list.find(account => account.id === target.id && account.provider === target.provider);
-        if (match) {
-          selected = match;
-          break;
-        }
-      }
-      if (!hasWake() && !selected) wakeUntil = 0;
-    }
-    if (!selected) {
-      if (watching || hasWake()) scheduleNext(WATCH_POLL_MS);
-      else {
-        window.clearTimeout(timer);
-        timer = 0;
-      }
-      return;
-    }
     polling = true;
     const epoch = generation;
     const origin = window.location.origin;
-    const selectedReady = !owned && canVerify();
-    const startedAt = performance.now();
     const interval = !owned && (watching || hasWake()) ? WATCH_POLL_MS : POLL_MS;
-    nextPollAt = Date.now() + interval;
     let delay = interval;
     try {
+      let selected = null;
+      if (owned) {
+        selected = list.find(account => account.id === owned.task.accountId && account.provider === owned.task.provider);
+      } else if (watching) {
+        const watchedIds = new Set([...watchers.values()].map(item => item.accountId).filter(Boolean));
+        const watchedProviders = new Set([...watchers.values()].map(item => item.provider).filter(Boolean));
+        if (watchedIds.size === 0 && canVerify()) {
+          try {
+            const pending = await bridge.zcodeClaimVerification({ action: 'pending' });
+            if (stopped || epoch !== generation || bridge !== window.workbuddyDesktop || origin !== window.location.origin) return;
+            if (Array.isArray(pending?.targets)) {
+              const matched = pending.targets
+                .map(target => target && text(target.accountId) && providerValid(target.provider)
+                  ? list.find(account => account.id === target.accountId && account.provider === target.provider)
+                  : null)
+                .filter(Boolean);
+              selected = matched.find(account => watchedProviders.size === 0 || watchedProviders.has(account.provider)) || matched[0] || null;
+            }
+          } catch {}
+        }
+        if (!selected) {
+          const preferred = watchedIds.size > 0
+            ? list.filter(account => watchedIds.has(account.id))
+            : watchedProviders.size > 0
+              ? list.filter(account => watchedProviders.has(account.provider))
+              : list;
+          const candidates = preferred.length > 0 ? preferred : list;
+          selected = candidates[(candidates.findIndex(account => accountKey(account) === lastAccount) + 1) % Math.max(1, candidates.length)];
+          if (selected) lastAccount = accountKey(selected);
+        }
+      } else if (waking) {
+        if (canVerify()) {
+          try {
+            const pending = await bridge.zcodeClaimVerification({ action: 'pending' });
+            if (stopped || epoch !== generation || bridge !== window.workbuddyDesktop || origin !== window.location.origin) return;
+            if (Array.isArray(pending?.targets)) {
+              for (const target of pending.targets) {
+                if (!target || !text(target.accountId) || !providerValid(target.provider)) continue;
+                const match = list.find(account => account.id === target.accountId && account.provider === target.provider);
+                if (match) {
+                  selected = match;
+                  break;
+                }
+              }
+            }
+          } catch {}
+        }
+        if (!selected) {
+          while (wakeQueue.length > 0) {
+            const target = wakeQueue.shift();
+            const match = list.find(account => account.id === target.id && account.provider === target.provider);
+            if (match) {
+              selected = match;
+              break;
+            }
+          }
+          if (!hasWake() && !selected) wakeUntil = 0;
+        }
+      }
+      if (!selected) {
+        delay = watching || hasWake() ? WATCH_POLL_MS : POLL_MS;
+        return;
+      }
+      const selectedReady = !owned && canVerify();
+      const startedAt = performance.now();
+      nextPollAt = Date.now() + interval;
       const result = await bridge.zcodeClaimVerification({ action: 'poll', provider: selected.provider,
         accountId: selected.id, clientId, ready: selectedReady });
       if (stopped || epoch !== generation || bridge !== window.workbuddyDesktop || origin !== window.location.origin) return;
@@ -477,9 +510,12 @@
     scheduleNext(0);
   }
 
-  function watch(accountId = '') {
+  function watch(accountId = '', provider = '') {
     const token = ++watchSeq;
-    watchers.set(token, typeof accountId === 'string' ? accountId.trim() : '');
+    watchers.set(token, {
+      accountId: typeof accountId === 'string' ? accountId.trim() : '',
+      provider: typeof provider === 'string' ? provider.trim() : '',
+    });
     pausedUntil = 0;
     nextPollAt = 0;
     if (!stopped) scheduleNext(0);
