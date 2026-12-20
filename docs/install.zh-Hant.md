@@ -170,6 +170,9 @@ http://<伺服器IP>:3065/
 | `AGENT2API_BUN_PATH` | 指定本機 Bun 執行檔絕對路徑（需 1.2.0+），用於執行第三方相容腳本外掛，優先級高於介面設定 |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 閒置行程池上限（預設 `4`，範圍 0~64；設為 `0` 時閒置行程用完即關） |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 閒置行程逾時回收時間（秒，預設 `180`，範圍 10~3600） |
+| `AGENT2API_SAFEGUARDS_ENABLED` | 開啟 Claude Code Auto mode 伺服器端安全檢查：預設 `0` 關閉，設為 `1` 開啟（面板「設定 → 閘道 → Claude Code 自動模式安全檢查」儲存的設定優先於環境變數） |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Claude Code Auto mode 安全審核模型（填寫閘道內任意已啟用模型、別名或路由組，建議使用輕量模型；面板儲存的設定優先於環境變數） |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Claude Code Auto mode 單次安全審核逾時（秒，預設 `20`，範圍 5~120；面板儲存的設定優先於環境變數） |
 
 **HTTPS**
 
@@ -231,6 +234,9 @@ services:
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | 工作階段圖片壓縮結果的記憶體快取上限（MiB，預設 `128`，範圍 8~4096，口徑同上） |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 閒置行程池上限（預設 `4`，範圍 0~64；設為 `0` 時閒置行程用完即關） |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 閒置行程逾時回收時間（秒，預設 `180`，範圍 10~3600） |
+| `AGENT2API_SAFEGUARDS_ENABLED` | 開啟 Claude Code Auto mode 伺服器端安全檢查：預設 `0` 關閉，設為 `1` 開啟（面板「設定 → 閘道 → Claude Code 自動模式安全檢查」儲存的設定優先於環境變數） |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Claude Code Auto mode 安全審核模型（填寫閘道內任意已啟用模型、別名或路由組，建議使用輕量模型；面板儲存的設定優先於環境變數） |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Claude Code Auto mode 單次安全審核逾時（秒，預設 `20`，範圍 5~120；面板儲存的設定優先於環境變數） |
 
 軟體與外掛更新只透過 [Agent2API 官網](https://agent2api.dev/downloads) 檢查版本和下載安裝套件，不再支援自訂更新來源或 GitHub 加速來源，也不需要 GitHub 權杖。連線官網的對外代理仍可在「更新設定」中選擇。
 

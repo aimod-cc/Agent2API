@@ -2776,6 +2776,9 @@ pub fn shim_js() -> &'static str {
     // ── 余额自动查询调度策略 ──
     getUsageSchedule: function () { return call('GET', '/api/usage-schedule'); },
     saveUsageSchedule: function (patch) { return call('PUT', '/api/usage-schedule', patch); },
+    // ── Claude Code Auto mode 服务器端安全检查（safeguards）──
+    getSafeguards: function () { return call('GET', '/api/safeguards'); },
+    saveSafeguards: function (patch) { return call('PUT', '/api/safeguards', patch); },
     // ── 验证码令牌池（ZCode 活动套餐通道的补货节奏）──
     getCaptchaPool: function () { return call('GET', '/api/zcode/captcha-pool'); },
     saveCaptchaPool: function (patch) { return call('PUT', '/api/zcode/captcha-pool', patch); },

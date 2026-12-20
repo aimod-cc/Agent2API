@@ -355,6 +355,8 @@ export type SettingsBridge = {
   saveImageCompress(patch: Record<string, number | boolean>): Promise<unknown>
   getUsageSchedule?(): Promise<unknown>
   saveUsageSchedule?(patch: Record<string, unknown>): Promise<unknown>
+  getSafeguards?(): Promise<unknown>
+  saveSafeguards?(patch: Record<string, unknown>): Promise<unknown>
   getDebug(options?: { lightweight?: boolean }): Promise<unknown>
   saveDebug(enabled: boolean): Promise<unknown>
   getSanitize(): Promise<unknown>

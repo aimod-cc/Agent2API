@@ -160,6 +160,9 @@ http://<サーバーIP>:3065/
 | `AGENT2API_BUN_PATH` | サードパーティ互換スクリプトプラグイン用のローカル Bun 実行ファイル絶対パス（1.2.0 以上）。UI 設定より優先 |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` アイドルプロセスプールの上限（既定 `4`、範囲 0〜64；`0` で使用後に即終了） |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` アイドルプロセスのタイムアウト回収時間（秒、既定 `180`、範囲 10〜3600） |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Claude Code Auto モードのサーバー側安全チェックを有効化：既定 `0`（オフ）、`1` で有効化（パネル「設定 → ゲートウェイ → Claude Code Auto モード安全チェック」で保存した設定が環境変数より優先） |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Claude Code Auto モードの安全審査モデル（ゲートウェイで有効な任意のモデル・エイリアス・ルートグループを指定、軽量モデル推奨；パネル設定が優先） |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Claude Code Auto モードの1回あたりの安全審査タイムアウト（秒、既定 `20`、範囲 5〜120；パネル設定が優先） |
 
 **HTTPS**
 
@@ -217,6 +220,9 @@ services:
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | セッション画像の圧縮結果メモリキャッシュ上限（MiB、既定 `128`、範囲 8〜4096、扱いは同じ） |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` アイドルプロセスプールの上限（既定 `4`、範囲 0〜64；`0` で使用後に即終了） |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` アイドルプロセスのタイムアウト回収時間（秒、既定 `180`、範囲 10〜3600） |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Claude Code Auto モードのサーバー側安全チェックを有効化：既定 `0`（オフ）、`1` で有効化（パネル「設定 → ゲートウェイ → Claude Code Auto モード安全チェック」で保存した設定が環境変数より優先） |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Claude Code Auto モードの安全審査モデル（ゲートウェイで有効な任意のモデル・エイリアス・ルートグループを指定、軽量モデル推奨；パネル設定が優先） |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Claude Code Auto モードの1回あたりの安全審査タイムアウト（秒、既定 `20`、範囲 5〜120；パネル設定が優先） |
 
 ソフトウェアとプラグインの更新確認・パッケージ取得は、[Agent2API 公式サイト](https://agent2api.dev/downloads) のみを使用します。独自の更新元や GitHub 高速化サービスは使用できず、GitHub トークンも不要です。公式サイトへの接続用プロキシは「更新設定」で選択できます。
 

@@ -160,6 +160,9 @@ http://<서버IP>:3065/
 | `AGENT2API_BUN_PATH` | 서드파티 호환 스크립트 플러그인용 로컬 Bun 실행 파일 절대 경로(1.2.0 이상). UI 설정보다 우선 |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 유휴 프로세스 풀 상한(기본 `4`, 범위 0~64; `0`이면 사용 후 즉시 종료) |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 유휴 프로세스 타임아웃 회수 시간(초, 기본 `180`, 범위 10~3600) |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Claude Code Auto 모드 서버 측 안전 검사 사용: 기본 `0`(꺼짐), `1`로 켜기(패널 「설정 → 게이트웨이 → Claude Code Auto 모드 안전 검사」에 저장된 설정이 환경 변수보다 우선) |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Claude Code Auto 모드 안전 검토 모델(게이트웨이에서 활성화된 임의의 모델, 별칭 또는 라우트 그룹 지정, 경량 모델 권장; 패널 설정 우선) |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Claude Code Auto 모드 단일 안전 검토 시간 초과(초, 기본 `20`, 범위 5~120; 패널 설정 우선) |
 
 **HTTPS**
 
@@ -217,6 +220,9 @@ services:
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | 세션 이미지 압축 결과의 메모리 캐시 상한(MiB, 기본 `128`, 범위 8~4096, 기준 동일) |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Antigravity `agy acp` 유휴 프로세스 풀 상한(기본 `4`, 범위 0~64; `0`이면 사용 후 즉시 종료) |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Antigravity `agy acp` 유휴 프로세스 타임아웃 회수 시간(초, 기본 `180`, 범위 10~3600) |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Claude Code Auto 모드 서버 측 안전 검사 사용: 기본 `0`(꺼짐), `1`로 켜기(패널 「설정 → 게이트웨이 → Claude Code Auto 모드 안전 검사」에 저장된 설정이 환경 변수보다 우선) |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Claude Code Auto 모드 안전 검토 모델(게이트웨이에서 활성화된 임의의 모델, 별칭 또는 라우트 그룹 지정, 경량 모델 권장; 패널 설정 우선) |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Claude Code Auto 모드 단일 안전 검토 시간 초과(초, 기본 `20`, 범위 5~120; 패널 설정 우선) |
 
 소프트웨어와 플러그인의 버전 확인 및 설치 파일 다운로드는 [Agent2API 공식 웹사이트](https://agent2api.dev/downloads)만 사용합니다. 사용자 지정 업데이트 소스와 GitHub 가속 소스는 더 이상 지원하지 않으며 GitHub 토큰도 필요하지 않습니다. 공식 웹사이트 연결에 사용할 프록시는 업데이트 설정에서 선택할 수 있습니다.
 
