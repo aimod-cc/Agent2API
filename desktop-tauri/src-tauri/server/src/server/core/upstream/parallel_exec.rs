@@ -217,7 +217,7 @@ pub(super) async fn execute_single_target_for_parallel(
     branch_telemetry.note_quota_channel(target.account.as_ref());
     branch_telemetry.note_attempt(target.account_id.as_deref(), &attempt_account, provider_id);
     branch_telemetry.note_attempt_started(provider_id, &attempt_account);
-    branch_telemetry.note_attempt_proxy(target.proxy.as_ref());
+    branch_telemetry.note_attempt_proxy(target.proxy.as_ref(), target.proxy.is_none() && !direct);
     if let Some(notice) = target.proxy_notice.as_deref() {
         branch_telemetry.note_attempt_notice(notice);
     }
@@ -417,7 +417,7 @@ pub(super) async fn execute_single_target_for_parallel(
                 "并发发送 POST {} model={} provider={provider_id} 出口={}",
                 plan.url,
                 model_label,
-                describe_proxy(target.proxy.as_ref()),
+                describe_proxy(target.proxy.as_ref(), target.proxy.is_none() && !direct),
             ),
         );
         let transport = TransportRequest {

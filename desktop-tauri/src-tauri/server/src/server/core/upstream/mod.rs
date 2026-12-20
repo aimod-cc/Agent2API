@@ -1163,10 +1163,11 @@ pub(super) fn account_label(account: Option<&Value>, account_id: &str, session: 
 }
 
 /// 出口的可读描述（日志用）
-pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>) -> String {
+pub(super) fn describe_proxy(proxy: Option<&ResolvedProxy>, system_proxy: bool) -> String {
     match proxy {
         Some(proxy) if !proxy.label.is_empty() => proxy.label.clone(),
         Some(proxy) => proxy.host.clone(),
+        None if system_proxy => "系统代理".to_string(),
         None => "直连".to_string(),
     }
 }

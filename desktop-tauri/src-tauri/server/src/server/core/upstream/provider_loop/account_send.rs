@@ -402,7 +402,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                     .priority
                     .map(|value| value.to_string())
                     .unwrap_or_else(|| "-".to_string()),
-                describe_proxy(target.proxy.as_ref()),
+                describe_proxy(target.proxy.as_ref(), target.proxy.is_none() && !direct),
                 ctx.body
                     .get("messages")
                     .and_then(Value::as_array)

@@ -112,7 +112,9 @@ impl Host {
             if !runtime.shared.options.allows("accounts.cas.v1") && provider.capabilities.chat {
                 return Err("Wasm 对话必须声明受控账号访问能力".into());
             }
-            runtime.shared.system_proxy_when_unset.store(provider.capabilities.system_proxy_when_unset, Ordering::Release);
+            // 账号设置已明确区分「系统代理」（缺省/null）与「直连」（source=direct）；
+            // 未配独立代理时默认跟随系统代理，由 proxy_override=true 显式控制直连。
+            runtime.shared.system_proxy_when_unset.store(true, Ordering::Release);
             Ok((providers, settings, error_rules, usage_policies, runtime))
         }.await;
         match result {

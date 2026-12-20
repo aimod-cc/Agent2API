@@ -161,12 +161,16 @@ impl RequestTelemetry {
         self.flush_live(&guard);
     }
 
-    pub fn note_attempt_proxy(&self, proxy: Option<&crate::server::core::proxies::ResolvedProxy>) {
+    pub fn note_attempt_proxy(
+        &self,
+        proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
+        system_proxy: bool,
+    ) {
         let mut guard = self.lock();
         let Some(last) = guard.current_attempt_mut() else { return };
         match proxy {
             None => {
-                last.proxy_mode = Some("direct".to_string());
+                last.proxy_mode = Some(if system_proxy { "system" } else { "direct" }.to_string());
                 last.proxy_label = None;
                 last.proxy_addr = None;
             }
@@ -191,5 +195,30 @@ impl RequestTelemetry {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RequestTelemetry;
+
+    #[test]
+    fn note_attempt_proxy_distinguishes_system_proxy_and_direct() {
+        let telemetry = RequestTelemetry::new();
+        telemetry.note_attempt(Some("acc-1"), "account-1", "workbuddy-intl");
+        telemetry.note_attempt_started("workbuddy-intl", "account-1");
+        telemetry.note_attempt_proxy(None, true);
+        let first = telemetry.snapshot().attempts_detail.pop().expect("first attempt");
+        assert_eq!(first.proxy_mode.as_deref(), Some("system"));
+        assert!(first.proxy_label.is_none());
+        assert!(first.proxy_addr.is_none());
+
+        telemetry.note_attempt(Some("acc-2"), "account-2", "workbuddy-intl");
+        telemetry.note_attempt_started("workbuddy-intl", "account-2");
+        telemetry.note_attempt_proxy(None, false);
+        let second = telemetry.snapshot().attempts_detail.pop().expect("second attempt");
+        assert_eq!(second.proxy_mode.as_deref(), Some("direct"));
+        assert!(second.proxy_label.is_none());
+        assert!(second.proxy_addr.is_none());
     }
 }

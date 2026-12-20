@@ -1024,8 +1024,10 @@ impl ProviderAdapter for RpcAdapter {
         self.metadata().capabilities.anonymous_default_session
     }
 
+    /// 账号设置已明确区分「系统代理」（缺省/null）与「直连」（source=direct）；
+    /// 未配独立代理且未显式选直连时，插件统一跟随系统代理，不再被旧插件的默认 false 降级为直连。
     fn system_proxy_when_unset(&self) -> bool {
-        self.metadata().capabilities.system_proxy_when_unset
+        true
     }
 
     fn refresh_uses_account(&self) -> bool {

@@ -69,9 +69,18 @@ pub(in super::super) async fn attempt_custom(
     ctx.telemetry.note_quota_channel(target.account.as_ref());
     ctx.telemetry
         .note_attempt(target.account_id.as_deref(), &attempt_account, &provider_id);
+    let system_proxy_when_unset = match ctx.proxy_override {
+        Some(override_proxy) => override_proxy.is_system_proxy(),
+        None => {
+            target.proxy.is_none()
+                && !crate::server::core::proxies::is_direct_config(
+                    target.account.as_ref().and_then(|account| account.get("proxy")),
+                )
+        }
+    };
     ctx.telemetry
         .note_attempt_started(&provider_id, &attempt_account);
-    ctx.telemetry.note_attempt_proxy(target.proxy.as_ref());
+    ctx.telemetry.note_attempt_proxy(target.proxy.as_ref(), system_proxy_when_unset);
     if let Some(notice) = target.proxy_notice.as_deref() {
         ctx.telemetry.note_attempt_notice(notice);
     }
@@ -107,7 +116,7 @@ pub(in super::super) async fn attempt_custom(
                 .priority
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "-".to_string()),
-            describe_proxy(target.proxy.as_ref()),
+            describe_proxy(target.proxy.as_ref(), system_proxy_when_unset),
         ),
     );
     // ── 轮询档的 429 补救：换下一个出口原地重发 ────────────────────
@@ -120,15 +129,6 @@ pub(in super::super) async fn attempt_custom(
     // 只对 429（`is_quota_limit`）动手：连接错误 / 5xx / 4xx 与出口无关，
     // 换出口只是白花一次往返（那类失败由调用方顺延下一个账号兜底）。
     let mut proxy = target.proxy.clone();
-    let system_proxy_when_unset = match ctx.proxy_override {
-        Some(override_proxy) => override_proxy.is_system_proxy(),
-        None => {
-            proxy.is_none()
-                && !crate::server::core::proxies::is_direct_config(
-                    target.account.as_ref().and_then(|account| account.get("proxy")),
-                )
-        }
-    };
     let mut rotate_left = if custom_forward::is_rotate_account(target.account.as_ref()) {
         MAX_ROTATE_EXIT_RETRIES
     } else {
@@ -274,7 +274,7 @@ pub(in super::super) async fn attempt_custom(
                                 rotate_left -= 1;
                                 let reason = format!(
                                     "轮询换出口重试（下一个 {label}）：上游 {status} 表示该出口已用完额度",
-                                    label = describe_proxy(Some(&next)),
+                                    label = describe_proxy(Some(&next), false),
                                     status = error.status_code,
                                 );
                                 logging::verbose("[Upstream]", &format!("🔁 {reason}"));
@@ -436,8 +436,17 @@ pub(in super::super) async fn attempt_stateful(
     // 本路径的定稿在下面 match 的两个分支里 —— 有状态 provider 没有账号轮换，
     // 所以一轮就是一条明细，链路至多一项（`provider_loop` 的 `'accounts` 循环
     // 仍可能在外层顺延到下一个账号，那会走本函数第二次调用）。
+    let system_proxy = match ctx.proxy_override {
+        Some(override_proxy) => override_proxy.is_system_proxy(),
+        None => {
+            target.proxy.is_none()
+                && !crate::server::core::proxies::is_direct_config(
+                    target.account.as_ref().and_then(|account| account.get("proxy")),
+                )
+        }
+    };
     ctx.telemetry.note_attempt_started(provider_id, &attempt_account);
-    ctx.telemetry.note_attempt_proxy(target.proxy.as_ref());
+    ctx.telemetry.note_attempt_proxy(target.proxy.as_ref(), system_proxy);
     ctx.telemetry.note_upstream_model(wire_model);
     ctx.telemetry.note_upstream_reasoning(send.wire_reasoning.clone());
     if let Some(notice) = target.proxy_notice.as_deref() {
@@ -455,7 +464,7 @@ pub(in super::super) async fn attempt_stateful(
                 .priority
                 .map(|value| value.to_string())
                 .unwrap_or_else(|| "-".to_string()),
-            describe_proxy(target.proxy.as_ref()),
+            describe_proxy(target.proxy.as_ref(), system_proxy),
         ),
     );
     let forwarded = if let Some(operation) = ctx.images {
