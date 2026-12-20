@@ -395,6 +395,21 @@ textarea {
   gap: 12px;
 }
 
+.fc-dashboard-header-btn {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fc-dashboard-header-btn:active {
+  opacity: 0.78;
+}
+
 .fc-dashboard-header-left {
   display: flex;
   align-items: center;

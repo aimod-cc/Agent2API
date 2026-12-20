@@ -35,7 +35,7 @@ import {
   TonalChip,
   TonalIconButton,
 } from '../ui/components'
-import { ProviderAvatar } from '../ui/icons'
+import { GlyphIcon, ProviderAvatar } from '../ui/icons'
 import { BenefitsSectionPanel } from './CheckinExtrasPanel'
 import { CheckinPlansSheet } from './CheckinPlansSheet'
 import { CheckinActivitySheet } from './CheckinActivitySheet'
@@ -52,6 +52,33 @@ const MODE_LABELS: Record<string, string> = {
   keepalive_claim: '保活+领取',
 }
 
+const COLLAPSED_PROVIDERS_KEY = 'agent2api.mobile.checkin.collapsed'
+
+function loadCollapsedProviders(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_PROVIDERS_KEY)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(
+      parsed
+        .filter((item): item is string => typeof item === 'string')
+        .map(item => item.trim())
+        .filter(Boolean),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+function persistCollapsedProviders(next: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(COLLAPSED_PROVIDERS_KEY, JSON.stringify([...next]))
+  } catch {
+    /* ignore storage failures in private browsing */
+  }
+}
+
 export function CheckinView() {
   const { navTabs } = useStore()
   const [mainTab, setMainTab] = useState<MainTab>('daily')
@@ -61,6 +88,9 @@ export function CheckinView() {
   const [busyKey, setBusyKey] = useState('')
   const [lastResult, setLastResult] = useState<CheckinResult | null>(null)
   const [modes, setModes] = useState<Record<string, string>>({})
+  const [collapsedProviders, setCollapsedProviders] = useState<Set<string>>(() =>
+    loadCollapsedProviders(),
+  )
   const [activePlan, setActivePlan] = useState<PlanEntry | null>(null)
   const [inspectAccount, setInspectAccount] = useState<CheckinAccount | null>(null)
   const [recordFilters, setRecordFilters] = useState<CheckinRecordFilters>({
@@ -188,6 +218,39 @@ export function CheckinView() {
     return map
   }, [center?.extras?.plans])
 
+  const dailyProviderIds = useMemo(
+    () => (center?.daily?.providers || []).map(group => group.id),
+    [center?.daily?.providers],
+  )
+
+  const allCollapsed = useMemo(
+    () => dailyProviderIds.length > 0 && dailyProviderIds.every(id => collapsedProviders.has(id)),
+    [dailyProviderIds, collapsedProviders],
+  )
+
+  const handleToggleGroup = useCallback((providerId: string) => {
+    setCollapsedProviders(prev => {
+      const next = new Set(prev)
+      if (next.has(providerId)) next.delete(providerId)
+      else next.add(providerId)
+      persistCollapsedProviders(next)
+      return next
+    })
+  }, [])
+
+  const handleToggleAllCollapsed = useCallback(() => {
+    setCollapsedProviders(prev => {
+      const next = new Set(prev)
+      if (allCollapsed) {
+        for (const id of dailyProviderIds) next.delete(id)
+      } else {
+        for (const id of dailyProviderIds) next.add(id)
+      }
+      persistCollapsedProviders(next)
+      return next
+    })
+  }, [allCollapsed, dailyProviderIds])
+
   const badgeText = center ? `${center.daily.todayDone}/${center.daily.todayEligible}` : undefined
 
   const stickyHeader = (
@@ -312,16 +375,36 @@ export function CheckinView() {
             {!center.daily.providers.length ? (
               <EmptyBlock icon='calendar' title={t('当前暂无支持每日签到的账号')} />
             ) : (
-              center.daily.providers.map(group => {
+              <>
+                {center.daily.providers.length > 1 ? (
+                  <SectionHeader
+                    title={t('每日签到')}
+                    trailing={
+                      <button
+                        type='button'
+                        className={`fc-filter-pill ${allCollapsed ? 'is-active' : ''}`}
+                        title={allCollapsed ? t('展开全部分组') : t('折叠全部分组（只留组头）')}
+                        onClick={handleToggleAllCollapsed}
+                      >
+                        <GlyphIcon name={allCollapsed ? 'chevron-down' : 'chevron-right'} size={14} />
+                        <span>{allCollapsed ? t('展开') : t('折叠')}</span>
+                      </button>
+                    }
+                  />
+                ) : null}
+                {center.daily.providers.map(group => {
                 const availModes = modesOf(group)
                 const hasActivityModes = availModes.some(m => m === 'keepalive' || m === 'claim' || m === 'full')
                 const currentMode = modes[group.id] || availModes[0] || 'checkin'
+                const isCollapsed = collapsedProviders.has(group.id)
                 return (
                   <DashboardCard
                     key={group.id}
                     icon={<ProviderAvatar provider={group.id} />}
                     title={group.label}
                     subtitle={group.description || undefined}
+                    collapsed={isCollapsed}
+                    onToggleCollapse={() => handleToggleGroup(group.id)}
                     trailing={
                       <TonalChip tone={group.doneCount === group.totalCount && group.totalCount > 0 ? 'success' : 'neutral'}>
                         {`${group.doneCount}/${group.totalCount}`}
@@ -401,7 +484,8 @@ export function CheckinView() {
                     </div>
                   </DashboardCard>
                 )
-              })
+              })}
+              </>
             )}
             <SectionHeader title={t('提示')} />
             <div style={{ fontSize: 12.5, color: 'var(--fc-text-muted)', padding: '0 4px' }}>
