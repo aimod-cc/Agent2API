@@ -164,37 +164,64 @@ export function DashboardCard({
   title,
   subtitle,
   trailing,
+  collapsed = false,
+  onToggleCollapse,
   children,
 }: {
   icon?: IconName | ReactNode
   title?: ReactNode
   subtitle?: ReactNode
   trailing?: ReactNode
+  collapsed?: boolean
+  onToggleCollapse?: () => void
   children: ReactNode
 }) {
-  return (
-    <section className='fc-dashboard-card'>
-      {title || icon || trailing ? (
-        <div className='fc-dashboard-header'>
-          <div className='fc-dashboard-header-left'>
-            {icon ? (
-              typeof icon === 'string' ? (
-                <span className='fc-icon-badge'>
-                  <GlyphIcon name={icon as IconName} size={20} />
-                </span>
-              ) : (
-                icon
-              )
-            ) : null}
-            <div style={{ minWidth: 0 }}>
-              {title ? <h2 className='fc-card-title'>{title}</h2> : null}
-              {subtitle ? <p className='fc-card-subtitle'>{subtitle}</p> : null}
-            </div>
-          </div>
-          {trailing ? <div style={{ flexShrink: 0 }}>{trailing}</div> : null}
+  const headerContent = (
+    <>
+      <div className='fc-dashboard-header-left'>
+        {icon ? (
+          typeof icon === 'string' ? (
+            <span className='fc-icon-badge'>
+              <GlyphIcon name={icon as IconName} size={20} />
+            </span>
+          ) : (
+            icon
+          )
+        ) : null}
+        <div style={{ minWidth: 0 }}>
+          {title ? <h2 className='fc-card-title'>{title}</h2> : null}
+          {subtitle ? <p className='fc-card-subtitle'>{subtitle}</p> : null}
+        </div>
+      </div>
+      {trailing || onToggleCollapse ? (
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          {trailing}
+          {onToggleCollapse ? (
+            <span style={{ display: 'inline-flex', color: 'var(--fc-text-tertiary)' }}>
+              <GlyphIcon name={collapsed ? 'chevron-right' : 'chevron-down'} size={16} />
+            </span>
+          ) : null}
         </div>
       ) : null}
-      {children}
+    </>
+  )
+  return (
+    <section className='fc-dashboard-card'>
+      {title || icon || trailing || onToggleCollapse ? (
+        onToggleCollapse ? (
+          <button
+            type='button'
+            className='fc-dashboard-header fc-dashboard-header-btn'
+            aria-expanded={!collapsed}
+            onClick={onToggleCollapse}
+          >
+            {headerContent}
+          </button>
+        ) : (
+          <div className='fc-dashboard-header'>{headerContent}</div>
+        )
+      ) : null}
+      {!collapsed ? children : null}
     </section>
   )
 }
