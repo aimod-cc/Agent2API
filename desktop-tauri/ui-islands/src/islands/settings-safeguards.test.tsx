@@ -38,10 +38,14 @@ describe('SafeguardsPanel', () => {
       models: [{ id: 'claude-haiku-4-5', enabled: true, aliases: ['haiku-fast'] }],
       mappings: [{ alias: 'fast-route', enabled: true }],
     }))
+    const getRoutingGroups = vi.fn(async () => ({
+      groups: [{ group: { id: 'g1', name: '轻量组', model: 'fast-group' }, revision: '1' }],
+    }))
     ;(window as { workbuddyDesktop?: unknown }).workbuddyDesktop = {
       getSafeguards,
       saveSafeguards,
       getModelManage,
+      getRoutingGroups,
     }
 
     host = document.createElement('div')
@@ -53,6 +57,8 @@ describe('SafeguardsPanel', () => {
     await flush()
 
     expect(getSafeguards).toHaveBeenCalledTimes(1)
+    const optionValues = Array.from(host.querySelectorAll('datalist option')).map(el => el.getAttribute('value'))
+    expect(optionValues).toEqual(['claude-haiku-4-5', 'fast-group', 'fast-route', 'haiku-fast'])
     const toggle = host.querySelector('[role="switch"]') as HTMLElement | null
     expect(toggle).not.toBeNull()
     expect(toggle?.getAttribute('aria-checked')).toBe('false')
@@ -94,6 +100,17 @@ describe('SafeguardsPanel', () => {
       timeoutSecs: 30,
     })
     expect(host.textContent).not.toContain('尚未指定审核模型')
+
+    // 编辑模型但尚未点击保存时切换开关，不应清空用户输入中的草稿
+    await act(async () => {
+      setInputValue(modelInput, 'fast-group')
+    })
+    await act(async () => {
+      toggle?.click()
+    })
+    await flush()
+    expect(saveSafeguards).toHaveBeenLastCalledWith({ enabled: false })
+    expect(modelInput.value).toBe('fast-group')
   })
 
   it('旧版服务端返回 404 时降级提示需更新服务端', async () => {

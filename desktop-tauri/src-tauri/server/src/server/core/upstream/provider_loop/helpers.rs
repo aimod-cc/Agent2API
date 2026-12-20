@@ -352,8 +352,9 @@ pub(super) mod local_failure {
     #[test]
     fn a_quota_refusal_reaches_the_client_as_429_with_the_wait_it_knows() {
         // 配额拒答：客户端要能据此**退避**，所以 429 +（已知时）`Retry-After`。
+        // 留出 500ms 余量避免线程调度跨毫秒导致 89_999 / 1000 截断成 89。
         let now = crate::server::logging::now_ms();
-        let error = super::quota_refusal_error("配额拒绝".to_string(), now + 90_000, true);
+        let error = super::quota_refusal_error("配额拒绝".to_string(), now + 90_500, true);
         assert_eq!(429, error.status_code);
         assert_eq!(Some(90), error.retry_after_secs);
         // 算不出恢复时刻（0）：仍然是 429，但**不带头** —— 不给编造的等待时长

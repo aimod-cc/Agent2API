@@ -38,32 +38,44 @@ function parseSafeguards(value: unknown): SafeguardsConfig | null {
   }
 }
 
-function collectModelOptions(manage: unknown): string[] {
-  if (!manage || typeof manage !== 'object') return []
-  const record = manage as Record<string, unknown>
+function collectModelOptions(manage: unknown, routingGroups: unknown): string[] {
   const seen = new Set<string>()
   const add = (value: unknown) => {
     if (typeof value !== 'string') return
     const trimmed = value.trim()
     if (trimmed) seen.add(trimmed)
   }
-  if (Array.isArray(record.models)) {
-    for (const item of record.models) {
-      if (!item || typeof item !== 'object') continue
-      const row = item as Record<string, unknown>
-      if (row.enabled === false) continue
-      add(row.id)
-      if (Array.isArray(row.aliases)) {
-        for (const alias of row.aliases) add(alias)
+  if (manage && typeof manage === 'object') {
+    const record = manage as Record<string, unknown>
+    if (Array.isArray(record.models)) {
+      for (const item of record.models) {
+        if (!item || typeof item !== 'object') continue
+        const row = item as Record<string, unknown>
+        if (row.enabled === false) continue
+        add(row.id)
+        if (Array.isArray(row.aliases)) {
+          for (const alias of row.aliases) add(alias)
+        }
+      }
+    }
+    if (Array.isArray(record.mappings)) {
+      for (const item of record.mappings) {
+        if (!item || typeof item !== 'object') continue
+        const row = item as Record<string, unknown>
+        if (row.enabled === false) continue
+        add(row.alias)
       }
     }
   }
-  if (Array.isArray(record.mappings)) {
-    for (const item of record.mappings) {
-      if (!item || typeof item !== 'object') continue
-      const row = item as Record<string, unknown>
-      if (row.enabled === false) continue
-      add(row.alias)
+  if (routingGroups && typeof routingGroups === 'object') {
+    const record = routingGroups as Record<string, unknown>
+    if (Array.isArray(record.groups)) {
+      for (const item of record.groups) {
+        if (!item || typeof item !== 'object') continue
+        const entry = item as Record<string, unknown>
+        const group = (entry.group && typeof entry.group === 'object' ? entry.group : entry) as Record<string, unknown>
+        add(group.model)
+      }
     }
   }
   return Array.from(seen).sort((a, b) => a.localeCompare(b))
@@ -106,14 +118,18 @@ export function SafeguardsPanel({ active = true }: { active?: boolean }) {
   }, [])
 
   const loadModels = React.useCallback(async () => {
-    const getter = (shared().workbuddyDesktop as { getModelManage?: () => Promise<unknown> } | undefined)?.getModelManage
-    if (!getter) return
-    try {
-      const data = await getter()
-      if (mounted.current) setModelOptions(collectModelOptions(data))
-    } catch {
-      // 模型候选项为辅助联想，读取失败不影响主表单读写。
-    }
+    const desktop = shared().workbuddyDesktop as {
+      getModelManage?: () => Promise<unknown>
+      getRoutingGroups?: () => Promise<unknown>
+    } | undefined
+    if (!desktop?.getModelManage && !desktop?.getRoutingGroups) return
+    const [manageRes, groupsRes] = await Promise.allSettled([
+      desktop.getModelManage ? desktop.getModelManage() : Promise.resolve(null),
+      desktop.getRoutingGroups ? desktop.getRoutingGroups() : Promise.resolve(null),
+    ])
+    const manage = manageRes.status === 'fulfilled' ? manageRes.value : null
+    const groups = groupsRes.status === 'fulfilled' ? groupsRes.value : null
+    if (mounted.current) setModelOptions(collectModelOptions(manage, groups))
   }, [])
 
   const load = React.useCallback(async (showToast = false) => {
@@ -173,7 +189,10 @@ export function SafeguardsPanel({ active = true }: { active?: boolean }) {
       if (!mounted.current) return
       const parsed = parseSafeguards(raw)
       if (!parsed) throw new Error(t('未能读取保存后的安全检查设置'))
-      applySaved(parsed)
+      setSaved(parsed)
+      setModelDraft(curr => (curr === previous.classifierModel ? parsed.classifierModel : curr))
+      setTimeoutDraft(curr => (curr === String(previous.timeoutSecs) ? String(parsed.timeoutSecs) : curr))
+      setStatus('ready')
       toast(next ? t('✅ Claude Code 自动模式安全检查已开启') : t('已关闭 Claude Code 自动模式安全检查'))
     } catch (failure) {
       if (!mounted.current) return
