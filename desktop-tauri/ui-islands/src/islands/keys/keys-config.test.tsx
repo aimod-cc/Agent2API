@@ -215,6 +215,7 @@ describe('网关密钥权限与配置：并发与用量展示组件', () => {
     })
     expect(container.textContent).toContain('不限')
     expect(container.textContent).toContain('已用 5万 · 12 次')
+    expect(container.textContent).toContain('今日 1,000 tokens · 2 次')
 
     await act(async () => {
       root.render(
@@ -237,5 +238,26 @@ describe('网关密钥权限与配置：并发与用量展示组件', () => {
     })
     expect(container.textContent).toContain('已达上限')
     expect(container.textContent).toContain('12万 / 10万')
+    expect(container.textContent).toContain('今日 12万 tokens · 20 次')
+
+    await act(async () => {
+      root.render(
+        <UsageCell
+          entry={{
+            id: 'k3',
+            usageLimit: { metric: 'tokens', total: 1_000_000 },
+            usage: {
+              daily: { tokens: 0, requests: 0 },
+              weekly: { tokens: 50_000, requests: 5 },
+              monthly: { tokens: 50_000, requests: 5 },
+              total: { tokens: 50_000, requests: 5 },
+              exceeded: false,
+            },
+          }}
+        />,
+      )
+    })
+    expect(container.textContent).toContain('5万 / 100万')
+    expect(container.textContent).not.toContain('今日')
   })
 })
