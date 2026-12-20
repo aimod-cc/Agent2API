@@ -195,6 +195,11 @@ pub const FILE_NAME: &str = "agent2api.db";
 /// 也不会自动缩回。设上限后，每次常规后台自动 checkpoint（PASSIVE，不阻塞读写）完成即可
 /// 自动把超限 `-wal` 裁回 64 MiB 以内，无需在运行期做阻塞式停摆回收。
 pub const WAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+/// 单连接页缓存上限（32 MiB，负值单位为 KiB）。
+///
+/// SQLite 默认仅约 2 MiB，对数百 MB 到数 GB 的历史请求库极易反复读盘；
+/// 本项目为单进程单连接，32 MiB 上限可控，既明显减轻报表/日志查询 I/O，也适合小内存主机。
+pub const DB_CACHE_SIZE_KIB: i64 = 32 * 1024;
 
 static QUERY_CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -430,13 +435,17 @@ pub fn stored_schema_version(path: &Path) -> Option<i64> {
 ///     每次打开都要设。
 ///   - `journal_size_limit=67108864`（64 MiB）：限制 WAL 文件在常规自动 checkpoint 完成后的
 ///     最大保留体积，避免高并发冲高到数 GB 后长期不缩回；仍为连接级设置，每次打开都须写入。
+///   - `cache_size=-32768`（32 MiB）与 `temp_store=MEMORY`：提升大库索引与报表聚合的命中率，
+///     减少临时排序/分组落盘开销；连接级设置，每次打开都须写入。
 fn apply_pragmas(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(&format!(
         "PRAGMA journal_mode=WAL;
          PRAGMA synchronous=NORMAL;
          PRAGMA foreign_keys=ON;
          PRAGMA busy_timeout=5000;
-         PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES};"
+         PRAGMA journal_size_limit={WAL_SIZE_LIMIT_BYTES};
+         PRAGMA cache_size=-{DB_CACHE_SIZE_KIB};
+         PRAGMA temp_store=MEMORY;"
     ))
     .map_err(|error| format!("设置数据库 PRAGMA 失败: {error}"))
 }
@@ -569,6 +578,18 @@ mod wal_tests {
             .expect("数据库句柄应可用")
             .expect("应能读出 journal_size_limit");
         assert_eq!(limit, WAL_SIZE_LIMIT_BYTES);
+
+        let cache_size: i64 = db
+            .with(|conn| conn.pragma_query_value(None, "cache_size", |row| row.get(0)))
+            .expect("数据库句柄应可用")
+            .expect("应能读出 cache_size");
+        assert_eq!(cache_size, -DB_CACHE_SIZE_KIB);
+
+        let temp_store: i64 = db
+            .with(|conn| conn.pragma_query_value(None, "temp_store", |row| row.get(0)))
+            .expect("数据库句柄应可用")
+            .expect("应能读出 temp_store");
+        assert_eq!(temp_store, 2);
 
         // 写入足够数据使 WAL 非空，并验证正常退出路径使用的 TRUNCATE checkpoint 能把 WAL 归零。
         let payload = "x".repeat(64 * 1024);

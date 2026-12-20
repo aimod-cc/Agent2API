@@ -8,7 +8,7 @@ function sameModelOptions(left: ModelOption[], right: ModelOption[]): boolean {
     && left.every((item, index) => item.name === right[index].name && item.supportsImages === right[index].supportsImages)
 }
 
-export function useAssistantModels(apiKey?: string) {
+export function useAssistantModels(apiKey?: string, waitingForKey = false) {
   const [models, setModels] = React.useState<ModelOption[]>([])
   const [ready, setReady] = React.useState(false)
   const [loading, setLoading] = React.useState(false)
@@ -54,13 +54,17 @@ export function useAssistantModels(apiKey?: string) {
     taskRef.current = null
     lastUpdatedAtRef.current = 0
     setReady(false)
+    if (waitingForKey) {
+      setLoading(true)
+      return
+    }
     void refresh(false).catch(() => {})
-  }, [refresh])
+  }, [refresh, waitingForKey])
 
   React.useEffect(() => {
     mountedRef.current = true
     const refreshVisible = () => {
-      if (document.hidden || !document.querySelector('.page.active[data-page="assistant"]')) return
+      if (waitingForKey || document.hidden || !document.querySelector('.page.active[data-page="assistant"]')) return
       void refresh(true).catch(() => {})
     }
     const interval = window.setInterval(refreshVisible, 20_000)
@@ -70,7 +74,7 @@ export function useAssistantModels(apiKey?: string) {
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', refreshVisible)
     }
-  }, [refresh])
+  }, [refresh, waitingForKey])
 
   return { models, modelsRef, lastUpdatedAtRef, ready, loading, error, refresh }
 }

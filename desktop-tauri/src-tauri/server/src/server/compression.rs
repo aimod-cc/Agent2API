@@ -27,22 +27,98 @@
 //! （那是 hyper 序列化响应时才补的），只看头会漏掉几乎所有接口响应。
 //!
 //! ── 和静态缓存的配合 ────────────────────────────────────────
-//! 静态文件带 ETag，浏览器第二次打开时走 304、不传正文，也就不会走到这里的
-//! 压缩分支；只有「第一次下载」或「文件真的变了」才会压。因此不做压缩结果
-//! 缓存也不会在每次刷新时重复消耗 CPU。
+//! 静态文件带 ETag 且不含 `no-store` / `private` 时，压缩结果会按 `(路径, ETag)`
+//! 存入有界内存缓存（单条 ≤ 2 MB、总量 ≤ 16 MB、最多 128 条）。即使前方代理或
+//! 新访问者没有命中 304，也能直接零拷贝复用已压缩的字节，避免每次请求重复占用 CPU；
+//! 动态接口与入口 HTML/SW 一律不入缓存。
 
-use axum::body::{to_bytes, Body, HttpBody};
+use axum::body::{to_bytes, Body, Bytes, HttpBody};
 use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 
 /// 小于这个长度不压：gzip 头尾与分块开销会让收益接近零。
 const MIN_SIZE: usize = 1024;
 /// 单份正文的压缩上限。超过它的响应（备份 / 日志下载）要么已经压过，要么不是文本。
 const MAX_SIZE: usize = 8 * 1024 * 1024;
+/// 静态 gzip 缓存上限：最多 128 条、单条不超过 2 MB、总计不超过 16 MB。
+const MAX_CACHE_ENTRIES: usize = 128;
+const MAX_CACHE_ENTRY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CACHE_TOTAL_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct GzipCacheKey {
+    path: String,
+    etag: String,
+}
+
+#[derive(Default)]
+struct GzipCache {
+    entries: HashMap<GzipCacheKey, Bytes>,
+    order: VecDeque<GzipCacheKey>,
+    total_bytes: usize,
+}
+
+impl GzipCache {
+    fn get(&self, key: &GzipCacheKey) -> Option<Bytes> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: GzipCacheKey, value: Bytes) {
+        if value.len() > MAX_CACHE_ENTRY_BYTES {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.len());
+            self.order.retain(|existing| existing != &key);
+        }
+        while !self.order.is_empty()
+            && (self.entries.len() >= MAX_CACHE_ENTRIES
+                || self.total_bytes.saturating_add(value.len()) > MAX_CACHE_TOTAL_BYTES)
+        {
+            if let Some(evicted_key) = self.order.pop_front() {
+                if let Some(evicted) = self.entries.remove(&evicted_key) {
+                    self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+                }
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(value.len());
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
+
+fn gzip_cache() -> &'static Mutex<GzipCache> {
+    static CACHE: OnceLock<Mutex<GzipCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(GzipCache::default()))
+}
+
+fn cache_key_for(path: &str, response: &Response) -> Option<GzipCacheKey> {
+    let cache_control = response
+        .headers()
+        .get(header::CACHE_CONTROL)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if cache_control.contains("no-store") || cache_control.contains("private") {
+        return None;
+    }
+    let etag = response
+        .headers()
+        .get(header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    Some(GzipCacheKey {
+        path: path.to_string(),
+        etag: etag.to_string(),
+    })
+}
 
 /// 管理面的 gzip 中间件。
 pub(super) async fn gzip(request: Request<Body>, next: Next) -> Response {
@@ -50,6 +126,7 @@ pub(super) async fn gzip(request: Request<Body>, next: Next) -> Response {
     if request.method() == axum::http::Method::HEAD {
         return next.run(request).await;
     }
+    let path = request.uri().path().to_string();
     let accepts_gzip = accepts_gzip(request.headers());
 
     let mut response = next.run(request).await;
@@ -79,6 +156,22 @@ pub(super) async fn gzip(request: Request<Body>, next: Next) -> Response {
         return response;
     }
 
+    let cache_key = cache_key_for(&path, &response);
+    if let Some(key) = &cache_key {
+        let cached = gzip_cache().lock().ok().and_then(|cache| cache.get(key));
+        if let Some(compressed) = cached {
+            let (mut parts, _body) = response.into_parts();
+            parts
+                .headers
+                .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+            parts.headers.remove(header::CONTENT_LENGTH);
+            parts
+                .headers
+                .insert(header::CONTENT_LENGTH, length_value(compressed.len()));
+            return Response::from_parts(parts, Body::from(compressed));
+        }
+    }
+
     let (mut parts, body) = response.into_parts();
     let bytes = match to_bytes(body, MAX_SIZE).await {
         Ok(bytes) => bytes,
@@ -88,20 +181,30 @@ pub(super) async fn gzip(request: Request<Body>, next: Next) -> Response {
     };
 
     // 压缩是 CPU 活，2 MB 级的脚本在单核 NAS 上也要几十毫秒；挪到阻塞线程池，
-    // 避免压住 tokio 的 IO 线程。
-    let original = bytes.clone();
-    let compressed = tokio::task::spawn_blocking(move || gzip_bytes(&bytes)).await;
+    // 避免压住 tokio 的 IO 线程。失败时把原字节移回，不做无谓拷贝。
+    let compressed = tokio::task::spawn_blocking(move || match gzip_bytes(&bytes) {
+        Ok(value) => Ok(Bytes::from(value)),
+        Err(_) => Err(bytes),
+    })
+    .await;
     let compressed = match compressed {
         Ok(Ok(value)) => value,
-        // 压缩失败不是业务失败：原样发未压缩的正文，界面照常能用。
-        _ => {
+        Ok(Err(original)) => {
             parts.headers.remove(header::CONTENT_LENGTH);
             parts
                 .headers
                 .insert(header::CONTENT_LENGTH, length_value(original.len()));
             return Response::from_parts(parts, Body::from(original));
         }
+        // 阻塞任务异常中止时无法取回原字节，回 500 避免输出空正文。
+        Err(_) => return internal_error(),
     };
+
+    if let Some(key) = cache_key {
+        if let Ok(mut cache) = gzip_cache().lock() {
+            cache.insert(key, compressed.clone());
+        }
+    }
 
     parts
         .headers
@@ -250,4 +353,103 @@ fn internal_error() -> Response {
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(body)
         .unwrap_or_else(|_| Response::new(Body::empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use axum::{middleware, Router};
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn caches_static_etag_responses_and_skips_no_store() {
+        let payload = "console.log('hello agent2api');\n".repeat(100);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_for_static = hits.clone();
+        let body_static = payload.clone();
+        let body_dynamic = payload.clone();
+
+        let app = Router::new()
+            .route(
+                "/test-cache/app.js",
+                get(move || {
+                    let body = body_static.clone();
+                    hits_for_static.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+                            .header(header::CACHE_CONTROL, "public, max-age=31536000, immutable")
+                            .header(header::ETAG, "W/\"test-gzip-etag-1\"")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/test-cache/private",
+                get(move || {
+                    let body = body_dynamic.clone();
+                    async move {
+                        Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .header(header::CACHE_CONTROL, "no-store")
+                            .header(header::ETAG, "W/\"test-gzip-nostore\"")
+                            .body(Body::from(body))
+                            .unwrap()
+                    }
+                }),
+            )
+            .layer(middleware::from_fn(gzip));
+
+        let req = Request::builder()
+            .uri("/test-cache/app.js")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let resp1 = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp1.headers()[header::CONTENT_ENCODING], "gzip");
+        let bytes1 = to_bytes(resp1.into_body(), MAX_SIZE).await.unwrap();
+
+        let key = GzipCacheKey {
+            path: "/test-cache/app.js".to_string(),
+            etag: "W/\"test-gzip-etag-1\"".to_string(),
+        };
+        assert!(gzip_cache().lock().unwrap().get(&key).is_some());
+
+        let req2 = Request::builder()
+            .uri("/test-cache/app.js")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let resp2 = app.clone().oneshot(req2).await.unwrap();
+        assert_eq!(resp2.headers()[header::CONTENT_ENCODING], "gzip");
+        let bytes2 = to_bytes(resp2.into_body(), MAX_SIZE).await.unwrap();
+        assert_eq!(bytes1, bytes2);
+
+        let mut decoder = GzDecoder::new(bytes2.as_ref());
+        let mut decoded = String::new();
+        decoder.read_to_string(&mut decoded).unwrap();
+        assert_eq!(decoded, payload);
+
+        let dyn_req = Request::builder()
+            .uri("/test-cache/private")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let dyn_resp = app.oneshot(dyn_req).await.unwrap();
+        assert_eq!(dyn_resp.headers()[header::CONTENT_ENCODING], "gzip");
+        let dyn_key = GzipCacheKey {
+            path: "/test-cache/private".to_string(),
+            etag: "W/\"test-gzip-nostore\"".to_string(),
+        };
+        assert!(gzip_cache().lock().unwrap().get(&dyn_key).is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+    }
 }

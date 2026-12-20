@@ -28,8 +28,45 @@ let current: readonly Advertisement[] = EMPTY
 let currentKey = ''
 let requestGeneration = 0
 let inFlight = false
-let timer: ReturnType<typeof setInterval> | null = null
+let lastFetchedAt = 0
+let refreshDelayMs = 300_000
+let timer: ReturnType<typeof setTimeout> | null = null
 let expiryTimer: ReturnType<typeof setTimeout> | null = null
+let visibilityBound = false
+
+const MIN_REFRESH_MS = 60_000
+const MAX_REFRESH_MS = 3_600_000
+const DEFAULT_REFRESH_MS = 300_000
+
+function clearPollTimer(): void {
+  if (timer) { clearTimeout(timer); timer = null }
+}
+
+function scheduleNextPoll(): void {
+  clearPollTimer()
+  if (!listeners.size || (typeof document !== 'undefined' && document.hidden)) return
+  timer = setTimeout(() => {
+    timer = null
+    if (listeners.size && (typeof document === 'undefined' || !document.hidden)) void refresh()
+  }, refreshDelayMs)
+}
+
+function onVisibilityChange(): void {
+  if (!listeners.size) { clearPollTimer(); return }
+  if (typeof document !== 'undefined' && document.hidden) {
+    clearPollTimer()
+    return
+  }
+  const age = lastFetchedAt ? Date.now() - lastFetchedAt : refreshDelayMs
+  if (age >= refreshDelayMs) void refresh()
+  else scheduleNextPoll()
+}
+
+function ensureVisibilityListener(): void {
+  if (visibilityBound || typeof document === 'undefined') return
+  visibilityBound = true
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
 
 export function configureAdvertisements(read: Reader, source: () => string): void {
   reader = read
@@ -42,10 +79,13 @@ export function resetAdvertisements(): void {
   const switched = sourceIdentity !== '' && nextSource !== sourceIdentity
   requestGeneration++
   inFlight = false
+  lastFetchedAt = 0
+  refreshDelayMs = DEFAULT_REFRESH_MS
+  clearPollTimer()
   if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null }
   sourceIdentity = nextSource
   if (switched) publish(EMPTY)
-  if (reader) void refresh()
+  if (reader && listeners.size > 0) void refresh()
 }
 
 function publish(items: readonly Advertisement[]): void {
@@ -95,6 +135,9 @@ async function refresh(): Promise<void> {
       || result.expiresInSeconds < 0 || result.expiresInSeconds > 3600 || !Array.isArray(result.items) || result.items.length > 100) {
       return
     }
+    const nextDelay = Math.min(MAX_REFRESH_MS, Math.max(MIN_REFRESH_MS, Math.round(result.expiresInSeconds * 1000) || DEFAULT_REFRESH_MS))
+    refreshDelayMs = nextDelay
+    lastFetchedAt = Date.now()
     const serverTime = result.serverTime
     if (!result.enabled) {
       if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null }
@@ -107,7 +150,12 @@ async function refresh(): Promise<void> {
     scheduleNextEnd(items, serverTime, started)
   } catch {
     // 读取失败时保留上一次明确获得的展示状态，不因临时网络或桥接异常清空广告。
-  } finally { if (generation === requestGeneration) inFlight = false }
+  } finally {
+    if (generation === requestGeneration) {
+      inFlight = false
+      scheduleNextPoll()
+    }
+  }
 }
 
 function validAdvertisement(ad: Advertisement): boolean {
@@ -145,11 +193,13 @@ function safeImage(value: unknown): boolean {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
-  if (!timer) timer = setInterval(() => void refresh(), 10000)
-  void refresh()
+  ensureVisibilityListener()
+  const stale = !lastFetchedAt || Date.now() - lastFetchedAt >= MIN_REFRESH_MS
+  if (stale) void refresh()
+  else scheduleNextPoll()
   return () => {
     listeners.delete(listener)
-    if (!listeners.size && timer) { clearInterval(timer); timer = null }
+    if (!listeners.size) clearPollTimer()
   }
 }
 

@@ -4,6 +4,7 @@ import { loadAssistantConfig, saveAssistantConfig, toast, type AssistantConfig }
 
 export function useAssistantConfig() {
   const [config, setConfig] = React.useState<AssistantConfig | null>(null)
+  const [loaded, setLoaded] = React.useState(false)
   const [status, setStatus] = React.useState('')
   const [failed, setFailed] = React.useState(false)
   const configRef = React.useRef<AssistantConfig | null>(null)
@@ -28,6 +29,7 @@ export function useAssistantConfig() {
       loadedRef.current = true
       retryRef.current = 0
       if (!mountedRef.current || revision !== revisionRef.current) return
+      setLoaded(true)
       update(next)
       setFailed(false)
       setStatus('')
@@ -74,5 +76,5 @@ export function useAssistantConfig() {
     }
   }, [])
 
-  return { config, configRef, status, failed, load, save }
+  return { config, configRef, loaded, status, failed, load, save }
 }

@@ -102,22 +102,33 @@ export function connectionsOf(id: string): number {
   return getStore().connections.get(id) || 0
 }
 
-/** 数值不变时不通知页面，读取失败时保留上一份连接数。 */
+let connectionsInflight: Promise<boolean> | null = null
+
+/** 数值不变时不通知页面，读取失败时保留上一份连接数；并发调用合并为一次。 */
 export async function syncConnections(): Promise<boolean> {
-  try {
-    const data = await shared().workbuddyDesktop?.getAccountConnections?.()
-    const counts = data?.counts && typeof data.counts === 'object' ? data.counts : {}
-    const connections = new Map<string, number>()
-    for (const [id, value] of Object.entries(counts)) {
-      const count = Number(value) || 0
-      if (count > 0) connections.set(id, count)
+  if (connectionsInflight) return connectionsInflight
+  const task = (async () => {
+    try {
+      const data = await shared().workbuddyDesktop?.getAccountConnections?.()
+      const counts = data?.counts && typeof data.counts === 'object' ? data.counts : {}
+      const connections = new Map<string, number>()
+      for (const [id, value] of Object.entries(counts)) {
+        const count = Number(value) || 0
+        if (count > 0) connections.set(id, count)
+      }
+      if (sameConnections(connections, getStore().connections)) return true
+      patch({ connections })
+      return true
+    } catch {
+      // 静默：下一次轮询自然重试（与 app.js 的 refresh / syncLogsBadge 同一取舍）
+      return false
     }
-    if (sameConnections(connections, getStore().connections)) return true
-    patch({ connections })
-    return true
-  } catch {
-    // 静默：下一次轮询自然重试（与 app.js 的 refresh / syncLogsBadge 同一取舍）
-    return false
+  })()
+  connectionsInflight = task
+  try {
+    return await task
+  } finally {
+    if (connectionsInflight === task) connectionsInflight = null
   }
 }
 

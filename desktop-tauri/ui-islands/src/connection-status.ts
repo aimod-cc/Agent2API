@@ -418,35 +418,46 @@ function applyBackendStatus(status: BackendStatusPayload | null | undefined): vo
   }
 }
 
+let healthProbeInflight: Promise<boolean> | null = null
+
 async function probeHealthDirect(): Promise<boolean> {
-  const controller = typeof AbortController === 'function' ? new AbortController() : null
-  const timer = controller ? window.setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS) : null
-  try {
-    const response = await fetch('/health', {
-      cache: 'no-store',
-      headers: { Accept: 'application/json' },
-      signal: controller?.signal,
-    })
-    if (response.status === 404) {
-      const fallback = await fetch('/api/panel/status', {
+  if (healthProbeInflight) return healthProbeInflight
+  const task = (async () => {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null
+    const timer = controller ? window.setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS) : null
+    try {
+      const response = await fetch('/health', {
         cache: 'no-store',
         headers: { Accept: 'application/json' },
         signal: controller?.signal,
       })
-      if (!fallback.ok) return false
-      const payload = (await fallback.json().catch(() => null)) as {
-        success?: unknown
-        data?: { registered?: unknown } | null
-      } | null
-      return Boolean(payload?.success === true && typeof payload.data?.registered === 'boolean')
+      if (response.status === 404) {
+        const fallback = await fetch('/api/panel/status', {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+          signal: controller?.signal,
+        })
+        if (!fallback.ok) return false
+        const payload = (await fallback.json().catch(() => null)) as {
+          success?: unknown
+          data?: { registered?: unknown } | null
+        } | null
+        return Boolean(payload?.success === true && typeof payload.data?.registered === 'boolean')
+      }
+      if (!response.ok) return false
+      const payload = (await response.json().catch(() => null)) as { status?: unknown } | null
+      return Boolean(payload && typeof payload.status === 'string')
+    } catch {
+      return false
+    } finally {
+      if (timer !== null) window.clearTimeout(timer)
     }
-    if (!response.ok) return false
-    const payload = (await response.json().catch(() => null)) as { status?: unknown } | null
-    return Boolean(payload && typeof payload.status === 'string')
-  } catch {
-    return false
+  })()
+  healthProbeInflight = task
+  try {
+    return await task
   } finally {
-    if (timer !== null) window.clearTimeout(timer)
+    if (healthProbeInflight === task) healthProbeInflight = null
   }
 }
 
