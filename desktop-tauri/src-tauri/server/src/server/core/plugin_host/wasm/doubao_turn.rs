@@ -67,13 +67,13 @@ impl Context {
         }
         let client = self.doubao_turn.as_ref().ok_or_else(invalid)?.client.client().map_err(|_| invalid())?.clone();
         let task = (url.path()=="/chat/async/chunk_stream").then(||body["task_id"].as_str().unwrap_or("").to_string());
-        let opened = script::open_pinned_body(params,pinned_body,client,deadline.cap_at(self.call_deadline)).await;
+        let opened = script::open_tracked_pinned_body(params,pinned_body,client,deadline.cap_at(self.call_deadline)).await;
         if url.path() == "/chat/completion" {
             self.finish_http_submission(&opened);
         } else {
             self.confirm_stream_started();
         }
-        let (result,handle) = opened?;
+        let (result,handle) = opened.map_err(|err| err.wire)?;
         if result["status"] == 200 && result["headers"]["content-type"].as_str().is_some_and(|value| value.starts_with("text/event-stream")) {
             if let Some(turn) = self.doubao_turn.as_mut() {
                 turn.readers.insert(handle.id().to_string(),receipt::Reader::new(task));

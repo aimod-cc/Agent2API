@@ -36,7 +36,7 @@ impl HttpDeadline {
         else { Ok(()) }
     }
 
-    async fn elapsed(self) {
+    pub(super) async fn elapsed(self) {
         match self.0 {
             Some(deadline) => tokio::time::sleep_until(deadline).await,
             None => std::future::pending::<()>().await,

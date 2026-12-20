@@ -471,9 +471,9 @@ impl Context {
                         let body = super::http::body(self, &params, deadline)?;
                         deadline.check()?;
                         self.guard_http_submission(&params)?;
-                        let opened = script::open_pinned_body(&params, body, client, deadline.cap_at(self.call_deadline)).await;
+                        let opened = script::open_tracked_pinned_body(&params, body, client, deadline.cap_at(self.call_deadline)).await;
                         self.finish_http_submission(&opened);
-                        let (result, handle) = opened?;
+                        let (result, handle) = opened.map_err(|err| err.wire)?;
                         return self.keep_http(result,handle,deadline);
                     }
                     let body = super::http::body(self, &params, deadline)?;
@@ -499,11 +499,11 @@ impl Context {
                     deadline.check()?;
                     self.guard_http_submission(&params)?;
                     let opened = match direct_pinned {
-                        Some(client) => script::open_pinned_body(&params, body, client, deadline).await,
-                        None => script::open_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await,
+                        Some(client) => script::open_tracked_pinned_body(&params, body, client, deadline).await,
+                        None => script::open_tracked_body_with_policy(&params, body, self.system_proxy_when_unset, deadline).await,
                     };
                     self.finish_http_submission(&opened);
-                    let (result, handle) = opened?;
+                    let (result, handle) = opened.map_err(|err| err.wire)?;
                     self.keep_http(result, handle, deadline)
                 }
             }
@@ -514,6 +514,7 @@ impl Context {
                     None => Err(super::error("当前调用的 HTTP 连接已结束")),
                 };
                 self.observe_http_rejection(&id, &result);
+                self.note_http_submission_read_failure(&result);
                 if let (Some(turn),Ok(value)) = (&mut self.doubao_turn,&result) {
                     if let Err(error) = super::doubao_turn::observe(turn,&id,value) { self.forget_http(&id); return Err(error); }
                 }

@@ -207,7 +207,7 @@ pub(crate) fn note(telemetry: &super::usage::RequestTelemetry, decision: &ErrorD
     } else {
         "fallback"
     };
-    telemetry.note_error_policy(json!({
+    let mut payload = json!({
         "ruleId": decision.rule.id,
         "ruleName": decision.rule.name,
         "source": decision.rule_source,
@@ -219,7 +219,21 @@ pub(crate) fn note(telemetry: &super::usage::RequestTelemetry, decision: &ErrorD
         "timeSource": time_source,
         "exception": decision.exception,
         "reason": reason.unwrap_or(action)
-    }));
+    });
+    if let Some(map) = payload.as_object_mut() {
+        if telemetry.response_started() {
+            map.insert("failureStage".to_string(), json!("response_started"));
+            map.insert("replayBlockBasis".to_string(), json!("已向下游开始输出响应"));
+        } else if telemetry.replay_guard().blocked() {
+            if let Some(detail) = telemetry.replay_guard().block_detail() {
+                map.insert("failureStage".to_string(), json!(detail.stage));
+                map.insert("replayBlockBasis".to_string(), json!(detail.basis));
+            }
+        } else if let Some(stage) = telemetry.replay_guard().last_unsubmitted_stage() {
+            map.insert("failureStage".to_string(), json!(stage));
+        }
+    }
+    telemetry.note_error_policy(payload);
 }
 
 pub(super) fn remember_cooldown(service: &super::UpstreamService, settings: &config::ErrorSettings, account_id: &str, model: &str,

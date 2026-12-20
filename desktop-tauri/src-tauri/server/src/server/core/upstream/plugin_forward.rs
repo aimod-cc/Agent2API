@@ -44,7 +44,14 @@ pub(super) async fn forward(
             }
         }
         error_policy::attach(&mut error, &decision);
-        error_policy::note(telemetry, &decision, blocked_or_started.then_some("已进入不可重放状态，只记录账号状态，不重发不换号"));
+        let blocked_reason = if telemetry.response_started() {
+            Some("响应已开始，未重放；只记录原账号的恢复时间".to_string())
+        } else if telemetry.replay_guard().blocked() {
+            Some(telemetry.replay_guard().blocked_reason())
+        } else {
+            None
+        };
+        error_policy::note(telemetry, &decision, blocked_reason.as_deref());
         if policy.suspend_account && !account.is_empty() {
             super::error_policy_finish::persist_account_action(store, account, true, None, &policy.reason);
         }
@@ -113,5 +120,261 @@ pub(super) async fn forward(
             }
         } else { tokio::time::sleep(std::time::Duration::from_millis(delay)).await; }
         last_error = Some(error);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use serde_json::json;
+
+    use crate::server::config::error_policy::{
+        CooldownMode, CooldownScope, ErrorAction, ErrorKind, ErrorPolicySnapshot, ErrorRule,
+        ErrorSettings,
+    };
+    use crate::server::core::providers::adapter::{
+        ChatRequestPlan, ModelRefreshOutcome, ProviderKind, UpstreamErrorClass,
+    };
+    use crate::server::core::providers::policy::ErrorPolicy;
+
+    #[derive(Clone, Copy)]
+    enum MockFailureMode {
+        ConnectFailedThenSwitch,
+        SubmittedStreamDrop,
+    }
+
+    struct MockCodeArtsAdapter {
+        mode: MockFailureMode,
+        attempts: Arc<AtomicUsize>,
+    }
+
+    impl ProviderAdapter for MockCodeArtsAdapter {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::WorkBuddy
+        }
+        fn provider_id(&self) -> &'static str {
+            "codearts"
+        }
+        fn list_models(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn forwards_response(&self) -> bool {
+            true
+        }
+        fn build_chat_request(
+            &self,
+            _: &Value,
+            _: &Value,
+            _: &HeaderMap,
+        ) -> Result<ChatRequestPlan, GatewayError> {
+            panic!("插件会话转发测试不应走 build_chat_request")
+        }
+        fn ensure_access_token<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>,
+        > {
+            Box::pin(async { panic!("插件会话转发测试不应读取凭证") })
+        }
+        fn refresh_models<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+            _: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ModelRefreshOutcome> + Send + 'a>> {
+            Box::pin(async { panic!("插件会话转发测试不应拉取模型") })
+        }
+        fn classify_error(&self, status: u16, body: &Value) -> UpstreamErrorClass {
+            UpstreamErrorClass::Fatal {
+                status,
+                message: body["message"].as_str().unwrap_or("codearts error").to_string(),
+                upstream_code: None,
+            }
+        }
+        fn is_error_response(&self, status: u16, _: &HeaderMap) -> bool {
+            !(200..300).contains(&status)
+        }
+        fn retry_decision_async<'a>(
+            &'a self,
+            _: u16,
+            _: &'a Value,
+            _: usize,
+            _: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RetryDecision> + Send + 'a>> {
+            Box::pin(async { RetryDecision::Default })
+        }
+        fn error_policy_async<'a>(
+            &'a self,
+            _: u16,
+            _: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ErrorPolicy> + Send + 'a>> {
+            Box::pin(async { ErrorPolicy::default() })
+        }
+        fn forward_conversation<'a>(
+            &'a self,
+            _store: &'a AccountStore,
+            account_id: &'a str,
+            _body: &'a Value,
+            _client_headers: &'a HeaderMap,
+            _proxy: Option<ResolvedProxy>,
+            _stream: bool,
+            telemetry: &'a Arc<RequestTelemetry>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>,
+        > {
+            let mode = self.mode;
+            let attempts = Arc::clone(&self.attempts);
+            Box::pin(async move {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                let lease = telemetry
+                    .replay_guard()
+                    .open_call()
+                    .map_err(|_| super::super::replay_guard::blocked_error())?;
+                let prep = lease.preparation();
+                prep.freeze().expect("同代首次冻结必须成功");
+                match mode {
+                    MockFailureMode::ConnectFailedThenSwitch => {
+                        if account_id == "acc-2" {
+                            prep.lock_permanent_replay_block_with_detail(
+                                "upstream_response",
+                                "上游已返回 HTTP 200，无法确认是否已受理或扣费",
+                            );
+                            lease.close();
+                            return Ok(ForwardOutcome::Completion {
+                                body: json!({ "id": "ok-from-acc-2" }),
+                            });
+                        }
+                        prep.confirm_unsubmitted_http_rejection_with_stage("connect_failed");
+                        lease.close();
+                        Err(GatewayError::with_status(
+                            502,
+                            "CodeArts 请求或响应读取失败；没有在本次调用内切换账号、回退直连或重发请求",
+                        )
+                        .with_code("codearts_transport"))
+                    }
+                    MockFailureMode::SubmittedStreamDrop => {
+                        prep.lock_permanent_replay_block_with_detail(
+                            "upstream_response",
+                            "上游已返回 HTTP 200，无法确认是否已受理或扣费",
+                        );
+                        prep.note_response_read_failure();
+                        lease.close();
+                        Err(GatewayError::with_status(
+                            502,
+                            "CodeArts 请求或响应读取失败；没有在本次调用内切换账号、回退直连或重发请求",
+                        )
+                        .with_code("codearts_transport"))
+                    }
+                }
+            })
+        }
+    }
+
+    fn transient_502_budget(resends: u64) -> super::super::provider_loop::RetryBudget {
+        let mut settings = ErrorSettings::default();
+        settings.resends = resends;
+        settings.interval_seconds = 0;
+        settings.rules = vec![ErrorRule {
+            id: "transient".into(),
+            name: "临时传输失败".into(),
+            kind: ErrorKind::Transient,
+            extra_kinds: Vec::new(),
+            statuses: vec![502],
+            code: String::new(),
+            provider: "*".into(),
+            model: String::new(),
+            enabled: true,
+            action: ErrorAction::RetryThenSwitch,
+            resends: Some(resends),
+            interval_seconds: Some(0),
+            cooldown: CooldownMode::Protection,
+            fallback_seconds: 10,
+            exponential: false,
+            fallback_cap_seconds: 60,
+            scope: CooldownScope::Model,
+        }];
+        let snapshot = Arc::new(ErrorPolicySnapshot {
+            settings,
+            configured: true,
+            legacy: false,
+        });
+        super::super::provider_loop::RetryBudget::from_snapshot(snapshot)
+    }
+
+    /// 回归（Issue #1017 场景 1）：确认未发出（建连失败）时，应按 transient + 502 规则原账号重发，
+    /// 次数用尽后不锁死重放保护，允许切换到下一个可用账号并成功完成请求。
+    #[tokio::test]
+    async fn codearts_unsubmitted_connect_failure_retries_and_allows_account_switch() {
+        let store = AccountStore::with_db(None);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let adapter = MockCodeArtsAdapter {
+            mode: MockFailureMode::ConnectFailedThenSwitch,
+            attempts: Arc::clone(&attempts),
+        };
+        let telemetry = Arc::new(RequestTelemetry::new());
+        telemetry.note_attempt_started("codearts", "acc-1");
+        let mut budget = transient_502_budget(2);
+        let body = json!({ "model": "deepseek-v4.1-flash-1017" });
+        let headers = HeaderMap::new();
+
+        let err = forward(&adapter, &store, "acc-1", &body, &headers, None, false, &telemetry, &mut budget)
+            .await
+            .err()
+            .expect("acc-1 连续建连失败耗尽重发后应返回错误以便换号");
+        assert_eq!(err.status_code, 502);
+        assert_eq!(attempts.load(Ordering::SeqCst), 3, "应执行 1 次首试 + 2 次同账号重发");
+        assert!(!telemetry.replay_guard().blocked(), "确认未发送不得锁死外层换号资格");
+        let snapshot = telemetry.snapshot();
+        assert_eq!(
+            snapshot.attempts_detail[0].error_policy.as_ref().and_then(|v| v["failureStage"].as_str()),
+            Some("connect_failed")
+        );
+
+        // 切换到 acc-2（共用同一 telemetry / ReplayGuard），应成功发出并拿到结果
+        let ok = forward(&adapter, &store, "acc-2", &body, &headers, None, false, &telemetry, &mut budget)
+            .await
+            .expect("换号到 acc-2 后应成功完成请求");
+        assert!(matches!(ok, ForwardOutcome::Completion { .. }));
+        assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    }
+
+    /// 回归（Issue #1017 场景 2）：已提交后响应流中断，必须保持不可重放保护（不重发、不换号），
+    /// 并在 errorPolicy 中标明失败阶段与禁止重放依据。
+    #[tokio::test]
+    async fn codearts_submitted_stream_drop_blocks_retry_and_switch_with_diagnostic_detail() {
+        let store = AccountStore::with_db(None);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let adapter = MockCodeArtsAdapter {
+            mode: MockFailureMode::SubmittedStreamDrop,
+            attempts: Arc::clone(&attempts),
+        };
+        let telemetry = Arc::new(RequestTelemetry::new());
+        telemetry.note_attempt_started("codearts", "acc-1");
+        let mut budget = transient_502_budget(2);
+        let body = json!({ "model": "deepseek-v4.1-flash-1017" });
+        let headers = HeaderMap::new();
+
+        let err = forward(&adapter, &store, "acc-1", &body, &headers, None, false, &telemetry, &mut budget)
+            .await
+            .err()
+            .expect("已提交后断流应直接返回错误");
+        assert_eq!(err.status_code, 502);
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "已进入不可重放状态不得重发");
+        assert!(telemetry.replay_guard().blocked(), "已提交后断流必须永久拦截换号");
+
+        let snapshot = telemetry.snapshot();
+        let policy = snapshot.attempts_detail[0].error_policy.clone().expect("应记录 errorPolicy 诊断信息");
+        assert_eq!(policy["failureStage"].as_str(), Some("response_read"));
+        assert!(
+            policy["replayBlockBasis"].as_str().is_some_and(|v| v.contains("读取响应阶段")),
+            "应记录禁止重放依据: {policy}"
+        );
+        assert!(
+            policy["reason"].as_str().is_some_and(|v| v.contains("读取上游响应")),
+            "reason 应标明失败阶段: {policy}"
+        );
     }
 }
