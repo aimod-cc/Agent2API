@@ -315,6 +315,21 @@ fn invalid() -> GatewayError {
     GatewayError::bad_request("Trae 官方回调参数无效、冲突或没有唯一授权码，未受理")
 }
 
+/// 浏览器启用 HTTPS-First / HSTS 时可能将 `http://127.0.0.1:<port>/authorize` 自动升级为 `https://`，
+/// 手动粘贴回调在严格匹配同一回环地址、端口与路径的前提下兼容 `https://`。
+fn matches_expected_callback(base: &str, expected_callback: &str) -> bool {
+    if base == expected_callback {
+        return true;
+    }
+    matches!(
+        (
+            base.strip_prefix("https://"),
+            expected_callback.strip_prefix("http://"),
+        ),
+        (Some(actual), Some(expected)) if actual == expected
+    )
+}
+
 /// 供已鉴权的当前托管步骤手动粘贴回调使用：允许去首尾空白，并返回脱敏的 400 失败原因。
 pub(super) fn parse_manual_url(raw: &str, expected_callback: &str) -> Result<Input, GatewayError> {
     let raw = raw.trim();
@@ -334,7 +349,7 @@ pub(super) fn parse_manual_url(raw: &str, expected_callback: &str) -> Result<Inp
         ));
     }
     let Some((base, _)) = raw.split_once('?') else {
-        if raw == expected_callback {
+        if matches_expected_callback(raw, expected_callback) {
             return Err(GatewayError::bad_request(
                 "回调地址缺少查询参数，请复制浏览器地址栏中的完整回调地址",
             ));
@@ -343,7 +358,7 @@ pub(super) fn parse_manual_url(raw: &str, expected_callback: &str) -> Result<Inp
             "回调地址与当前 Trae 登录端口或路径不匹配，请复制本次最新授权跳转的完整地址",
         ));
     };
-    if base != expected_callback {
+    if !matches_expected_callback(base, expected_callback) {
         return Err(GatewayError::bad_request(
             "回调地址与当前 Trae 登录端口或路径不匹配，请复制本次最新授权跳转的完整地址",
         ));
@@ -400,5 +415,42 @@ mod tests {
         assert_eq!(refresh_cb.status_code, 400);
         assert!(refresh_cb.message.contains("续期令牌"));
         assert!(!refresh_cb.message.contains("secret_rt_999"));
+    }
+
+    #[test]
+    fn manual_callback_accepts_https_upgraded_same_port_and_rejects_mismatches() {
+        let expected = "http://127.0.0.1:41043/authorize";
+        let secret_code = "syntheticTraeAuthCode_1234567890";
+        let https_valid = format!(
+            "https://127.0.0.1:41043/authorize?isRedirect=true&scope=trae&authCodeInfo=%7B%22AuthCode%22%3A%22{secret_code}%22%2C%22ExpireAt%22%3A1797750916057%7D&host=https%3A%2F%2Fapi.trae.com.cn&userRegion=cn"
+        );
+        match parse_manual_url(&https_valid, expected) {
+            Ok(Input::Code(code)) => assert_eq!(code.as_str(), secret_code),
+            _ => panic!("https-upgraded callback on same host/port/path should be accepted"),
+        }
+
+        let https_missing_query = parse_manual_url("https://127.0.0.1:41043/authorize", expected)
+            .err()
+            .expect("https missing query should fail");
+        assert_eq!(https_missing_query.status_code, 400);
+        assert!(https_missing_query.message.contains("缺少查询参数"));
+
+        let https_wrong_port = parse_manual_url(
+            &format!("https://127.0.0.1:49999/authorize?authCode={secret_code}"),
+            expected,
+        )
+        .err()
+        .expect("https wrong port should fail");
+        assert_eq!(https_wrong_port.status_code, 400);
+        assert!(https_wrong_port.message.contains("端口或路径不匹配"));
+
+        let ftp_scheme = parse_manual_url(
+            &format!("ftp://127.0.0.1:41043/authorize?authCode={secret_code}"),
+            expected,
+        )
+        .err()
+        .expect("non-http/https scheme should fail");
+        assert_eq!(ftp_scheme.status_code, 400);
+        assert!(ftp_scheme.message.contains("端口或路径不匹配"));
     }
 }
