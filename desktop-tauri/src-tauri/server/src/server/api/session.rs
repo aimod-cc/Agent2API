@@ -34,7 +34,6 @@ use axum::extract::{Json, OriginalUri, Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::server::api::health::UNCONFIGURED_REASON;
 use crate::server::config;
@@ -148,7 +147,7 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         "providerIconsRev": provider_icons_rev,
         "pluginStartup": plugin_startup,
     });
-    let rev = session_revision(&payload, include_models);
+    let rev = session_revision(&mut payload, include_models);
     if icons_unchanged && expected_rev.as_deref() == Some(rev.as_str()) {
         return ok_json(json!({ "unchanged": true, "rev": rev }));
     }
@@ -161,22 +160,35 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
     ok_json(payload)
 }
 
-fn session_revision(payload: &Value, include_models: bool) -> String {
-    let mut canonical = payload.clone();
-    if let Some(startup) = canonical.get_mut("pluginStartup").and_then(Value::as_object_mut) {
-        startup.remove("now");
-    }
-    if let Some(sorting) = canonical
+fn session_revision(payload: &mut Value, include_models: bool) -> String {
+    // 原地暂存两个易变时间戳，避免为计算哈希克隆整份会话对象及分配大字符串。
+    let startup_now = payload
+        .get_mut("pluginStartup")
+        .and_then(Value::as_object_mut)
+        .and_then(|startup| startup.remove("now"));
+    let sorting_updated_at = payload
         .get_mut("accounts")
         .and_then(|accounts| accounts.get_mut("sorting"))
         .and_then(Value::as_object_mut)
-    {
-        sorting.remove("updatedAt");
+        .and_then(|sorting| sorting.remove("updatedAt"));
+    let digest = crate::server::http::sha256_json_hex(
+        if include_models { b"m1" } else { b"m0" },
+        payload,
+    );
+    if let Some(now) = startup_now {
+        if let Some(startup) = payload.get_mut("pluginStartup").and_then(Value::as_object_mut) {
+            startup.insert("now".to_string(), now);
+        }
     }
-    let mut hasher = Sha256::new();
-    hasher.update(if include_models { b"m1" } else { b"m0" });
-    hasher.update(canonical.to_string().as_bytes());
-    let digest = format!("{:x}", hasher.finalize());
+    if let Some(ts) = sorting_updated_at {
+        if let Some(sorting) = payload
+            .get_mut("accounts")
+            .and_then(|accounts| accounts.get_mut("sorting"))
+            .and_then(Value::as_object_mut)
+        {
+            sorting.insert("updatedAt".to_string(), ts);
+        }
+    }
     digest[..16].to_string()
 }
 
@@ -2002,13 +2014,13 @@ fn callback_preserves_forwarded_scheme_and_raw_query() {
 
 #[test]
 fn session_revision_changes_when_provider_groups_change() {
-    let base = json!({
+    let mut base = json!({
         "accounts": {
             "accounts": [],
             "providerGroups": { "groups": [], "assignments": {} }
         }
     });
-    let updated = json!({
+    let mut updated = json!({
         "accounts": {
             "accounts": [],
             "providerGroups": {
@@ -2017,7 +2029,7 @@ fn session_revision_changes_when_provider_groups_change() {
             }
         }
     });
-    assert_ne!(session_revision(&base, true), session_revision(&updated, true));
+    assert_ne!(session_revision(&mut base, true), session_revision(&mut updated, true));
 }
 
 // ─── POST /api/session/refresh ──────────────────────────────

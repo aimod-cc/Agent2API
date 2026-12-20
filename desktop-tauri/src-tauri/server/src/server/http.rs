@@ -1758,6 +1758,29 @@ pub fn ok_json(data: Value) -> Response {
     Json(json!({ "success": true, "data": data })).into_response()
 }
 
+/// 零堆拷贝地流式计算 JSON 对象的 SHA-256（供会话/路由快照版本校验复用）。
+pub(crate) fn sha256_json_hex(prefix: &[u8], value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+
+    struct HashWriter(Sha256);
+    impl std::io::Write for HashWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.update(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = HashWriter(Sha256::new());
+    if !prefix.is_empty() {
+        writer.0.update(prefix);
+    }
+    let _ = serde_json::to_writer(&mut writer, value);
+    format!("{:x}", writer.0.finalize())
+}
+
 /// 管理 API 的不带 data 的成功响应：`{ success: true }`
 pub fn ok_empty() -> Response {
     Json(json!({ "success": true })).into_response()

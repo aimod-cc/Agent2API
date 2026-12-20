@@ -6,7 +6,6 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::server::{config, errors, ServerState};
 use crate::server::core::{providers, routing, routing_scope};
@@ -44,9 +43,7 @@ fn workspace_response(state: &ServerState, model: Option<String>, requested_rev:
         .and_then(|map| map.get_mut("sorting"))
         .and_then(Value::as_object_mut)
         .and_then(|sorting| sorting.remove("updatedAt"));
-    let bytes = serde_json::to_vec(&value).unwrap_or_default();
-    let digest = Sha256::digest(&bytes);
-    let snapshot_rev = format!("{digest:x}");
+    let snapshot_rev = crate::server::http::sha256_json_hex(b"", &value);
     if requested_rev.is_some_and(|rev| rev == snapshot_rev) {
         return json!({
             "unchanged": true,
