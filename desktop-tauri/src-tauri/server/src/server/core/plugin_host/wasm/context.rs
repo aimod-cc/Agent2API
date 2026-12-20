@@ -33,7 +33,7 @@ impl Shared {
             execution_slots: options.manifest.concurrency_hard_limit.map(|limit| Arc::new(Semaphore::new(limit))),
             verification_slots: Arc::new(Semaphore::new(4)), options,
             managed_tasks: Default::default(), catpaw_turns: Default::default(), antigravity_acp: Default::default(), callbacks,
-            system_proxy_when_unset: AtomicBool::new(false),
+            system_proxy_when_unset: AtomicBool::new(true),
             cancel: CancellationToken::new(), locks: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()), session_memory: Mutex::new(HashMap::new()), login_state: Mutex::new(Default::default()),
             interactions: Default::default(), login_proxies: Mutex::new(HashMap::new()),
