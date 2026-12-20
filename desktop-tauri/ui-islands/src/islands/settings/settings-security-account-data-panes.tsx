@@ -37,6 +37,7 @@ import {
   exportAccounts,
   importAccounts,
   openPasswordDialog,
+  openUsernameDialog,
   panelLogout,
   refreshCors,
   refreshRetention,
@@ -48,6 +49,7 @@ import {
   type StorageState,
 } from '../settings-state'
 import { CaptchaSettingsPanel } from '../settings-captcha'
+import { IpBlacklistSettingsPanel } from '../settings-ip-blacklist'
 import { CloudSyncPanel } from '../settings-cloud-sync'
 import { DatabaseBackupPanel } from '../settings-database-backup'
 import { OauthSettingsPanel } from '../settings-oauth'
@@ -193,10 +195,18 @@ export function AccountPane({ snap }: { snap: SettingsSnapshot }) {
                   {account.username || '—'}
                 </ItemTitle>
                 <ItemDescription>
-                  {t('修改密码后其他设备会话将失效，当前会话保留')}
+                  {t('修改账号或密码后其他设备会话将失效，当前会话保留')}
                 </ItemDescription>
               </ItemContent>
-              <ItemActions>
+              <ItemActions className='flex flex-wrap gap-2'>
+                <Button
+                  id='btn-account-change-username'
+                  variant='outline'
+                  size='sm'
+                  onClick={() => openUsernameDialog()}
+                >
+                  {t('修改账号')}
+                </Button>
                 <Button
                   id='btn-account-change-password'
                   variant='outline'
@@ -264,6 +274,7 @@ export function AccountPane({ snap }: { snap: SettingsSnapshot }) {
       ) : null}
 
       <CaptchaSettingsPanel disabled={snap.busy !== null} />
+      <IpBlacklistSettingsPanel disabled={snap.busy !== null} />
       <OauthSettingsPanel />
     </>
   )

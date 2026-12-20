@@ -16,8 +16,10 @@ import {
 import { t } from '../../i18n'
 import {
   closePasswordDialog,
+  closeUsernameDialog,
   resolveRetentionConfirm,
   submitPasswordChange,
+  submitUsernameChange,
 } from '../settings-state'
 
 /* ─── 保留期改小的确认框 ───────────────────── */
@@ -166,6 +168,107 @@ export function PasswordDialog({ password }: { password: { busy: boolean; error:
           </Button>
           <Button onClick={submit} disabled={busy || mismatch || !oldValue || !newValue || !repeat}>
             {busy ? t('正在修改…') : t('修改密码')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
+ * 「修改管理员账号」弹窗：当前密码 + 新账号名。
+ */
+export function UsernameDialog({
+  currentUsername,
+  dialog,
+}: {
+  currentUsername: string
+  dialog: { busy: boolean; error: string } | null
+}) {
+  const cancelRef = React.useRef<HTMLButtonElement | null>(null)
+  const [password, setPassword] = React.useState('')
+  const [newName, setNewName] = React.useState('')
+  const open = dialog !== null
+  const busy = dialog?.busy === true
+
+  React.useEffect(() => {
+    if (open) {
+      setPassword('')
+      setNewName(currentUsername || '')
+    } else {
+      setPassword('')
+      setNewName('')
+    }
+  }, [open, currentUsername])
+
+  const trimmed = newName.trim()
+  const unchanged = trimmed === currentUsername
+
+  function submit(): void {
+    if (busy || !password || !trimmed || unchanged) return
+    void submitUsernameChange(password, trimmed)
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={next => { if (!next) closeUsernameDialog() }}>
+      <DialogContent className='w-[min(430px,calc(100vw-48px))]' initialFocus={cancelRef}>
+        <DialogHeader>
+          <div className='min-w-0 flex-1'>
+            <DialogTitle>{t('修改管理员账号')}</DialogTitle>
+            <DialogDescription className='mt-0.5 text-[12px] text-subtle'>
+              {t('修改账号名后其他设备会话将失效，当前会话保留；下次登录请使用新账号名')}
+            </DialogDescription>
+          </div>
+        </DialogHeader>
+        <DialogBody className='gap-3.5'>
+          <form
+            className='flex flex-col gap-3.5'
+            onSubmit={event => { event.preventDefault(); submit() }}
+            autoComplete='off'
+          >
+            <Field>
+              <FieldLabel htmlFor='account-new-username' className='text-[12.5px] font-medium text-foreground'>
+                {t('新管理员账号')}
+              </FieldLabel>
+              <Input
+                id='account-new-username'
+                type='text'
+                maxLength={64}
+                autoComplete='username'
+                placeholder={t('请输入新的管理员账号（1-64 字符）')}
+                value={newName}
+                disabled={busy}
+                onChange={event => setNewName(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor='account-rename-password' className='text-[12.5px] font-medium text-foreground'>
+                {t('当前密码')}
+              </FieldLabel>
+              <Input
+                id='account-rename-password'
+                type='password'
+                autoComplete='current-password'
+                placeholder={t('输入当前登录密码以验证身份')}
+                value={password}
+                disabled={busy}
+                onChange={event => setPassword(event.target.value)}
+              />
+            </Field>
+          </form>
+          {dialog?.error ? (
+            <div className='text-[12.5px] whitespace-pre-wrap text-destructive'>
+              {dialog.error}
+            </div>
+          ) : null}
+        </DialogBody>
+        <DialogFooter>
+          <div className='mr-auto' />
+          <Button ref={cancelRef} variant='outline' onClick={() => closeUsernameDialog()} disabled={busy}>
+            {t('取消')}
+          </Button>
+          <Button onClick={submit} disabled={busy || !password || !trimmed || unchanged}>
+            {busy ? t('正在修改…') : t('确认修改')}
           </Button>
         </DialogFooter>
       </DialogContent>

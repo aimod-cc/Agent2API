@@ -405,6 +405,30 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             "/api/panel/change-password",
             post(api::panel::panel_change_password),
         )
+        .route(
+            "/api/panel/change-username",
+            post(api::panel::panel_change_username),
+        )
+        .route(
+            "/api/panel/ip-blacklist",
+            get(api::panel::panel_ip_blacklist_get),
+        )
+        .route(
+            "/api/panel/ip-blacklist/settings",
+            axum::routing::put(api::panel::panel_ip_blacklist_settings_put),
+        )
+        .route(
+            "/api/panel/ip-blacklist/ban",
+            post(api::panel::panel_ip_blacklist_ban),
+        )
+        .route(
+            "/api/panel/ip-blacklist/unban",
+            post(api::panel::panel_ip_blacklist_unban),
+        )
+        .route(
+            "/api/panel/ip-blacklist/clear",
+            post(api::panel::panel_ip_blacklist_clear),
+        )
         // ── 整库备份 / 恢复（密码加密完整包，兼容旧 SQL 导入）──
         // 挂 protected：导出把全部凭证写进指定路径，导入整体替换数据库，
         // 都是 /api/config 级别敏感；文件由后端按壳选的路径直读直写
@@ -1165,6 +1189,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 文本响应统一 gzip：面板的 islands 产物与首屏 /api/session 都是大块文本，
         // 不压会让远程打开面板等上几十秒（见 compression 模块头）。只挂管理面 ——
         // 网关面的 /v1/* 是 SSE 流，不能在这里压。
+        .layer(middleware::from_fn(enforce_panel_ip_blacklist))
         .layer(middleware::from_fn(super::compression::gzip))
         .layer(middleware::from_fn_with_state(state.clone(), panel_drain_guard))
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
@@ -1357,6 +1382,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .layer(middleware::from_fn(require_api_key))
         .with_state(state);
     health.merge(open.merge(guarded))
+        .layer(middleware::from_fn(enforce_gateway_ip_blacklist))
         // CORS 挂在最外层：预检、404 与错误响应都要带上 CORS 头（同面板路由的口径）。
         // 只在设置里打开「网关跨域访问」后生效 —— 见 cors_gateway 的说明。
         // /health 自己那层无条件 CORS 在内侧，不受这个开关影响（见上面的说明）。
@@ -1725,6 +1751,54 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
     let method = request.method().as_str().to_string();
     logging::log("[Security]", &format!("❌ 拒绝未授权的请求: {method} {path}"));
     errors::unauthorized_response()
+}
+
+/// 面板路由的 IP 黑名单拦截：仅作用于 `/api/*`（跳过本机桌面壳会话、登录页探活/品牌与
+/// `/api/panel/login`——后者自带拦截与登录失败通知）。
+async fn enforce_panel_ip_blacklist(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if path.starts_with("/api/")
+        && path != "/api/panel/login"
+        && path != "/api/panel/status"
+        && path != "/api/panel/branding"
+        && path != "/api/panel/branding/logo"
+        && path != "/api/panel/cookie-probe"
+        && !crate::server::access::local_session_valid(request.headers())
+    {
+        if let Some(axum::extract::ConnectInfo(addr)) =
+            request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        {
+            let client_ip =
+                crate::server::trusted_proxies::resolve_client_ip(*addr, request.headers());
+            if let Some(blocked) = crate::server::access::ip_blacklist::check_blocked(client_ip, false) {
+                let message = crate::server::access::ip_blacklist::format_blocked_message(&blocked);
+                logging::log("[Security]", &format!("🚫 已拦截黑名单 IP 访问管理接口：{client_ip} {path}"));
+                return errors::management_error(429, &message);
+            }
+        }
+    }
+    next.run(request).await
+}
+
+/// 网关路由（`/v1/*` 等）的 IP 黑名单拦截：仅在黑名单范围配置为 `all` 时生效。
+async fn enforce_gateway_ip_blacklist(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if path != "/health" {
+        if let Some(axum::extract::ConnectInfo(addr)) =
+            request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        {
+            let client_ip =
+                crate::server::trusted_proxies::resolve_client_ip(*addr, request.headers());
+            if let Some(blocked) = crate::server::access::ip_blacklist::check_blocked(client_ip, true) {
+                let message = crate::server::access::ip_blacklist::format_blocked_message(&blocked);
+                logging::log("[Security]", &format!("🚫 已拦截黑名单 IP 访问网关接口：{client_ip} {path}"));
+                return errors::GatewayError::with_status(429, message)
+                    .with_code("ip_blacklisted")
+                    .payload_response();
+            }
+        }
+    }
+    next.run(request).await
 }
 
 /// 去掉 `Bearer ` 前缀（大小写不敏感，`\s+` 至少一个空白）。

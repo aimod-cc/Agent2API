@@ -995,6 +995,17 @@ const BRIDGE_JS: &str = r#"
         oldPassword: String(oldPassword || ''),
         newPassword: String(newPassword || ''),
       }),
+    changePanelUsername: (currentPassword, newUsername) =>
+      call('POST', '/api/panel/change-username', {
+        currentPassword: String(currentPassword || ''),
+        newUsername: String(newUsername || ''),
+      }),
+    getIpBlacklist: () => call('GET', '/api/panel/ip-blacklist'),
+    saveIpBlacklistSettings: payload =>
+      call('PUT', '/api/panel/ip-blacklist/settings', payload || {}),
+    banIpAddress: payload => call('POST', '/api/panel/ip-blacklist/ban', payload || {}),
+    unbanIpAddress: ip => call('POST', '/api/panel/ip-blacklist/unban', { ip: String(ip || '') }),
+    clearIpBlacklist: () => call('POST', '/api/panel/ip-blacklist/clear', {}),
 
     // ── models.dev 模型元数据（能力位与逐模型思考档位）──
     // 与 web_shim.rs 的同名方法逐字同形（桌面壳走 Tauri IPC，网页端走同源

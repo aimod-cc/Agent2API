@@ -32,6 +32,35 @@ export type PanelAccount = {
   loginEnabled?: boolean
 }
 
+export type IpBanScope = 'panel' | 'all'
+export type IpBanSource = 'auto' | 'manual'
+
+export type IpBlacklistSettings = {
+  enabled: boolean
+  maxFailures: number
+  banMinutes: number
+  progressive: boolean
+  scope: IpBanScope
+  exemptLoopback: boolean
+}
+
+export type IpBlacklistEntry = {
+  ip: string
+  source: IpBanSource
+  reason: string
+  bannedAt: number
+  expiresAt: number | null
+  remainingSeconds: number | null
+  strikes: number
+}
+
+export type IpBlacklistSnapshot = {
+  settings: IpBlacklistSettings
+  entries: IpBlacklistEntry[]
+  clientIp: string
+  progressiveCapMinutes: number
+}
+
 export type DatabaseTableStat = { table?: string; rows?: number }
 
 /** 整库导出结果（壳命令 export_database） */
@@ -383,6 +412,14 @@ export type SettingsBridge = {
   getPanelAccount(): Promise<PanelAccount | null | undefined>
   /** 改密码：要求旧密码；成功后后端撤销其他会话链，本会话保留 */
   changePanelPassword(oldPassword: string, newPassword: string): Promise<unknown>
+  /** 改管理员账号：要求当前密码；成功后后端撤销其他会话链，本会话保留 */
+  changePanelUsername?(currentPassword: string, newUsername: string): Promise<{ changed?: boolean; username?: string } | null | undefined>
+  /** IP 黑名单与防爆破 */
+  getIpBlacklist?(): Promise<IpBlacklistSnapshot | null | undefined>
+  saveIpBlacklistSettings?(payload: Partial<IpBlacklistSettings>): Promise<IpBlacklistSnapshot | null | undefined>
+  banIpAddress?(payload: { ip: string; durationMinutes?: number | null; reason?: string }): Promise<IpBlacklistSnapshot | null | undefined>
+  unbanIpAddress?(ip: string): Promise<IpBlacklistSnapshot | null | undefined>
+  clearIpBlacklist?(): Promise<IpBlacklistSnapshot | null | undefined>
   panelLogout(): Promise<unknown>
   /** 面板会话状态（桌面壳的登录通道）；网页端由 shim 以 cookie 状态回答 */
   panelSessionStatus?(): Promise<{ registered?: boolean; authenticated?: boolean } | null | undefined>
