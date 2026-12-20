@@ -19,6 +19,7 @@ const RETRY_INVALID_OUTPUT: &str = "⚠ Model produced invalid output.";
 const PREV_RESP_PREFIX: &str = "⚠ Your previous response ";
 const QUOTA_INDIVIDUAL: &str = "⚠ Individual quota reached";
 const QUOTA_THIRD_PARTY: &str = "⚠ Third-party quota reached";
+const QUOTA_POOL_EXHAUSTED: &str = "⚠ Quota pool exhausted";
 const BUSY_PREFIX: &str = "⚠ Our servers are experiencing high traffic right now";
 const UNAUTH_PREFIX: &str = "⚠ UNAUTHENTICATED (code 401)";
 const AUTH_EXPIRED: &str = "⚠ Authentication expired. Please log back in.";
@@ -61,6 +62,9 @@ impl InlineError {
                     format!("Antigravity 当前模型额度受限（预计 {r} 后重置），请等待重置或切换账号")
                 } else if detail.to_ascii_lowercase().contains("ai credits") {
                     "Antigravity 账号 AI Credits 余额不足，请补充或切换账号".to_string()
+                } else if detail.to_ascii_lowercase().contains("quota pool exhausted") {
+                    "Antigravity 组织共享额度池已耗尽（管理员未开启超额付费），请等待重置或切换账号"
+                        .to_string()
                 } else {
                     "Antigravity 当前模型额度或请求窗口受限，请等待重置或切换账号".to_string()
                 };
@@ -396,7 +400,10 @@ impl TextStreamFilter {
 }
 
 fn classify_terminal_notice(line: &str) -> Option<InlineError> {
-    if line.starts_with(QUOTA_INDIVIDUAL) || line.starts_with(QUOTA_THIRD_PARTY) {
+    if line.starts_with(QUOTA_INDIVIDUAL)
+        || line.starts_with(QUOTA_THIRD_PARTY)
+        || line.starts_with(QUOTA_POOL_EXHAUSTED)
+    {
         return Some(InlineError::Quota {
             detail: line.to_string(),
             reset: extract_reset_text(line),
@@ -780,5 +787,34 @@ mod tests {
         let (ntail, nerr, _) = normal.finish();
         assert!(ntail.is_empty());
         assert!(nerr.is_none());
+    }
+
+    #[test]
+    fn catches_org_quota_pool_exhausted_terminal_notice() {
+        let mut f = TextStreamFilter::new();
+        let s = f.push(
+            "\n⚠ Quota pool exhausted. Contact your administrator to enable overages.\n",
+        );
+        assert!(s.emit.is_empty());
+        let (tail, err, _) = f.finish();
+        assert!(tail.is_empty());
+        match err {
+            Some(inline @ InlineError::Quota { .. }) => {
+                let wire = inline.into_wire_error(None);
+                assert!(wire.code.as_deref().unwrap_or("").contains("antigravity_quota"));
+                assert!(wire.code.as_deref().unwrap_or("").contains("\"status\":429"));
+                assert!(wire.message.contains("组织共享额度池已耗尽"));
+            }
+            other => panic!("expected quota error, got {other:?}"),
+        }
+
+        // 若正文后续继续输出正常文本，仍作为普通引用文本放行，避免误杀
+        let mut quoted = TextStreamFilter::new();
+        let q1 = quoted.push("⚠ Quota pool exhausted. Contact your administrator to enable overages.\n");
+        assert!(q1.emit.is_empty());
+        let q2 = quoted.push("This message appears when Workspace overages are disabled.\n");
+        assert!(q2.emit.contains("Quota pool exhausted"));
+        let (_, qerr, _) = quoted.finish();
+        assert!(qerr.is_none());
     }
 }
