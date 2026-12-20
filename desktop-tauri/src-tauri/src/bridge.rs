@@ -1147,6 +1147,10 @@ const BRIDGE_JS: &str = r#"
     getImageCompress: () => call('GET', '/api/image-compress'),
     saveImageCompress: patch => call('PUT', '/api/image-compress', patch),
 
+    // ── Claude Code Auto mode 服务器端安全检查（设置页「网关 → Claude Code 自动模式安全检查」）──
+    getSafeguards: () => call('GET', '/api/safeguards'),
+    saveSafeguards: patch => call('PUT', '/api/safeguards', patch),
+
     // ── 余额自动查询调度策略（设置页「网关 → 余额自动查询调度」与账号页快捷弹窗）──
     getUsageSchedule: () => call('GET', '/api/usage-schedule'),
     saveUsageSchedule: patch => call('PUT', '/api/usage-schedule', patch),

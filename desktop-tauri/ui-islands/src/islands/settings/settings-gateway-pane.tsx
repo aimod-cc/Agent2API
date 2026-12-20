@@ -40,6 +40,7 @@ import { clientIdentificationApi } from '../settings-client-identification'
 import { NetworkAccessPanel } from '../settings-network-access'
 import { UsageSchedulePanel } from '../settings-usage-schedule'
 import { WebToolsPanel } from '../settings-web-tools'
+import { SafeguardsPanel } from '../settings-safeguards'
 import {
   NumberRow,
   PanelHead,
@@ -250,6 +251,7 @@ export function GatewayPane({ snap }: { snap: SettingsSnapshot }) {
       </Card>
 
       <WebToolsPanel />
+      <SafeguardsPanel active={snap.category === 'gateway'} />
       <Card render={<section />} className='panel'>
         <PanelHead
           title={t('开发者角色兼容')}

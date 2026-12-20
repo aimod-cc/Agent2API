@@ -160,6 +160,9 @@ Tanto o administrador quanto a chave de gateway podem ser predefinidos por vari�
 | `AGENT2API_BUN_PATH` | Caminho absoluto de um executável Bun local (1.2.0+) para plugins de script de terceiros; tem prioridade sobre as configurações da interface |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Limite do pool de processos ociosos do Antigravity `agy acp` (padrão `4`, faixa 0–64; `0` encerra processos ociosos logo após o uso) |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Tempo limite de ociosidade para reciclagem de processos Antigravity `agy acp` (segundos, padrão `180`, faixa 10–3600) |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Ativa a verificação de segurança no servidor para o Auto mode do Claude Code: padrão `0` (desativado), defina `1` para ativar (as configurações salvas no painel têm prioridade sobre variáveis de ambiente) |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Modelo classificador para a verificação de segurança do Auto mode do Claude Code (qualquer modelo, alias ou grupo de rota ativo no gateway; recomenda-se modelo leve; configurações do painel têm prioridade) |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Tempo limite por revisão de segurança do Auto mode do Claude Code (segundos, padrão `20`, faixa 5–120; configurações do painel têm prioridade) |
 
 **HTTPS**
 
@@ -217,6 +220,9 @@ Variáveis de ambiente (todas opcionais):
 | `AGENT2API_IMAGE_COMPRESS_CACHE_MB` | Limite do cache em memória do resultado da compactação de imagens de sessão (MiB, padrão `128`, faixa 8–4096, mesmas regras) |
 | `AGENT2API_AGY_MAX_POOLED_PROCS` | Limite do pool de processos ociosos do Antigravity `agy acp` (padrão `4`, faixa 0–64; `0` encerra processos ociosos logo após o uso) |
 | `AGENT2API_AGY_IDLE_TTL_SECS` | Tempo limite de ociosidade para reciclagem de processos Antigravity `agy acp` (segundos, padrão `180`, faixa 10–3600) |
+| `AGENT2API_SAFEGUARDS_ENABLED` | Ativa a verificação de segurança no servidor para o Auto mode do Claude Code: padrão `0` (desativado), defina `1` para ativar (as configurações salvas no painel têm prioridade sobre variáveis de ambiente) |
+| `AGENT2API_SAFEGUARDS_CLASSIFIER_MODEL` | Modelo classificador para a verificação de segurança do Auto mode do Claude Code (qualquer modelo, alias ou grupo de rota ativo no gateway; recomenda-se modelo leve; configurações do painel têm prioridade) |
+| `AGENT2API_SAFEGUARDS_TIMEOUT_SECS` | Tempo limite por revisão de segurança do Auto mode do Claude Code (segundos, padrão `20`, faixa 5–120; configurações do painel têm prioridade) |
 
 As atualizações de software e plugins consultam versões e baixam pacotes somente pelo [site oficial do Agent2API](https://agent2api.dev/downloads). Fontes personalizadas e aceleradores do GitHub não são mais aceitos, e nenhum token do GitHub é necessário. O proxy de saída para acessar o site pode ser escolhido nas configurações de atualização.
 

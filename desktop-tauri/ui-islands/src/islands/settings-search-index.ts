@@ -338,6 +338,15 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     heading: t('网页工具调用'),
   },
   {
+    id: 'gateway-safeguards',
+    category: 'gateway',
+    title: t('Claude Code 自动模式安全检查'),
+    summary: t('为 Claude Code Auto mode 开启服务器端安全检查并指定审核模型与超时'),
+    keywords: 'claude code auto mode safeguards safeguard_results 自动模式 安全检查 分类器 审核模型 协议错误 classifier',
+    selector: '#settings-safeguards-enabled',
+    heading: t('Claude Code 自动模式安全检查'),
+  },
+  {
     id: 'gateway-role-compat',
     category: 'gateway',
     title: t('开发者角色兼容'),
