@@ -117,7 +117,7 @@ export type MobileTaskCaptchaTask = {
 export function pollTaskCaptcha(
   clientId: string,
   ready: boolean,
-): Promise<{ active?: boolean; task?: MobileTaskCaptchaTask | null }> {
+): Promise<{ active?: boolean; task?: MobileTaskCaptchaTask | null; pollIntervalMs?: number }> {
   return apiCall('/api/task-plugins/captcha/poll', {
     method: 'POST',
     body: { clientId, ready },

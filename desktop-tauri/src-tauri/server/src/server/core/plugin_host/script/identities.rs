@@ -9,6 +9,8 @@
 //!   4. 账号导出 / 导入时按同一包 ID 做安全重映射，并支持旧快照手动关联冲突别名。
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -279,18 +281,67 @@ pub(crate) fn parse_synced_value(value: &Value) -> Result<SyncedIdentities, Stri
     Ok(sanitize_synced(parsed))
 }
 
+type AliasCache = HashMap<PathBuf, HashSet<String>>;
+
+fn alias_cache() -> &'static Mutex<AliasCache> {
+    static CACHE: OnceLock<Mutex<AliasCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn collect_aliases(synced: Option<&SyncedIdentities>) -> HashSet<String> {
+    let mut set = HashSet::new();
+    if let Some(synced) = synced {
+        for record in synced.packages.values() {
+            for id in record.aliases.values() {
+                set.insert(id.clone());
+            }
+        }
+    }
+    set
+}
+
+fn update_alias_cache(db: &Db, synced: Option<&SyncedIdentities>) {
+    if let Ok(mut cache) = alias_cache().lock() {
+        cache.insert(db.file().to_path_buf(), collect_aliases(synced));
+    }
+}
+
+/// 优先从内存缓存检查库中同步的脚本插件提供商 ID，避免在持锁路径上重入数据库。
+pub(crate) fn has_synced_provider(db: &Db, provider: &str) -> bool {
+    let key = db.file().to_path_buf();
+    if let Ok(cache) = alias_cache().lock() {
+        if let Some(aliases) = cache.get(&key) {
+            return aliases.contains(provider);
+        }
+    }
+    load_from_db(db).is_some_and(|synced| {
+        synced
+            .packages
+            .values()
+            .any(|record| record.aliases.values().any(|id| id == provider))
+    })
+}
+
 pub(crate) fn load_from_db(db: &Db) -> Option<SyncedIdentities> {
-    let raw: String = db
-        .with(|conn| {
-            conn.query_row("SELECT value FROM kv WHERE key = ?1", [KV_KEY], |row| {
-                row.get::<_, String>(0)
-            })
-            .optional()
+    let row_result = db.with(|conn| {
+        conn.query_row("SELECT value FROM kv WHERE key = ?1", [KV_KEY], |row| {
+            row.get::<_, String>(0)
         })
-        .and_then(Result::ok)??;
-    serde_json::from_str::<SyncedIdentities>(&raw)
+        .optional()
+    })?;
+    let raw = match row_result {
+        Ok(Some(raw)) => raw,
+        Ok(None) => {
+            update_alias_cache(db, None);
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let synced = serde_json::from_str::<SyncedIdentities>(&raw)
         .ok()
-        .map(sanitize_synced)
+        .map(sanitize_synced);
+    update_alias_cache(db, synced.as_ref());
+    synced
 }
 
 /// 清理「未安装且账号库中已无任何残留账号」的历史占位，避免释放后仍永久霸占原名。
@@ -396,6 +447,7 @@ pub(crate) fn sync_to_db(registry: &Registry, db: &Db) {
         })
         .is_some_and(|result| result.is_ok());
     if written {
+        update_alias_cache(db, Some(&next));
         cloud_sync::auto_sync::notify_change();
     }
 }
@@ -899,5 +951,11 @@ mod tests {
             docker_registry.packages[0].provider_aliases.get("teleagent").map(String::as_str),
             Some("teleagent-plugin")
         );
+
+        // 验证缓存已预热：即使当前线程已经持有数据库锁，也能直接命中缓存且不触发重入拦截。
+        let found_while_locked = docker_db
+            .with(|_conn| has_synced_provider(&docker_db, "teleagent-plugin"))
+            .expect("持锁内查询缓存不应触发死锁");
+        assert!(found_while_locked);
     }
 }

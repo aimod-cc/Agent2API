@@ -20,6 +20,8 @@ const MAX_PENDING: usize = 32;
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MIN_TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
+const ACTIVE_POLL_INTERVAL_MS: u64 = 2_500;
+const IDLE_POLL_INTERVAL_MS: u64 = 20_000;
 
 #[derive(Clone, Debug)]
 enum CaptchaSpec {
@@ -333,8 +335,13 @@ pub fn poll(client_id: &str, ready: bool) -> Result<Value, String> {
             .map(|(id, _)| id.clone()),
         None => None,
     };
+    let poll_interval_ms = if !reg.entries.is_empty() || super::scheduler::has_running_jobs() {
+        ACTIVE_POLL_INTERVAL_MS
+    } else {
+        IDLE_POLL_INTERVAL_MS
+    };
     let Some(id) = target_id else {
-        return Ok(json!({ "active": false, "task": null }));
+        return Ok(json!({ "active": false, "task": null, "pollIntervalMs": poll_interval_ms }));
     };
     let entry = reg.entries.get_mut(&id).ok_or_else(|| "验证任务已结束".to_string())?;
     if entry.client_id.is_none() {
@@ -343,6 +350,7 @@ pub fn poll(client_id: &str, ready: bool) -> Result<Value, String> {
     let remaining_ms = entry.deadline.saturating_duration_since(now).as_millis() as u64;
     Ok(json!({
         "active": true,
+        "pollIntervalMs": ACTIVE_POLL_INTERVAL_MS,
         "task": {
             "requestId": entry.request_id,
             "pluginId": entry.plugin_id,

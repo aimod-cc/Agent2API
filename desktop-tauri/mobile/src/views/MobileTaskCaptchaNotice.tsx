@@ -196,14 +196,22 @@ export function MobileTaskCaptchaNotice() {
 
     const pollOnce = async () => {
       if (stopped || pollingRef.current) return
-      if (document.visibilityState !== 'visible' || activeRef.current) {
+      if (document.visibilityState !== 'visible') {
+        window.clearTimeout(timer)
+        return
+      }
+      if (activeRef.current) {
         schedule(3500)
         return
       }
       pollingRef.current = true
+      let nextDelay = 10_000
       try {
         const res = await pollTaskCaptcha(CLIENT_ID, true)
         if (stopped) return
+        if (typeof res?.pollIntervalMs === 'number' && Number.isFinite(res.pollIntervalMs)) {
+          nextDelay = Math.min(30_000, Math.max(2_000, Math.round(res.pollIntervalMs)))
+        }
         const task = res?.task
         if (task && !activeRef.current) {
           const now = Date.now()
@@ -218,17 +226,26 @@ export function MobileTaskCaptchaNotice() {
           }
         }
       } catch {
+        nextDelay = 15_000
         /* ignore */
       } finally {
         pollingRef.current = false
-        if (!stopped) schedule(3000)
+        if (!stopped && document.visibilityState === 'visible') schedule(nextDelay)
       }
     }
 
+    const onVisibility = () => {
+      if (stopped) return
+      if (document.visibilityState === 'visible') schedule(300)
+      else window.clearTimeout(timer)
+    }
+
     schedule(2000)
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
       window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
       abortRef.current?.abort()
     }
   }, [runAliyun])

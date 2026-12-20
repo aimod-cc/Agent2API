@@ -31,6 +31,14 @@ type TaskCaptchaTask = {
 type PollResponse = {
   active?: boolean
   task?: TaskCaptchaTask | null
+  pollIntervalMs?: number
+}
+
+function nextPollDelay(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.min(30_000, Math.max(2_000, Math.round(raw)))
+  }
+  return 10_000
 }
 
 const CLIENT_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -213,7 +221,7 @@ export function TaskCaptchaNotice() {
     const pollOnce = async () => {
       if (stopped || pollingRef.current) return
       if (document.visibilityState !== 'visible') {
-        schedule(4000)
+        window.clearTimeout(timer)
         return
       }
       if (activeRef.current) {
@@ -222,12 +230,14 @@ export function TaskCaptchaNotice() {
       }
       const ready = !isCaptchaBusy()
       pollingRef.current = true
+      let nextDelay = 10_000
       try {
         const res = await api<PollResponse>('POST', '/api/task-plugins/captcha/poll', {
           clientId: CLIENT_ID,
           ready,
         })
         if (stopped) return
+        nextDelay = nextPollDelay(res?.pollIntervalMs)
         const task = res?.task
         if (task && !activeRef.current && ready) {
           const now = Date.now()
@@ -243,10 +253,11 @@ export function TaskCaptchaNotice() {
           }
         }
       } catch {
+        nextDelay = 15_000
         /* 面板未登录或断连时静默跳过 */
       } finally {
         pollingRef.current = false
-        if (!stopped) schedule(2500)
+        if (!stopped && document.visibilityState === 'visible') schedule(nextDelay)
       }
     }
 
@@ -256,7 +267,12 @@ export function TaskCaptchaNotice() {
     }
 
     const wake = () => {
-      if (!stopped) schedule(300)
+      if (stopped) return
+      if (document.visibilityState !== 'visible') {
+        window.clearTimeout(timer)
+        return
+      }
+      schedule(300)
     }
 
     schedule(1800)
