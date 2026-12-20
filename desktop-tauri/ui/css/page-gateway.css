@@ -925,6 +925,14 @@
 }
 .keys-mode-toggle.is-untouched { opacity: .65; }
 .keys-mode-toggle.is-untouched:hover { opacity: 1; }
+.keys-batch-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.keys-hint-warn { color: var(--warn, #d97706); }
 
 /* ─────────────────────────────────────────────
    模型管理与网络代理页：占满剩余高度，滚动只发生在列表内部
