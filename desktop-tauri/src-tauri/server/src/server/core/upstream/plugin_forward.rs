@@ -133,8 +133,9 @@ mod tests {
         CooldownMode, CooldownScope, ErrorAction, ErrorKind, ErrorPolicySnapshot, ErrorRule,
         ErrorSettings,
     };
+    use crate::server::core::providers::ProviderKind;
     use crate::server::core::providers::adapter::{
-        ChatRequestPlan, ModelRefreshOutcome, ProviderKind, UpstreamErrorClass,
+        ChatRequestPlan, ModelRefreshOutcome, UpstreamErrorClass,
     };
     use crate::server::core::providers::policy::ErrorPolicy;
 
