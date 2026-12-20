@@ -37,6 +37,8 @@
   "个并发": "",
   "主模型": "",
   "仅列出当前 Key 可用的模型与路由组": "",
+  "今日 {tokens} tokens · {requests} 次": "오늘 {tokens} tokens · {requests}회",
+  "今日已用：{tokens} Token · {requests} 次请求": "오늘 사용량: {tokens} 토큰 · {requests}회 요청",
   "例如 Cursor / 公司电脑": "예: Cursor / 회사 PC",
   "供应商名称": "",
   "保存失败：{reason}": "저장 실패: {reason}",

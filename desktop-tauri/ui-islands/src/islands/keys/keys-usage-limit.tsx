@@ -347,6 +347,14 @@ function buildUsageTitle(k: KeyEntry): string {
         requests: formatExact(usage.total.requests),
       }),
     )
+    if (usage.daily.tokens > 0 || usage.daily.requests > 0) {
+      lines.push(
+        t('今日已用：{tokens} Token · {requests} 次请求', {
+          tokens: formatExact(usage.daily.tokens),
+          requests: formatExact(usage.daily.requests),
+        }),
+      )
+    }
   }
   return lines.join('\n')
 }
@@ -355,6 +363,15 @@ export function UsageCell({ entry }: { entry: KeyEntry }) {
   const limit = entry.usageLimit
   const usage = entry.usage
   const title = buildUsageTitle(entry)
+  const hasDailyUsed = Boolean(usage && (usage.daily.tokens > 0 || usage.daily.requests > 0))
+  const dailyLine = hasDailyUsed && usage ? (
+    <div className='keys-usage-sub'>
+      {t('今日 {tokens} tokens · {requests} 次', {
+        tokens: formatCompactTokens(usage.daily.tokens),
+        requests: formatExact(usage.daily.requests),
+      })}
+    </div>
+  ) : null
 
   if (!limit) {
     const hasUsed = Boolean(usage && (usage.total.tokens > 0 || usage.total.requests > 0))
@@ -369,6 +386,7 @@ export function UsageCell({ entry }: { entry: KeyEntry }) {
             })}
           </div>
         ) : null}
+        {dailyLine}
       </div>
     )
   }
@@ -412,6 +430,7 @@ export function UsageCell({ entry }: { entry: KeyEntry }) {
           )
         })}
       </div>
+      {dailyLine}
     </div>
   )
 }
