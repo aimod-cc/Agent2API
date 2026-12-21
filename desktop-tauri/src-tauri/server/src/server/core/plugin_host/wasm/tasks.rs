@@ -106,6 +106,11 @@ pub(crate) fn has_task(provider: &str, id: &str) -> bool {
     definition(provider, id).is_some()
 }
 
+/// 插件级运行环境操作（不依赖任何账号即可执行，如 Antigravity 的 CLI 状态检测与下载）。
+pub(super) fn is_provider_level(provider: &str, id: &str) -> bool {
+    provider == "antigravity" && matches!(id, "check_cli" | "install_cli")
+}
+
 fn current(provider: &str, task: &Definition) -> Definition { settings::current(provider, task) }
 
 fn filter_operation_snapshot(
@@ -113,6 +118,7 @@ fn filter_operation_snapshot(
     public_by_id: &HashMap<String, std::sync::Arc<Value>>,
     provider: &str,
     runs: &[Value],
+    provider_level: bool,
 ) -> Value {
     let active = operation.get("active").and_then(Value::as_bool) == Some(true);
     let interrupted = operation.get("interrupted").and_then(Value::as_bool) == Some(true);
@@ -131,10 +137,13 @@ fn filter_operation_snapshot(
             }
             let before = items.len();
             items.retain(|row| {
-                row.get("account")
+                let id = row.get("account")
                     .and_then(Value::as_str)
-                    .or_else(|| row.get("accountId").and_then(Value::as_str))
-                    .and_then(|id| public_by_id.get(id))
+                    .or_else(|| row.get("accountId").and_then(Value::as_str));
+                if provider_level && id == Some("") {
+                    return true;
+                }
+                id.and_then(|id| public_by_id.get(id))
                     .is_some_and(|account| account.get("provider").and_then(Value::as_str) == Some(provider))
             });
             if items.len() != before {
@@ -191,18 +200,23 @@ fn build_snapshot(
                 .get_or_insert_with(|| crate::server::core::providers::label_of(&provider))
                 .clone();
             let task = current(&provider, &task);
+            let provider_level = is_provider_level(&provider, &task.id);
             let prefix = format!("pluginTask:{provider}:{}:", task.id);
             let mut runs: Vec<_> = states.iter().filter(|(key, _)| key.starts_with(&prefix))
                 .filter_map(|(key, state)| {
                     let account_id = key.strip_prefix(&prefix)?;
-                    let account = account_snapshot.public_by_id.get(account_id)?;
-                    if account.get("provider").and_then(Value::as_str) != Some(provider.as_str()) {
-                        return None;
-                    }
-                    let name = account.get("displayName").and_then(Value::as_str).filter(|s| !s.is_empty())
-                        .or_else(|| account.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()))
-                        .map(|s| json!(s))
-                        .or_else(|| state.value.as_ref().and_then(|value| value.get("name")).cloned());
+                    let name = if provider_level && account_id.is_empty() {
+                        Some(json!(label))
+                    } else {
+                        let account = account_snapshot.public_by_id.get(account_id)?;
+                        if account.get("provider").and_then(Value::as_str) != Some(provider.as_str()) {
+                            return None;
+                        }
+                        account.get("displayName").and_then(Value::as_str).filter(|s| !s.is_empty())
+                            .or_else(|| account.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                            .map(|s| json!(s))
+                            .or_else(|| state.value.as_ref().and_then(|value| value.get("name")).cloned())
+                    };
                     let running = state.running();
                     let interrupted = !running && state.last_attempt_at > state.last_run_at;
                     Some(json!({ "account": account_id,
@@ -218,6 +232,7 @@ fn build_snapshot(
                 &account_snapshot.public_by_id,
                 &provider,
                 &runs,
+                provider_level,
             );
             json!({ "provider": provider, "providerLabel": label,
                 "category": task.category, "unavailable": unavailable,
@@ -340,12 +355,46 @@ mod tests {
         });
         let runs = vec![json!({ "account": "acc-alive", "running": false, "interrupted": false })];
 
-        let filtered = filter_operation_snapshot(operation, &public_by_id, "workbuddy", &runs);
+        let filtered = filter_operation_snapshot(operation, &public_by_id, "workbuddy", &runs, false);
         assert_eq!(filtered["accounts"], json!(1));
         assert_eq!(filtered["failed"], json!(0));
         assert_eq!(filtered["success"], json!(true));
         assert!(filtered.get("error").is_none());
         assert_eq!(filtered["results"].as_array().unwrap().len(), 1);
         assert_eq!(filtered["results"][0]["account"], json!("acc-alive"));
+    }
+
+    #[test]
+    fn provider_level_tasks_only_match_accountless_maintenance_actions() {
+        assert!(is_provider_level("antigravity", "check_cli"));
+        assert!(is_provider_level("antigravity", "install_cli"));
+        assert!(!is_provider_level("officeace", "model-probe"));
+        assert!(!is_provider_level("workbuddy", "travel"));
+        assert!(!is_provider_level("antigravity", "other"));
+    }
+
+    #[test]
+    fn preserves_provider_level_rows_in_operation_snapshot_without_accounts() {
+        let public_by_id = HashMap::new();
+        let operation = json!({
+            "active": false,
+            "accounts": 1,
+            "failed": 0,
+            "success": true,
+            "results": [
+                { "account": "", "accountId": "", "name": "Antigravity", "success": true, "message": "ok" }
+            ],
+            "actions": [
+                { "account": "", "accountId": "", "name": "Antigravity", "success": true, "message": "ok" }
+            ]
+        });
+        let runs = vec![json!({ "account": "", "running": false, "interrupted": false })];
+
+        let filtered = filter_operation_snapshot(operation, &public_by_id, "antigravity", &runs, true);
+        assert_eq!(filtered["accounts"], json!(1));
+        assert_eq!(filtered["success"], json!(true));
+        assert_eq!(filtered["results"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["results"][0]["account"], json!(""));
+        assert_eq!(filtered["actions"].as_array().unwrap().len(), 1);
     }
 }

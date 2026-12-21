@@ -67,6 +67,7 @@ struct Prepared {
     adapter: RpcAdapter,
     guard: task_state::RunGuard,
     accounts: Vec<Value>,
+    provider_level: bool,
     planned_at: i64,
     manual: bool,
 }
@@ -79,17 +80,28 @@ async fn prepare(store: &AccountStore, provider: &str, id: &str, manual: bool) -
     if !manual && (!task.enabled || !due || planned_at > 0 && settings::legacy_fired(&task, planned_at)) {
         return Ok(None);
     }
-    let accounts = store.maintenance_accounts_for_provider(provider);
-    if accounts.is_empty() {
-        return if manual { Err("没有可执行账号".into()) } else { Ok(None) };
-    }
+    let provider_level = super::is_provider_level(provider, &task.id);
+    let accounts = if provider_level {
+        Vec::new()
+    } else {
+        let accounts = store.maintenance_accounts_for_provider(provider);
+        if accounts.is_empty() {
+            return if manual { Err("没有可执行账号".into()) } else { Ok(None) };
+        }
+        accounts
+    };
     if !manual {
         let now = logging::now_ms();
         let mut pending = false;
-        for account in &accounts {
-            let Some(account) = account["id"].as_str() else { continue };
-            let state = task_state::read(&format!("pluginTask:{provider}:{id}:{account}"))?;
-            if (planned_at <= 0 || state.last_attempt_at < planned_at) && state.due_at() <= now { pending = true; break; }
+        if provider_level {
+            let state = task_state::read(&account_key(provider, id, ""))?;
+            pending = (planned_at <= 0 || state.last_attempt_at < planned_at) && state.due_at() <= now;
+        } else {
+            for account in &accounts {
+                let Some(account) = account["id"].as_str() else { continue };
+                let state = task_state::read(&account_key(provider, id, account))?;
+                if (planned_at <= 0 || state.last_attempt_at < planned_at) && state.due_at() <= now { pending = true; break; }
+            }
         }
         if !pending { return Ok(None); }
     }
@@ -105,7 +117,7 @@ async fn prepare(store: &AccountStore, provider: &str, id: &str, manual: bool) -
         }
         Claim::Deferred(_) => return Ok(None),
     };
-    Ok(Some(Prepared { provider: provider.into(), task, adapter, guard, accounts, planned_at, manual }))
+    Ok(Some(Prepared { provider: provider.into(), task, adapter, guard, accounts, provider_level, planned_at, manual }))
 }
 
 pub(super) async fn run(store: &AccountStore, provider: &str, id: &str, manual: bool) -> Result<Value, String> {
@@ -182,8 +194,16 @@ async fn invoke_task_run(
         Ok(_) => (false, "插件未返回有效的任务结果".into(), None),
         Err(error) => (false, super::super::super::process::redact(&error.message), None),
     };
-    let name = account["displayName"].as_str().filter(|name| !name.is_empty())
-        .or_else(|| account["name"].as_str()).unwrap_or(account_id);
+    let provider_label = if account_id.is_empty() {
+        Some(crate::server::core::providers::label_of(provider))
+    } else {
+        None
+    };
+    let name = provider_label
+        .as_deref()
+        .or_else(|| account["displayName"].as_str().filter(|name| !name.is_empty()))
+        .or_else(|| account["name"].as_str())
+        .unwrap_or(account_id);
     let row = json!({
         "account": account_id,
         "accountId": account_id,
@@ -221,43 +241,77 @@ async fn execute(store: &AccountStore, prepared: &Prepared) -> Result<Value, Str
     let mut results = Vec::new();
     let mut skipped = 0;
     let backoff = if prepared.manual { ManualBackoff::Bypass } else { ManualBackoff::Respect };
-    for account in &prepared.accounts {
-        let Some(account_id) = account["id"].as_str() else { continue };
-        if store.public_account_by_id(account_id).is_none_or(|account| account["provider"].as_str() != Some(provider.as_str())) {
-            skipped += 1;
-            continue;
-        }
+    if prepared.provider_level {
         if !settings::readable() { return Err("任务配置暂不可读，请刷新状态；不会继续发送任务".into()); }
         let task = current(provider, &prepared.task);
-        if !prepared.manual && (!task.enabled || task.times != prepared.task.times || task.interval_ms != prepared.task.interval_ms) { break; }
         let now = logging::now_ms();
         let (due, next, current_plan) = interval(&task, now);
-        if !prepared.manual && current_plan != prepared.planned_at { break; }
-        let planned_at = prepared.planned_at;
-        let account_key = account_key(provider, id, account_id);
-        let previous = task_state::read(&account_key)?;
-        // 已尝试的每日时段不会因失败、重启或切换界面再发送一次。
-        if !prepared.manual && (!due || planned_at > 0 && (previous.last_attempt_at >= planned_at || settings::legacy_fired(&task, planned_at))) {
+        if prepared.manual || (task.enabled && current_plan == prepared.planned_at && due) {
+            let planned_at = prepared.planned_at;
+            let key = account_key(provider, id, "");
+            let previous = task_state::read(&key)?;
+            if prepared.manual || !(planned_at > 0 && (previous.last_attempt_at >= planned_at || settings::legacy_fired(&task, planned_at))) {
+                match task_state::claim(&key, next, prepared.manual, backoff, 1000)? {
+                    Claim::Acquired(guard) => {
+                        let (success, message, row) = invoke_task_run(
+                            &prepared.adapter,
+                            provider,
+                            id,
+                            &json!({}),
+                            "",
+                            prepared.manual,
+                            planned_at,
+                        ).await;
+                        finish_account_guard(guard, &task, now, next, success, message, row.clone())?;
+                        results.push(row);
+                    }
+                    Claim::Deferred(_) => { skipped += 1; }
+                }
+            } else {
+                skipped += 1;
+            }
+        } else {
             skipped += 1;
-            continue;
         }
-        let guard = match task_state::claim(&account_key, next, prepared.manual, backoff, 1000)? {
-            Claim::Acquired(guard) => guard,
-            Claim::Deferred(_) => { skipped += 1; continue; }
-        };
-        if !prepared.manual && current(provider, &prepared.task) != task { drop(guard); break; }
-        let (success, message, row) = invoke_task_run(
-            &prepared.adapter,
-            provider,
-            id,
-            account,
-            account_id,
-            prepared.manual,
-            planned_at,
-        ).await;
-        finish_account_guard(guard, &task, now, next, success, message, row.clone())?;
-        results.push(row);
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    } else {
+        for account in &prepared.accounts {
+            let Some(account_id) = account["id"].as_str() else { continue };
+            if store.public_account_by_id(account_id).is_none_or(|account| account["provider"].as_str() != Some(provider.as_str())) {
+                skipped += 1;
+                continue;
+            }
+            if !settings::readable() { return Err("任务配置暂不可读，请刷新状态；不会继续发送任务".into()); }
+            let task = current(provider, &prepared.task);
+            if !prepared.manual && (!task.enabled || task.times != prepared.task.times || task.interval_ms != prepared.task.interval_ms) { break; }
+            let now = logging::now_ms();
+            let (due, next, current_plan) = interval(&task, now);
+            if !prepared.manual && current_plan != prepared.planned_at { break; }
+            let planned_at = prepared.planned_at;
+            let account_key = account_key(provider, id, account_id);
+            let previous = task_state::read(&account_key)?;
+            // 已尝试的每日时段不会因失败、重启或切换界面再发送一次。
+            if !prepared.manual && (!due || planned_at > 0 && (previous.last_attempt_at >= planned_at || settings::legacy_fired(&task, planned_at))) {
+                skipped += 1;
+                continue;
+            }
+            let guard = match task_state::claim(&account_key, next, prepared.manual, backoff, 1000)? {
+                Claim::Acquired(guard) => guard,
+                Claim::Deferred(_) => { skipped += 1; continue; }
+            };
+            if !prepared.manual && current(provider, &prepared.task) != task { drop(guard); break; }
+            let (success, message, row) = invoke_task_run(
+                &prepared.adapter,
+                provider,
+                id,
+                account,
+                account_id,
+                prepared.manual,
+                planned_at,
+            ).await;
+            finish_account_guard(guard, &task, now, next, success, message, row.clone())?;
+            results.push(row);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
     let failed = results.iter().filter(|row| row["success"] == false).count();
     let credit = (!results.is_empty()).then(|| results.iter().try_fold(0.0_f64, |sum, row| Some(sum + row["credit"].as_f64()?))).flatten();
