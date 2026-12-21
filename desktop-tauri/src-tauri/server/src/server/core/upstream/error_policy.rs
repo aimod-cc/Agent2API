@@ -22,6 +22,7 @@ pub(crate) struct ErrorDecision {
     pub interval_ms: u64,
     pub floor_ms: u64,
     pub model: String,
+    pub context_length_exceeded: bool,
 }
 
 impl ErrorDecision {
@@ -101,7 +102,7 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
         kind = ErrorKind::Balance;
     }
     let (resolved, rule_source) = settings.resolve_with(&declared.rules, kind, status, &code_refs, provider, model);
-    let rule = resolved.clone();
+    let mut rule = resolved.clone();
     let upstream_scope = evidence::scope(body);
     let mut scope = match (rule.scope, upstream_scope) {
         // 上游正文最多把影响扩大到账号（见 evidence::scope）；提供商级只由规则自己指定
@@ -122,7 +123,17 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
         || local && matches!(code.as_str(), "bad_params" | "plugin_request_too_large" | "web_tools_invalid_request")
         || local && status == 501 && !account_model && !matches!(code.as_str(), "unsupported" | "no_method" | "not_implemented"
             | "route_not_supported" | "subscription_sharing_route_not_supported" | "subscription_sharing_unsupported_capability");
+    let context_length_exceeded = !local
+        && !hard_stop
+        && kind == ErrorKind::BadRequest
+        && evidence::is_context_length_exceeded(status, &codes, body, class);
     let mut action = if hard_stop { ErrorAction::ReturnError } else { rule.action };
+    if context_length_exceeded && rule_source != RuleSource::Override {
+        // 上游真实返回上下文超限时，优先跳过当前提供商改派其他渠道，同时不惩罚/降权原渠道（小上下文请求仍可正常使用）。
+        action = ErrorAction::SwitchProvider;
+        rule.cooldown = CooldownMode::None;
+        scope = CooldownScope::Model;
+    }
     if account_model {
         scope = CooldownScope::Model;
         if action == ErrorAction::SwitchProvider { action = ErrorAction::SwitchAccount; }
@@ -146,7 +157,8 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
     ErrorDecision { rule, rule_source, kind, action, scope, reset_at, hard_stop, exception, model: model.to_string(),
         interval_ms, floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
             settings.cooldown_floor_seconds.saturating_mul(1000)
-        } else { 0 } }
+        } else { 0 },
+        context_length_exceeded }
 }
 
 #[cfg(test)]
@@ -193,10 +205,14 @@ pub(super) fn attach(error: &mut GatewayError, decision: &ErrorDecision) {
 }
 
 pub(crate) fn note(telemetry: &super::usage::RequestTelemetry, decision: &ErrorDecision, reason: Option<&str>) {
-    let action = match decision.action {
-        ErrorAction::SwitchAccount => "直接换账号", ErrorAction::RetryThenSwitch => "先重发，再换账号",
-        ErrorAction::RefreshThenSwitch => "续期一次，失败再换号", ErrorAction::SwitchProvider => "跳过提供商",
-        ErrorAction::ReturnError => "直接返回错误",
+    let action = if decision.context_length_exceeded && decision.switches() {
+        "上游返回上下文超限，已解除粘滞并顺延切换其他提供商（不冷却原渠道）"
+    } else {
+        match decision.action {
+            ErrorAction::SwitchAccount => "直接换账号", ErrorAction::RetryThenSwitch => "先重发，再换账号",
+            ErrorAction::RefreshThenSwitch => "续期一次，失败再换号", ErrorAction::SwitchProvider => "跳过提供商",
+            ErrorAction::ReturnError => "直接返回错误",
+        }
     };
     let time_source = if decision.deprioritizes() {
         "sink"
