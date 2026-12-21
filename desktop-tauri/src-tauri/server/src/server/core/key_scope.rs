@@ -274,6 +274,56 @@ impl KeyScope {
         }
     }
 
+    /// 允许在「模型测试」里测试指定 `(provider, model)`？
+    ///
+    /// - 先按普通模型权限判定（`allows_model` 放行则直接通过）；
+    /// - 否则，若该 Key 明确放行了某个自定义路由组（路由组白名单命中该组 ID，
+    ///   或模型白名单命中该组对外模型名且未被路由组黑名单排除），且该 `(provider, model)`
+    ///   属于该路由组中已纳入（`included == true`）的成员模型，同样放行；
+    /// - 仅配置了模型黑名单而未配置路由组白名单时，不会借由无关路由组绕过模型黑名单。
+    pub fn allows_test_model_with_profiles(
+        &self,
+        provider: &str,
+        model: &str,
+        profiles: &crate::server::config::RoutingProfiles,
+    ) -> bool {
+        if self.allows_model(model) {
+            return true;
+        }
+        let target_provider = provider.trim();
+        let target_model = model.trim();
+        if target_provider.is_empty() || target_model.is_empty() {
+            return false;
+        }
+        profiles.groups.values().any(|group| {
+            let group_explicitly_allowed = match self.list_modes.routing_groups {
+                ListMode::Allow if !self.allowed_routing_groups.is_empty() => {
+                    self.allowed_routing_groups.contains(group.id.trim())
+                        || (!self.allowed_models.is_empty()
+                            && !self.list_modes.models.is_deny()
+                            && self.allowed_models.contains(&normalize_one(&group.model)))
+                }
+                _ => {
+                    !self.allowed_models.is_empty()
+                        && !self.list_modes.models.is_deny()
+                        && self.allows_routing_group(&group.id, &group.model)
+                }
+            };
+            group_explicitly_allowed
+                && group.members.iter().any(|member| {
+                    member.included
+                        && member.provider.trim().eq_ignore_ascii_case(target_provider)
+                        && member.model.trim().eq_ignore_ascii_case(target_model)
+                })
+        })
+    }
+
+    /// 允许在「模型测试」里测试指定 `(provider, model)`（使用当前运行时路由配置）？
+    pub fn allows_test_model(&self, provider: &str, model: &str) -> bool {
+        let profiles = crate::server::config::routing_profiles();
+        self.allows_test_model_with_profiles(provider, model, &profiles)
+    }
+
     /// 允许通过路由组入口调用？
     ///
     /// - 路由组名单与模型名单均为空时放行全部；
@@ -487,5 +537,130 @@ pub fn allows_model_or_group(scope: Option<&KeyScope>, model: &str) -> bool {
         scope.allows_routing_group(&group.id, &group.model)
     } else {
         scope.allows_model(model)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::server::config::{RoutingGroup, RoutingMember, RoutingProfiles};
+
+    fn sample_profiles() -> RoutingProfiles {
+        let group = RoutingGroup {
+            id: "deepseek-v4.1-flash".to_string(),
+            name: "DeepSeek Flash".to_string(),
+            model: "ds-v4.1-flash".to_string(),
+            description: String::new(),
+            owned_by: None,
+            matchers: Vec::new(),
+            strategy: "priority".to_string(),
+            sticky: "off".to_string(),
+            priority: None,
+            members: vec![
+                RoutingMember {
+                    id: "m1".to_string(),
+                    provider: "marvis".to_string(),
+                    model: "deepseek-v4.1-flash-official".to_string(),
+                    included: true,
+                    accounts: Vec::new(),
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+                RoutingMember {
+                    id: "m2".to_string(),
+                    provider: "raccoon".to_string(),
+                    model: "sn-deepseek-v4-1-flash-1214".to_string(),
+                    included: true,
+                    accounts: Vec::new(),
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+                RoutingMember {
+                    id: "m3".to_string(),
+                    provider: "raccoon".to_string(),
+                    model: "disabled-member-model".to_string(),
+                    included: false,
+                    accounts: Vec::new(),
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+            ],
+        };
+        let mut groups = BTreeMap::new();
+        groups.insert(group.id.clone(), group);
+        RoutingProfiles { groups, ..Default::default() }
+    }
+
+    #[test]
+    fn allows_test_model_permits_included_member_of_whitelisted_routing_group() {
+        let profiles = sample_profiles();
+        let scope = KeyScope::from_allowlists_full(
+            &[],
+            &[],
+            &["deepseek-v4.1-flash".to_string()],
+            &[],
+        );
+        // 普通模型直接调用仍被拒绝
+        assert!(!scope.allows_model("sn-deepseek-v4-1-flash-1214"));
+        // 路由组成员模型测试放行（大小写不敏感）
+        assert!(scope.allows_test_model_with_profiles("raccoon", "sn-deepseek-v4-1-flash-1214", &profiles));
+        assert!(scope.allows_test_model_with_profiles("RACCOON", "SN-DEEPSEEK-V4-1-FLASH-1214", &profiles));
+        assert!(scope.allows_test_model_with_profiles("marvis", "deepseek-v4.1-flash-official", &profiles));
+        // 未纳入（included=false）的成员、不匹配的 provider、无关模型均拒绝
+        assert!(!scope.allows_test_model_with_profiles("raccoon", "disabled-member-model", &profiles));
+        assert!(!scope.allows_test_model_with_profiles("marvis", "sn-deepseek-v4-1-flash-1214", &profiles));
+        assert!(!scope.allows_test_model_with_profiles("raccoon", "unrelated-model", &profiles));
+    }
+
+    #[test]
+    fn allows_test_model_permits_member_when_group_public_model_is_whitelisted() {
+        let profiles = sample_profiles();
+        let scope = KeyScope::from_allowlists_full(
+            &[],
+            &[],
+            &[],
+            &["ds-v4.1-flash".to_string()],
+        );
+        assert!(scope.allows_test_model_with_profiles("raccoon", "sn-deepseek-v4-1-flash-1214", &profiles));
+        assert!(!scope.allows_test_model_with_profiles("raccoon", "unrelated-model", &profiles));
+    }
+
+    #[test]
+    fn allows_test_model_does_not_bypass_model_denylist_without_group_whitelist() {
+        let profiles = sample_profiles();
+        let scope = KeyScope::from_lists_with_modes(
+            &[],
+            &[],
+            &[],
+            &["sn-deepseek-v4-1-flash-1214".to_string()],
+            KeyListModes {
+                models: ListMode::Deny,
+                ..KeyListModes::default()
+            },
+        );
+        assert!(!scope.allows_test_model_with_profiles("raccoon", "sn-deepseek-v4-1-flash-1214", &profiles));
+        assert!(scope.allows_test_model_with_profiles("marvis", "deepseek-v4.1-flash-official", &profiles));
+    }
+
+    #[test]
+    fn allows_test_model_respects_routing_group_denylist_with_model_whitelist() {
+        let profiles = sample_profiles();
+        let scope = KeyScope::from_lists_with_modes(
+            &[],
+            &[],
+            &["deepseek-v4.1-flash".to_string()],
+            &["ds-v4.1-flash".to_string()],
+            KeyListModes {
+                routing_groups: ListMode::Deny,
+                models: ListMode::Allow,
+                ..KeyListModes::default()
+            },
+        );
+        assert!(!scope.allows_test_model_with_profiles("raccoon", "sn-deepseek-v4-1-flash-1214", &profiles));
     }
 }

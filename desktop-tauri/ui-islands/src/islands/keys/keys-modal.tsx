@@ -368,9 +368,12 @@ export function KeyModal({
     ? t('没有匹配的选项')
     : t('当前没有可用模型（账号未登录或清单为空）')
 
+  const routingGroupsAllowlistActive = routingGroupListMode === 'allow' && allowedRoutingGroups.length > 0
   const modelPlaceholder = modelListMode === 'deny'
     ? t('不排除任何模型（{n} 个可选）', { n: modelCandidates.length })
-    : t('全部模型（{n} 个可选）', { n: modelCandidates.length })
+    : routingGroupsAllowlistActive
+      ? t('仅允许已选路由组（{n} 个普通模型可额外放行）', { n: modelCandidates.length })
+      : t('全部模型（{n} 个可选）', { n: modelCandidates.length })
 
   function setError(message: string): void {
     setStatusKind('err')
@@ -815,7 +818,9 @@ export function KeyModal({
             </div>
 
             <p className='keys-hint-line'>
-              {t('留空表示不限制；白名单仅允许所选项，黑名单排除所选项，每个维度二选一。')}
+              {routingGroupsAllowlistActive
+                ? t('已设路由组白名单：模型留空时仅放行所选路由组及其成员模型测试；如需额外放行普通模型，请在「模型」中补充。')
+                : t('留空表示不限制；白名单仅允许所选项，黑名单排除所选项，每个维度二选一。')}
             </p>
           </DialogSection>
 

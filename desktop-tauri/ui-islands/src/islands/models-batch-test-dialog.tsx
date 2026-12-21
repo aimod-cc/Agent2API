@@ -25,7 +25,7 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import { ModelApiKeyField } from '../../../ui-shared/model-api-key-field'
-import { modelApiKeyAllows } from '../../../ui-shared/model-api-key'
+import { modelApiKeyAllowsTest } from '../../../ui-shared/model-api-key'
 import { useModelApiKeys } from '../../../ui-shared/use-model-api-keys'
 import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memory'
 import type { ManageModel } from './models-custom-source'
@@ -357,7 +357,7 @@ export function ModelsBatchTestDialog({
           const blockReason = testBlockReason(provider, model)
           if (blockReason) {
             next[key] = { status: 'skipped', skipReason: blockReason }
-          } else if (!modelApiKeyAllows(selectedKey, model.id, provider)) {
+          } else if (!modelApiKeyAllowsTest(selectedKey, model.id, provider)) {
             next[key] = { status: 'fail', verdict: 'error', summary: t('当前所选 API Key 无权访问该模型') }
           } else {
             next[key] = { status: 'queued', round: 0, totalRounds: rounds }

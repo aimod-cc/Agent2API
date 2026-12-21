@@ -7,7 +7,7 @@ import {
   testBlockReason,
 } from '../model-test-dialog'
 import type { FingerprintVerdict } from '../model-fingerprint-store'
-import { modelApiKeyAllows, type ModelApiKey } from '../../../../ui-shared/model-api-key'
+import { modelApiKeyAllowsTest, type ModelApiKeyScope } from '../../../../ui-shared/model-api-key'
 import { t } from '../../i18n'
 
 export type BatchTestMode = 'connectivity' | 'fingerprint'
@@ -100,7 +100,7 @@ export function isImageEditOnlyModel(model: ManageModel): boolean {
 /** 批量连通性测试前置校验：返回空串表示可发送，非空则说明跳过/阻断原因。 */
 export function batchConnectivityBlockReason(
   model: ManageModel,
-  selectedKey?: Pick<ModelApiKey, 'allowedProviders' | 'allowedModels'> | null,
+  selectedKey?: ModelApiKeyScope | null,
 ): string {
   const provider = model.provider || ''
   const blocked = testBlockReason(provider, model)
@@ -108,18 +108,7 @@ export function batchConnectivityBlockReason(
   if (isImageEditOnlyModel(model)) {
     return t('仅支持图片编辑的模型需要参考图，请在单行「测试」中上传后测试')
   }
-  if (
-    selectedKey
-    && !modelApiKeyAllows({
-      id: '',
-      name: '',
-      key: '',
-      masked: '',
-      source: 'key',
-      allowedProviders: selectedKey.allowedProviders,
-      allowedModels: selectedKey.allowedModels,
-    }, model.id, provider)
-  ) {
+  if (selectedKey && !modelApiKeyAllowsTest(selectedKey, model.id, provider)) {
     return t('当前所选 API Key 无权访问该模型')
   }
   return ''
