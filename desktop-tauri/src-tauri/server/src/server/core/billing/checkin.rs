@@ -641,8 +641,20 @@ pub(crate) async fn run_checkin_selected(
             .is_some_and(|id| selected.iter().any(|selected| selected == id)));
         skipped = selected.len().saturating_sub(targets.len());
     }
-    // 今天还没签的先签：这一轮可能被时间预算或叫停截断，再点一次要先轮到剩下的
-    batch::unfinished_first(&mut targets);
+    // 今天还没签的先签；同组内非人机验证提供商先跑，需要人工滑块的账号集中排在后面连续处理
+    let interactive_providers = crate::server::core::plugin_host::wasm::claim_verification_providers();
+    batch::prioritize_targets(&mut targets, &interactive_providers, |account| {
+        account
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|account_id| {
+                store
+                    .plugin_ledger(account_id, "dailyCheckin")
+                    .get("status")
+                    .and_then(Value::as_str)
+                    == Some("captcha")
+            })
+    });
     // 「这次是用户在面板上点的吗」——只有 CodeArts 用得上（它的福利是写请求，
     // 有两道本地限流闸）。单账号 single 与批量 manual 都是点击触发；
     // schedule / startup 是无人值守，必须受闸。见 `checkin_for` 的说明。

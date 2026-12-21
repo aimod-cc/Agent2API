@@ -489,6 +489,14 @@ export async function runAllCheckin(accountId?: string, provider?: string): Prom
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
 
+function emitCheckinJob(status: CheckinJobStatus | null): void {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+  const EventCtor = typeof CustomEvent === 'function' ? CustomEvent : null
+  if (EventCtor) {
+    window.dispatchEvent(new EventCtor('wb:checkin-job', { detail: status }))
+  }
+}
+
 /** 起一轮后台批量并轮询到它跑完：进度一路写进 store，交回这一轮的汇总（出错则抛） */
 async function watchCheckinJob(
   arg: { provider?: string } | undefined,
@@ -496,10 +504,13 @@ async function watchCheckinJob(
   let status = await bridge().startCheckinAll?.(arg)
   while (status?.running) {
     patch({ checkinJob: status })
+    emitCheckinJob(status)
     await sleep(CHECKIN_JOB_POLL_MS)
     status = await bridge().getCheckinStatus?.()
   }
-  patch({ checkinJob: status ?? null })
+  const finalStatus = status ?? null
+  patch({ checkinJob: finalStatus })
+  emitCheckinJob(finalStatus)
   const result = status?.result
   if (typeof result?.error === 'string') throw new Error(result.error)
   return result
