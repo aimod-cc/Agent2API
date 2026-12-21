@@ -267,12 +267,9 @@ pub fn summarize_powershell_stderr(raw: &str) -> Option<String> {
             cursor = open_end + 1 + close_rel + "</S>".len();
 
             let decoded = unescape_xml_attr(body)
-                .replace("_x000D__x000A_", "
-")
-                .replace("_x000A_", "
-")
-                .replace("_x000D_", "
-")
+                .replace("_x000D__x000A_", "\n")
+                .replace("_x000A_", "\n")
+                .replace("_x000D_", "\n")
                 .replace("_x0009_", " ");
             let is_error = extract_xml_attr(open_tag, "S")
                 .is_some_and(|s| s.eq_ignore_ascii_case("error"));
@@ -465,10 +462,7 @@ mod tests {
     </Application>"#;
 
         let xml_app_first = format!(
-            "<?xml version="1.0" encoding="utf-8"?><Package><Applications>
-{app_node}
-{skydive_node}
-</Applications></Package>"
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><Package><Applications>\n{app_node}\n{skydive_node}\n</Applications></Package>"
         );
         let parsed_first = parse_appx_manifest(&xml_app_first).expect("manifest should parse");
         assert_eq!(parsed_first.app_id, "App");
@@ -479,10 +473,7 @@ mod tests {
         );
 
         let xml_skydive_first = format!(
-            "<?xml version="1.0" encoding="utf-8"?><Package><Applications>
-{skydive_node}
-{app_node}
-</Applications></Package>"
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><Package><Applications>\n{skydive_node}\n{app_node}\n</Applications></Package>"
         );
         let parsed_second = parse_appx_manifest(&xml_skydive_first).expect("manifest should parse");
         assert_eq!(parsed_second.app_id, "App");
@@ -497,18 +488,17 @@ mod tests {
     fn joins_windows_args_with_escaping() {
         let joined = join_windows_args(&[
             "--proxy-server=http://127.0.0.1:7890".to_string(),
-            "--user-data-dir=C:\My Folder\Codex".to_string(),
+            r"--user-data-dir=C:\My Folder\Codex".to_string(),
         ]);
         assert_eq!(
             joined,
-            "--proxy-server=http://127.0.0.1:7890 "--user-data-dir=C:\My Folder\Codex""
+            r#"--proxy-server=http://127.0.0.1:7890 "--user-data-dir=C:\My Folder\Codex""#
         );
     }
 
     #[test]
     fn summarizes_powershell_clixml_and_plain_stderr() {
-        let clixml = "#< CLIXML
-<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><S S="Error">Invoke-CommandInDesktopPackage : Access is denied._x000D__x000A_</S><S S="Error">At line:3 char:1_x000D__x000A_</S><S S="Error">+ CategoryInfo : PermissionDenied_x000D__x000A_</S></Objs>";
+        let clixml = "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">Invoke-CommandInDesktopPackage : Access is denied._x000D__x000A_</S><S S=\"Error\">At line:3 char:1_x000D__x000A_</S><S S=\"Error\">+ CategoryInfo : PermissionDenied_x000D__x000A_</S></Objs>";
         let summary = summarize_powershell_stderr(clixml).expect("should extract clixml error");
         assert!(summary.contains("Invoke-CommandInDesktopPackage : Access is denied."));
         assert!(!summary.contains("CLIXML"));
@@ -516,12 +506,9 @@ mod tests {
         assert!(!summary.contains("CategoryInfo"));
 
         assert_eq!(
-            summarize_powershell_stderr("  Access denied
-line 2
-line 3  ").as_deref(),
+            summarize_powershell_stderr("  Access denied\nline 2\nline 3  ").as_deref(),
             Some("Access denied line 2")
         );
-        assert!(summarize_powershell_stderr("   
-  ").is_none());
+        assert!(summarize_powershell_stderr("   \n  ").is_none());
     }
 }
