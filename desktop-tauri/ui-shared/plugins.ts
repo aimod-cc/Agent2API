@@ -547,3 +547,25 @@ export function pluginOperationNotice(
     kind: 'ok',
   }
 }
+
+export type ExportedPluginZip = {
+  filename: string
+  zipBase64: string
+  size?: number
+}
+
+/** 将后端返回的 base64 ZIP 内容解码并通过浏览器下载。 */
+export function downloadZipBase64(filename: string, zipBase64: string): void {
+  const binary = atob(zipBase64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  const blob = new Blob([bytes], { type: 'application/zip' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
+}

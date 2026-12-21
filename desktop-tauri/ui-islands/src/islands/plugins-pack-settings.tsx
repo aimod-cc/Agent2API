@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Alert, Badge, Button, DialogSection, Label, SearchInput, Switch } from '@ui'
-import { formatTime, pluginDescription, pluginName } from './plugins-shared'
+import { api, errorMessage, formatTime, pluginDescription, pluginName, toast } from './plugins-shared'
+import { downloadZipBase64, type ExportedPluginZip } from '../../../ui-shared/plugins'
 import type { PackProvider, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
 import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
@@ -32,6 +33,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
 }) {
   const startup = usePluginLoadStatus(pack.id, pack.startup)
   const [search, setSearch] = React.useState('')
+  const [exporting, setExporting] = React.useState(false)
   const locked = disabled
   const idPrefix = React.useId()
   const singleProvider = pack.providers.length === 1 ? pack.providers[0] : null
@@ -40,6 +42,19 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
   const providers = pack.providers.filter(provider => !keyword
     || `${t(provider.label)} ${provider.id}`.toLocaleLowerCase().includes(keyword))
   const diagnostics = () => { onClose(); requestPluginDiagnostics(pack.id) }
+  const exportZip = async () => {
+    if (exporting) return
+    setExporting(true)
+    try {
+      const data = await api<ExportedPluginZip>('GET', `/api/plugins/${encodeURIComponent(pack.id)}/export`)
+      downloadZipBase64(data.filename, data.zipBase64)
+      toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+    } catch (cause) {
+      toast(errorMessage(cause), 'err')
+    } finally {
+      setExporting(false)
+    }
+  }
 
   const sourceRepo = pack.source?.kind === 'community_wasm' || pack.source?.kind === 'github_repo'
     ? pack.source.repository
@@ -72,7 +87,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
         <PluginOriginsList origins={origins} label={t('联网域名白名单（{count}）', { count: origins.length })} t={t} />
       </div>
     ) : undefined}
-    more={<PluginDiagnosticsMenu onDiagnostics={diagnostics} t={t} />}
+    more={<PluginDiagnosticsMenu exporting={exporting} onDiagnostics={diagnostics} onExportZip={pack.entryPresent ? () => void exportZip() : undefined} t={t} />}
     settingsActions={<Button variant='destructive' size='sm' disabled={locked} onClick={onRemove}>{t('卸载插件')}</Button>}
     settings={<>
       {/* 合并运行状态与版本信息为统一的平面分组，用发丝线分隔，不再拆成多个孤立卡片 */}

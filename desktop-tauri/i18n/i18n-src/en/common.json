@@ -1634,5 +1634,7 @@
   "（进行中）": "(In Progress)",
   "（默认问候）": "(default greeting)",
   "，已使用直连启动": "",
-  "，已注入代理 {address}": ""
+  "，已注入代理 {address}": "",
+  "导出 ZIP": "Export ZIP",
+  "已导出插件包「{name}」": "Exported plugin package \"{name}\""
 }

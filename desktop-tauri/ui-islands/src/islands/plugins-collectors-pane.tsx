@@ -25,6 +25,7 @@ import type { PluginNotes } from './plugins-notes'
 import type { CollectorScope } from './plugins-rail'
 import type { PluginSortKey } from './plugins-toolbar'
 import { api, errorMessage, toast } from './plugins-shared'
+import { downloadZipBase64, type ExportedPluginZip } from '../../../ui-shared/plugins'
 import { ScriptRepository } from '../../../ui-shared/plugins-script-catalog'
 import { openExternal } from './update-shared'
 import { t } from '../i18n'
@@ -946,6 +947,30 @@ export function LocalCollectorsSection({
                   <span className='flex-1' />
                   {isInstalled ? (
                     <>
+                      <Button
+                        variant='outline'
+                        size='sm'
+                        disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
+                        onClick={() => {
+                          const { slice, pack } = activeDetailRow
+                          const key = `${slice.scope}:${pack.packId}`
+                          setBusyKey(key)
+                          void api<ExportedPluginZip>(
+                            'GET',
+                            `${slice.apiBase}/${encodeURIComponent(pack.packId)}/export`,
+                          )
+                            .then(data => {
+                              downloadZipBase64(data.filename, data.zipBase64)
+                              toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+                            })
+                            .catch(cause => {
+                              toast(errorMessage(cause), 'err')
+                            })
+                            .finally(() => setBusyKey(''))
+                        }}
+                      >
+                        {t('导出 ZIP')}
+                      </Button>
                       <Button
                         variant='destructive'
                         size='sm'

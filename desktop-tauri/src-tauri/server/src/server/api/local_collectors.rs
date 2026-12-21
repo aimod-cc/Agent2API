@@ -91,6 +91,20 @@ pub async fn set_enabled(State(state): State<ServerState>, body: Bytes) -> Respo
     }
 }
 
+pub async fn export_pack(Path(id): Path<String>) -> Response {
+    let pack_id = id.trim().to_string();
+    if pack_id.is_empty() {
+        return management_error(400, "缺少插件标识 id");
+    }
+    match crate::server::core::blocking::run(move || manifest::export_pack_zip(&pack_id)).await {
+        Ok(Ok((filename, bytes))) => ok_json(
+            crate::server::core::plugin_host::export::export_zip_json(filename, bytes),
+        ),
+        Ok(Err(err)) => management_error(400, err),
+        Err(err) => management_error(500, format!("采集插件导出任务中断：{err}")),
+    }
+}
+
 pub async fn uninstall(body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(v) => v,

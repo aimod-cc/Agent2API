@@ -1018,6 +1018,26 @@ pub fn set_pack_enabled_with_db_sync(
     Ok(updated)
 }
 
+/// 导出已安装的本机采集插件包为 ZIP 字节与建议文件名。
+pub fn export_pack_zip(pack_id: &str) -> Result<(String, Vec<u8>), String> {
+    let clean = pack_id.trim();
+    if !is_valid_slug(clean) {
+        return Err("插件标识无效".to_string());
+    }
+    let Some(pack) = find_by_pack_id(clean) else {
+        return Err("未找到对应的已安装采集插件".to_string());
+    };
+    let dir = pack_version_dir(&pack.id, &pack.version);
+    let bytes = crate::server::core::plugin_host::export::zip_dir_bytes(
+        &dir,
+        MAX_COLLECTOR_ZIP_BYTES,
+        MAX_COLLECTOR_ZIP_ENTRIES,
+    )?;
+    let filename =
+        crate::server::core::plugin_host::export::safe_zip_filename(&pack.id, &pack.version);
+    Ok((filename, bytes))
+}
+
 pub fn uninstall_pack(pack_id: &str) -> Result<InstalledCollectorPack, String> {
     let mut registry = CollectorRegistry::load();
     let Some(pos) = registry.packs.iter().position(|p| p.id == pack_id) else {

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { ScriptRepository } from './plugins-script-catalog'
+import { downloadZipBase64, type ExportedPluginZip } from './plugins'
 import {
   Alert,
   AlertDialog,
@@ -165,7 +166,8 @@ export function TaskPluginsSection({
   const [importDragging, setImportDragging] = React.useState(false)
   const [importBusy, setImportBusy] = React.useState(false)
   const [importError, setImportError] = React.useState('')
-  const [exportData, setExportData] = React.useState<{ filename: string; content: string } | null>(null)
+  const [exportData, setExportData] = React.useState<{ id: string; filename: string; content: string } | null>(null)
+  const [exportingZip, setExportingZip] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
   const sectionRef = React.useRef<HTMLElement>(null)
   const drawerBodyRef = React.useRef<HTMLDivElement>(null)
@@ -371,7 +373,7 @@ export function TaskPluginsSection({
         `/api/task-plugins/${encodeURIComponent(plugin.id)}/export`
       )
       setCopied(false)
-      setExportData(data)
+      setExportData({ id: plugin.id, ...data })
     } catch (cause) {
       notify?.(cause instanceof Error ? cause.message : String(cause), 'err')
     } finally {
@@ -1029,6 +1031,28 @@ export function TaskPluginsSection({
           </DialogBody>
           <DialogFooter>
             <Button variant='outline' onClick={() => setExportData(null)}>{t('关闭')}</Button>
+            <Button
+              variant='outline'
+              disabled={!exportData || exportingZip}
+              onClick={() => {
+                if (!exportData || exportingZip) return
+                setExportingZip(true)
+                void request<ExportedPluginZip>(
+                  'GET',
+                  `/api/task-plugins/${encodeURIComponent(exportData.id)}/export-zip`,
+                )
+                  .then(data => {
+                    downloadZipBase64(data.filename, data.zipBase64)
+                    notify?.(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+                  })
+                  .catch(cause => {
+                    notify?.(cause instanceof Error ? cause.message : String(cause), 'err')
+                  })
+                  .finally(() => setExportingZip(false))
+              }}
+            >
+              {exportingZip ? t('导出中…') : t('导出 ZIP')}
+            </Button>
             <Button
               variant='outline'
               onClick={() => {

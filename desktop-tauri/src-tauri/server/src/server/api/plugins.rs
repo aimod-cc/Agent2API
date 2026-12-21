@@ -316,6 +316,20 @@ pub async fn reload(body: Bytes) -> Response {
     change_pack(id, plugin_host::operations::PackChange::Reload).await
 }
 
+pub async fn export_pack(axum::extract::Path(id): axum::extract::Path<String>) -> Response {
+    let pack_id = id.trim().to_string();
+    if pack_id.is_empty() {
+        return management_error(400, "缺少插件包 id");
+    }
+    match tokio::task::spawn_blocking(move || plugin_host::export::export_pack_zip(&pack_id)).await {
+        Ok(Ok((filename, bytes))) => {
+            ok_json(plugin_host::export::export_zip_json(filename, bytes))
+        }
+        Ok(Err(error)) => management_error(400, error),
+        Err(error) => management_error(500, format!("插件导出任务中断：{error}")),
+    }
+}
+
 pub async fn uninstall(body: Bytes) -> Response {
     let payload = match parse_body(&body) {
         Ok(payload) => payload,

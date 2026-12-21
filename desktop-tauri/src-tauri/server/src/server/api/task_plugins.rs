@@ -93,6 +93,19 @@ pub async fn remove(Path(id): Path<String>) -> Response {
     }
 }
 
+pub async fn export_zip(Path(id): Path<String>) -> Response {
+    match store::get_plugin(&id) {
+        Ok(Some(plugin)) => match store_remote::export_plugin_zip(&plugin) {
+            Ok((filename, bytes)) => ok_json(
+                crate::server::core::plugin_host::export::export_zip_json(filename, bytes),
+            ),
+            Err(error) => management_error(400, error),
+        },
+        Ok(None) => management_error(404, "定时任务插件不存在"),
+        Err(error) => management_error(500, error),
+    }
+}
+
 pub async fn export_single(Path(id): Path<String>) -> Response {
     match store::get_plugin(&id) {
         Ok(Some(plugin)) => ok_json(json!({
