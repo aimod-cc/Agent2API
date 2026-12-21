@@ -27,6 +27,8 @@ use super::targets::{
 };
 
 const WARMUP_TIMEOUT: Duration = Duration::from_secs(45);
+const POST_WARMUP_REFRESH_DELAY: Duration = Duration::from_secs(2);
+const POST_WARMUP_REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
 const STAGGER_DELAY: Duration = Duration::from_millis(1200);
 const TICK_INTERVAL: Duration = Duration::from_secs(15);
 const ON_RESET_SCAN_MS: i64 = 5 * 60_000;
@@ -349,7 +351,6 @@ async fn execute_steps(
 ) -> Result<Detail, String> {
     let snapshots = maint_types::accounts(&store);
     let mut items: Vec<Item> = Vec::with_capacity(steps.len());
-    let mut refreshed_accounts: HashSet<String> = HashSet::new();
     let mut prev_account_id: Option<String> = None;
 
     for (index, step) in steps.iter().enumerate() {
@@ -445,7 +446,7 @@ async fn execute_steps(
 
         // 仅预热满额（100%）未计时窗口判定
         if step.only_full_window {
-            let fullness = inspect_group_fullness(rec.usage.as_ref(), &step.group_id, &step.window_target);
+            let fullness = inspect_group_fullness(rec.usage.as_ref(), rec.last_success_at, &step.group_id, &step.window_target);
             if fullness == WindowFullness::AlreadyActive {
                 items.push(make_item(
                     step,
@@ -480,14 +481,48 @@ async fn execute_steps(
                 config::update_state(|state| {
                     state.cooldowns.insert(key, now);
                 });
-                refreshed_accounts.insert(step.account_id.clone());
+                let base_msg = format!("{} · {} · 提示词「{}」", step.group_name, step.model, step.prompt);
+                let (change_label, message) = if usage_query::supports_usage(&account) {
+                    tokio::time::sleep(POST_WARMUP_REFRESH_DELAY).await;
+                    let refreshed_ok = matches!(
+                        tokio::time::timeout(
+                            POST_WARMUP_REFRESH_TIMEOUT,
+                            usage_query::refresh_account_now(&store, &step.account_id),
+                        )
+                        .await,
+                        Ok(Ok(_))
+                    );
+                    let after_rec = usage_records::load(&step.account_id);
+                    match verify_warmup_activation(
+                        refreshed_ok,
+                        &rec,
+                        &after_rec,
+                        &step.group_id,
+                        &step.window_target,
+                    ) {
+                        WarmupVerification::Activated => ("已启动倒计时", base_msg),
+                        WarmupVerification::NotYetActivated => (
+                            "请求成功，暂未见倒计时",
+                            format!(
+                                "{base_msg}（已刷新额度，{}仍满额且未进入倒计时）",
+                                step.window_target.label()
+                            ),
+                        ),
+                        WarmupVerification::Unverified => (
+                            "预热请求成功",
+                            format!("{base_msg}（未能核验最新额度状态）"),
+                        ),
+                    }
+                } else {
+                    ("预热请求成功", base_msg)
+                };
                 items.push(make_item(
                     step,
                     index,
                     &snapshots,
                     "refreshed",
-                    "已启动倒计时",
-                    format!("{} · {} · 提示词「{}」", step.group_name, step.model, step.prompt),
+                    change_label,
+                    message,
                     step_started.elapsed(),
                 ));
             }
@@ -503,11 +538,6 @@ async fn execute_steps(
                 ));
             }
         }
-    }
-
-    // 预热成功过的账号立即触发一次余额查询，把最新 5h / 每周倒计时同步出来
-    for account_id in &refreshed_accounts {
-        let _ = usage_query::start_queries(&store, Some(account_id), false);
     }
 
     let (refreshed, skipped, failed) = maint_types::summary(&items);
@@ -752,13 +782,41 @@ fn has_any_ready_on_reset(
         {
             continue;
         }
-        if inspect_group_fullness(rec.usage.as_ref(), &step.group_id, &cfg.window_target)
+        if inspect_group_fullness(rec.usage.as_ref(), rec.last_success_at, &step.group_id, &cfg.window_target)
             == WindowFullness::FullUnstarted
         {
             return true;
         }
     }
     false
+}
+
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmupVerification {
+    Activated,
+    NotYetActivated,
+    Unverified,
+}
+
+fn verify_warmup_activation(
+    refreshed_ok: bool,
+    before: &usage_records::UsageRecord,
+    after: &usage_records::UsageRecord,
+    group_id: &str,
+    target: &WarmupWindowTarget,
+) -> WarmupVerification {
+    if !refreshed_ok || after.error.is_some() || after.last_success_at <= 0 {
+        return WarmupVerification::Unverified;
+    }
+    if before.last_success_at > 0 && after.last_success_at < before.last_success_at {
+        return WarmupVerification::Unverified;
+    }
+    match inspect_group_fullness(after.usage.as_ref(), after.last_success_at, group_id, target) {
+        WindowFullness::AlreadyActive => WarmupVerification::Activated,
+        WindowFullness::FullUnstarted => WarmupVerification::NotYetActivated,
+        WindowFullness::Unknown => WarmupVerification::Unverified,
+    }
 }
 
 #[cfg(test)]
@@ -816,5 +874,43 @@ mod tests {
         let relogin_acc = json!({ "id": "acc-2", "needsRelogin": true, "needsReloginReason": "授权已撤销" });
         assert!(account_unusable_reason(&relogin_acc, &empty_usage_record())
             .is_some_and(|msg| msg.contains("重新登录")));
+    }
+
+    #[test]
+    fn distinguishes_verified_countdown_from_unstarted_full_window() {
+        let now = 1_800_000_000_000_i64;
+        let before = empty_usage_record();
+
+        // 1. 刷新后仍满额且重置时间贴近整周（滑动未启动）-> NotYetActivated
+        let mut still_sliding = empty_usage_record();
+        still_sliding.last_success_at = now;
+        still_sliding.usage = Some(json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": now + 604_795_000 }
+            ]
+        }));
+        assert_eq!(
+            verify_warmup_activation(true, &before, &still_sliding, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WarmupVerification::NotYetActivated
+        );
+
+        // 2. 刷新后虽仍为 100%，但后端已标记 countdownActive: true -> Activated
+        let mut active_at_full = empty_usage_record();
+        active_at_full.last_success_at = now;
+        active_at_full.usage = Some(json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": now + 604_795_000, "countdownActive": true }
+            ]
+        }));
+        assert_eq!(
+            verify_warmup_activation(true, &before, &active_at_full, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WarmupVerification::Activated
+        );
+
+        // 3. 刷新失败 -> Unverified
+        assert_eq!(
+            verify_warmup_activation(false, &before, &active_at_full, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WarmupVerification::Unverified
+        );
     }
 }

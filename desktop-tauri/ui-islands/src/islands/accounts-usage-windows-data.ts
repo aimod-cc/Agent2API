@@ -18,6 +18,8 @@ export type UsageWindowReading = {
   percentText: string
   tone: 'ok' | 'warn' | 'muted'
   unlimited: boolean
+  windowSeconds: number | null
+  countdownActive: boolean
   resetsAt: number | null
   expiresAt: number | null
   /** 到失效时刻会消失的额度（脚本插件宿主已从 Magpie 的 runsOut 透传；缺省为 null） */
@@ -50,6 +52,7 @@ export type TopResetSummary = {
 }
 
 const SHORT_WINDOW_MAX_MS = 6 * 3_600_000
+const SLIDING_RESET_TOLERANCE_MS = 120_000
 // 单模型配额按两位小数（0.01%）四舍五入，而分组窗口保留原始精度；
 // 比较时留出覆盖舍入误差的容差，避免 74.72% < 74.7234% 误判为整组模型受限。
 const MODEL_RECONCILE_EPS = 0.01
@@ -146,6 +149,32 @@ export function isShortWindowCode(code: string): boolean {
 
 export function isLongWindowCode(code: string): boolean {
   return code === 'weekly' || code === 'monthly'
+}
+
+function inferredWindowDurationMs(row: UsageWindowReading): number | null {
+  if (row.windowSeconds !== null && row.windowSeconds > 0) return row.windowSeconds * 1000
+  if (row.windowCode === '5h') return 5 * 3_600_000
+  if (row.windowCode === 'weekly') return 7 * 86_400_000
+  return null
+}
+
+/**
+ * 判断窗口是否存在应展示的真实倒计时：
+ * - 未满额（< 100%）且有重置时刻：直接展示；
+ * - 满额（100%，如 Codex 预热后消耗不足 1% 仍报 used_percent=0）：
+ *   仅当后端明确标记 `countdownActive`，或重置时刻相对采集时刻 `referenceNow`
+ *   已明显短于完整周期（排除未激活的滑动满周期占位时间）时展示。
+ */
+export function hasActiveWindowCountdown(row: UsageWindowReading, referenceNow: number): boolean {
+  if (row.unlimited || row.resetsAt === null) return false
+  const isFull = row.percent !== null && row.percent >= 100
+  if (!isFull) return true
+  if (row.countdownActive) return true
+  if (referenceNow <= 0) return false
+  const durationMs = inferredWindowDurationMs(row)
+  if (durationMs === null) return false
+  const remainingMs = row.resetsAt - referenceNow
+  return remainingMs > 0 && remainingMs <= durationMs - SLIDING_RESET_TOLERANCE_MS
 }
 
 export function isExhaustedRow(row: UsageWindowReading): boolean {
@@ -323,6 +352,8 @@ export function usageWindows(entry: UsageEntry, now = Date.now()): UsageWindowRe
       percentText: onlyPercent && percent !== null ? `${numberText(percent)}%` : '',
       tone,
       unlimited,
+      windowSeconds: usageNumberOrNull(row.windowSeconds),
+      countdownActive: row.countdownActive === true,
       resetsAt: validTimestamp(row.resetsAt),
       expiresAt: validTimestamp(row.expiresAt),
       expiresAmount: usageNumberOrNull(row.expiresAmount),

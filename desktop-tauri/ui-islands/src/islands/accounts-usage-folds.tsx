@@ -2,7 +2,7 @@ import * as React from 'react'
 import { BadgeDot, Meter, Tooltip, TooltipContent, TooltipTrigger, cn } from '@ui'
 import { t } from '../i18n'
 import { numberText } from './accounts-shared'
-import { exactResetLabel, formatResetCountdown, type UsageWindowReading } from './accounts-usage-windows-data'
+import { exactResetLabel, formatResetCountdown, hasActiveWindowCountdown, type UsageWindowReading } from './accounts-usage-windows-data'
 import {
   amountLabel, earliestExpiryOf, foldTitleText, grantExpiryTs, grantTimelineOf, shortDateLabel,
   type SupplementFold, type UsageRowSplit,
@@ -181,8 +181,9 @@ export function UsageFoldLine({ fold, split, now }: { fold: SupplementFold; spli
 }
 
 /** 被封顶收起的主读数：「+N 个窗口」，悬停列出 */
-export function UsageMoreWindows({ rows, now }: { rows: UsageWindowReading[]; now: number }) {
+export function UsageMoreWindows({ rows, now, referenceNow }: { rows: UsageWindowReading[]; now: number; referenceNow?: number }) {
   if (!rows.length) return null
+  const observedAt = referenceNow ?? now
   return (
     <Tooltip>
       <TooltipTrigger render={<span className='usage-more' />}>
@@ -194,7 +195,7 @@ export function UsageMoreWindows({ rows, now }: { rows: UsageWindowReading[]; no
           <div className='usage-fold-board-title'>{t('另有 {count} 个窗口', { count: rows.length })}</div>
           <div className='usage-fold-board-rows'>
             {rows.map(row => {
-              const reset = row.resetsAt !== null && !isFullRow(row) ? formatResetCountdown(row.resetsAt, now) : null
+              const reset = hasActiveWindowCountdown(row, observedAt) && row.resetsAt !== null ? formatResetCountdown(row.resetsAt, now) : null
               const exact = row.resetsAt !== null && reset ? exactResetLabel(row.resetsAt) : ''
               return (
                 <div key={row.id} className='usage-fold-board-row'>
@@ -212,9 +213,9 @@ export function UsageMoreWindows({ rows, now }: { rows: UsageWindowReading[]; no
 }
 
 /** 弹层里的一条读数：名字 / 读数，下面补恢复倒计时或到期时刻 */
-export function UsagePopRow({ row, now }: { row: UsageWindowReading; now: number }) {
+export function UsagePopRow({ row, now, referenceNow }: { row: UsageWindowReading; now: number; referenceNow?: number }) {
   const isFull = isFullRow(row)
-  const resetAt = row.resetsAt !== null && !isFull ? row.resetsAt : null
+  const resetAt = hasActiveWindowCountdown(row, referenceNow ?? now) ? row.resetsAt : null
   const value = row.percentText || row.view
   return (
     <div className='usage-window-reset'>

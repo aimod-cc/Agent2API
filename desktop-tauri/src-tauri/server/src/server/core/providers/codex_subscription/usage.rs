@@ -4,8 +4,16 @@
 use serde_json::{json, Value};
 
 use crate::server::core::account_store::AccountStore;
+use crate::server::core::usage_records;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
+
+/// 满额（100%）窗口用于区分「未激活的滑动满周期重置时间」与「已激活但用量 < 1%」的容差（秒）。
+const SLIDING_RESET_TOLERANCE_SECS: f64 = 120.0;
+/// 连续两次刷新之间判定 `resetsAt` 已锁死（不再随当前时间顺延）的最短观察间隔（毫秒）。
+const ANCHOR_MIN_ELAPSED_MS: i64 = 5_000;
+/// 连续两次刷新之间 `resetsAt` 抖动容差（毫秒）。
+const ANCHOR_JITTER_MS: i64 = 2_000;
 
 use super::{account, credentials, http, ID};
 
@@ -32,7 +40,11 @@ pub(super) async fn query(store: &AccountStore, account_id: &str) -> Result<Valu
             "读取 Codex 额度时凭据已变化，请重新查询",
         ));
     }
-    parse(&reply.body)
+    let prev = usage_records::load(&snapshot.id);
+    let now_ms = logging::now_ms();
+    let mut report = parse(&reply.body)?;
+    mark_anchored_countdowns(&mut report, prev.usage.as_ref(), prev.last_success_at, now_ms);
+    Ok(report)
 }
 
 pub(super) fn number(value: Option<&Value>) -> Option<f64> {
@@ -144,6 +156,9 @@ fn add_window(
     }
     if let Some(resets_at) = resets_at {
         row["resetsAt"] = json!(resets_at);
+        if is_countdown_active_at_full(raw, remaining, seconds, resets_at, logging::now_ms()) {
+            row["countdownActive"] = json!(true);
+        }
     }
     windows.push(row);
     let mut source = json!({ "id": format!("window:{id}"), "provider": ID, "label": label,
@@ -343,4 +358,158 @@ fn extract_soonest_reset_credit_expiry(section: Option<&Value>) -> Option<i64> {
             .or_else(|| section.get("expires_at")),
     )
     .filter(|ts| *ts > now)
+}
+
+fn is_countdown_active_at_full(
+    raw: &Value,
+    remaining: Option<f64>,
+    window_seconds: Option<f64>,
+    resets_at: i64,
+    now_ms: i64,
+) -> bool {
+    let Some(remaining) = remaining else {
+        return false;
+    };
+    if remaining < 99.99 {
+        return false;
+    }
+    let Some(win_secs) = window_seconds.filter(|s| *s > SLIDING_RESET_TOLERANCE_SECS) else {
+        return false;
+    };
+    let remaining_secs = [
+        "reset_after_seconds",
+        "resets_in_seconds",
+        "retry_after_seconds",
+    ]
+    .into_iter()
+    .find_map(|key| number(raw.get(key)))
+    .unwrap_or_else(|| ((resets_at - now_ms) as f64) / 1000.0);
+    remaining_secs > 0.0 && remaining_secs <= win_secs - SLIDING_RESET_TOLERANCE_SECS
+}
+
+/// 当窗口剩余仍为 100%（`used_percent == 0`）且处于刚激活的头 2 分钟内时，
+/// 对比上一次查询记录：若 `resetsAt` 不再跟着当前时间顺延（已锁死为固定时刻），
+/// 标记 `countdownActive = true`，避免前端和预热任务误判为未开始倒计时。
+pub(super) fn mark_anchored_countdowns(
+    report: &mut Value,
+    prev_usage: Option<&Value>,
+    prev_observed_at: i64,
+    now_ms: i64,
+) {
+    let elapsed = now_ms.saturating_sub(prev_observed_at);
+    if prev_observed_at <= 0 || elapsed < ANCHOR_MIN_ELAPSED_MS {
+        return;
+    }
+    let Some(prev_windows) = prev_usage
+        .and_then(|u| u.get("windows"))
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let Some(curr_windows) = report.get_mut("windows").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for curr in curr_windows.iter_mut() {
+        let Some(obj) = curr.as_object_mut() else { continue };
+        if obj.get("countdownActive").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(remaining) = number(obj.get("remainingPercent")) else { continue };
+        if remaining < 99.99 {
+            continue;
+        }
+        let Some(curr_reset) = obj.get("resetsAt").and_then(Value::as_i64) else { continue };
+        if curr_reset <= now_ms {
+            continue;
+        }
+        let Some(key) = obj.get("key").and_then(Value::as_str) else { continue };
+        let prev_reset = prev_windows.iter().find_map(|row| {
+            (row.get("key").and_then(Value::as_str) == Some(key))
+                .then(|| row.get("resetsAt").and_then(Value::as_i64))
+                .flatten()
+        });
+        let Some(prev_reset) = prev_reset else { continue };
+        let shift = curr_reset - prev_reset;
+        // 滑动未激活窗口的 resetsAt 会随时间向前移动 ~elapsed；已锁死窗口基本保持不变（或略早）。
+        if shift <= ANCHOR_JITTER_MS && shift <= elapsed / 3 {
+            obj.insert("countdownActive".to_string(), json!(true));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_countdown_active_when_full_weekly_window_is_shorter_than_full_cycle() {
+        let sliding = json!({
+            "plan_type": "plus",
+            "rate_limit": {
+                "allowed": true,
+                "secondary_window": {
+                    "used_percent": 0,
+                    "limit_window_seconds": 604800,
+                    "reset_after_seconds": 604790
+                }
+            }
+        });
+        let sliding_report = parse(&sliding).expect("parse sliding");
+        assert_ne!(
+            sliding_report["windows"][0].get("countdownActive").and_then(Value::as_bool),
+            Some(true)
+        );
+
+        let started = json!({
+            "plan_type": "plus",
+            "rate_limit": {
+                "allowed": true,
+                "secondary_window": {
+                    "used_percent": 0,
+                    "limit_window_seconds": 604800,
+                    "reset_after_seconds": 600000
+                }
+            }
+        });
+        let started_report = parse(&started).expect("parse started");
+        assert_eq!(
+            started_report["windows"][0].get("countdownActive").and_then(Value::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn marks_countdown_active_when_reset_at_stays_anchored_across_polls() {
+        let t0 = 1_800_000_000_000_i64;
+        let anchor_reset = t0 + 604_800_000;
+        let prev = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": anchor_reset }
+            ]
+        });
+
+        // 10 秒后 resetsAt 仍锁死在 anchor_reset -> 判定已激活
+        let mut anchored = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": anchor_reset }
+            ]
+        });
+        mark_anchored_countdowns(&mut anchored, Some(&prev), t0, t0 + 10_000);
+        assert_eq!(
+            anchored["windows"][0].get("countdownActive").and_then(Value::as_bool),
+            Some(true)
+        );
+
+        // 10 秒后 resetsAt 跟着往后顺延了 10 秒 -> 仍是未激活滑动窗口
+        let mut sliding = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": anchor_reset + 10_000 }
+            ]
+        });
+        mark_anchored_countdowns(&mut sliding, Some(&prev), t0, t0 + 10_000);
+        assert_ne!(
+            sliding["windows"][0].get("countdownActive").and_then(Value::as_bool),
+            Some(true)
+        );
+    }
 }
