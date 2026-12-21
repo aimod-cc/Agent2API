@@ -472,6 +472,8 @@ pub fn export_plugin_zip(plugin: &TaskPlugin) -> Result<(String, Vec<u8>), Strin
         "name": plugin.name,
         "version": plugin.version,
         "description": plugin.description,
+        "target": TASK_SCRIPT_TARGET,
+        "category": "scheduled_task",
     });
     if let Some(PackInstallSource::GithubRepo { repository, .. }) = plugin.source_info.as_ref() {
         manifest["homepage"] = json!(format!("https://github.com/{repository}"));
