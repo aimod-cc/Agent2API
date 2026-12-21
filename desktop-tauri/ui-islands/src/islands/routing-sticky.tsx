@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
-  Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+  Badge, Button, Collapsible, CollapsibleContent, CollapsibleTrigger,
+  Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
   Empty, SearchInput, Spinner, confirmDialog,
 } from '@ui'
 import { t } from '../i18n'
@@ -42,6 +43,7 @@ function StickyRebindDialog({
   const [submitting, setSubmitting] = React.useState(false)
   const [search, setSearch] = React.useState('')
   const [selectedId, setSelectedId] = React.useState('')
+  const [collapsedProviders, setCollapsedProviders] = React.useState<Record<string, boolean>>({})
   const [error, setError] = React.useState('')
 
   const loadCandidates = React.useCallback(async () => {
@@ -88,6 +90,19 @@ function StickyRebindDialog({
     }
     return Array.from(map.values())
   }, [filtered])
+
+  const hasSearch = Boolean(search.trim())
+  const allCollapsed = groups.length > 0 && groups.every(group => Boolean(collapsedProviders[group.provider]))
+  const toggleAllGroups = () => {
+    setCollapsedProviders(prev => {
+      const next = { ...prev }
+      for (const group of groups) {
+        if (allCollapsed) delete next[group.provider]
+        else next[group.provider] = true
+      }
+      return next
+    })
+  }
 
   const selectedCandidate = (data?.candidates ?? []).find(item => item.candidateId === selectedId)
   const canConfirm = Boolean(
@@ -152,23 +167,52 @@ function StickyRebindDialog({
             {t('仅展示该会话网关 Key 权限内且支持原请求模型（原生或模型映射）的提供商与账号。改绑后新账号侧上下文缓存将重新建立。')}
           </p>
           {data?.notice ? <p role='alert' className='rounded-md bg-warning-soft p-3 text-xs text-warning'>{data.notice}</p> : null}
-          <SearchInput
-            placeholder={t('搜索提供商、账号或映射目标模型')}
-            aria-label={t('搜索提供商、账号或映射目标模型')}
-            value={search}
-            onValueChange={setSearch}
-          />
+          <div className='routing-rebind-toolbar'>
+            <SearchInput
+              className='min-w-0 flex-1'
+              placeholder={t('搜索提供商、账号或映射目标模型')}
+              aria-label={t('搜索提供商、账号或映射目标模型')}
+              value={search}
+              onValueChange={setSearch}
+            />
+            {!loading && groups.length > 1 ? (
+              <Button
+                variant='outline'
+                size='sm'
+                className='shrink-0'
+                disabled={hasSearch}
+                onClick={toggleAllGroups}
+              >
+                {allCollapsed ? t('展开全部') : t('折叠全部')}
+              </Button>
+            ) : null}
+          </div>
         </div>
         <div className='routing-rebind-list'>
           {loading ? <div className='routing-rebind-loading'><Spinner /><span>{t('正在加载可改绑账号…')}</span></div> : null}
           {!loading && groups.map(group => {
             const selectableCount = group.items.filter(item => item.selectable).length
-            return <div className='routing-rebind-group' key={group.provider}>
-              <div className='routing-rebind-group-head'>
+            const isOpen = hasSearch || !collapsedProviders[group.provider]
+            return <Collapsible
+              key={group.provider}
+              open={isOpen}
+              onOpenChange={open => {
+                if (hasSearch) return
+                setCollapsedProviders(prev => {
+                  const next = { ...prev }
+                  if (open) delete next[group.provider]
+                  else next[group.provider] = true
+                  return next
+                })
+              }}
+              className='routing-rebind-group'
+            >
+              <CollapsibleTrigger className='routing-rebind-group-head'>
+                <RouteIcon name='chevronDown' size={13} />
                 <b>{group.providerLabel}</b>
                 <span>{t('{selectable} / {total} 可选', { selectable: selectableCount, total: group.items.length })}</span>
-              </div>
-              <div className='routing-rebind-group-items'>
+              </CollapsibleTrigger>
+              <CollapsibleContent className='routing-rebind-group-items'>
                 {group.items.map(item => {
                   const badge = candidateStateBadge(item)
                   const isSelected = selectedId === item.candidateId
@@ -193,8 +237,8 @@ function StickyRebindDialog({
                     <Badge variant={badge.variant} shape='tag'>{badge.label}</Badge>
                   </button>
                 })}
-              </div>
-            </div>
+              </CollapsibleContent>
+            </Collapsible>
           })}
           {!loading && !groups.length ? <Empty>{search ? t('没有匹配的候选账号') : t('当前没有可供改绑的兼容账号')}</Empty> : null}
         </div>
