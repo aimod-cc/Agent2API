@@ -770,11 +770,13 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
                 .delete(api::task_plugins::remove),
         )
         .route("/api/task-plugins/{id}/export", get(api::task_plugins::export_single))
+        .route("/api/task-plugins/{id}/export-zip", get(api::task_plugins::export_zip))
         .route("/api/task-plugins/{id}/permissions", post(api::task_plugins::patch))
         .route("/api/local-collectors", get(api::local_collectors::list))
         .route("/api/local-collectors/install-store", post(api::local_collectors::install_store))
         .route("/api/local-collectors/enable", post(api::local_collectors::set_enabled))
         .route("/api/local-collectors/uninstall", post(api::local_collectors::uninstall))
+        .route("/api/local-collectors/{id}/export", get(api::local_collectors::export_pack))
         .route("/api/task-jobs", get(api::task_jobs::list).post(api::task_jobs::create))
         .route("/api/task-jobs/validate-cron", post(api::task_jobs::validate_cron))
         .route("/api/task-jobs/cron-preview", post(api::task_jobs::cron_preview))
@@ -834,6 +836,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
             )),
         )
         .route("/api/plugins/uninstall", post(api::plugins::uninstall))
+        .route("/api/plugins/{id}/export", get(api::plugins::export_pack))
         .route("/api/plugins/reload", post(api::plugins::reload))
         .route("/api/plugins/enable", post(api::plugins::set_enabled))
         .route("/api/plugins/provider", post(api::plugins::set_provider))

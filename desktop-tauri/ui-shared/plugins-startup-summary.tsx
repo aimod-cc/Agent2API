@@ -60,9 +60,11 @@ export function PluginStartupSummary({ id, status: fallback, enabled, running = 
   </div>
 }
 
-export function PluginDiagnosticsMenu({ disabled, onDiagnostics, t }: {
+export function PluginDiagnosticsMenu({ disabled, exporting, onDiagnostics, onExportZip, t }: {
   disabled?: boolean
+  exporting?: boolean
   onDiagnostics: () => void
+  onExportZip?: () => void
   t: PluginTranslate
 }) {
   const [open, setOpen] = React.useState(false)
@@ -73,9 +75,19 @@ export function PluginDiagnosticsMenu({ disabled, onDiagnostics, t }: {
         <circle cx='5' cy='12' r='1.5' /><circle cx='12' cy='12' r='1.5' /><circle cx='19' cy='12' r='1.5' />
       </svg>
     </PopoverTrigger>
-    <PopoverContent align='end' className='w-40 p-1'>
+    <PopoverContent align='end' className='w-44 p-1'>
       <PopoverTitle className='sr-only'>{t('更多操作')}</PopoverTitle>
       <Button variant='ghost' className='w-full justify-start' onClick={() => { setOpen(false); onDiagnostics() }}>{t('加载诊断')}</Button>
+      {onExportZip ? (
+        <Button
+          variant='ghost'
+          className='w-full justify-start'
+          disabled={exporting}
+          onClick={() => { setOpen(false); onExportZip() }}
+        >
+          {exporting ? t('导出中…') : t('导出 ZIP')}
+        </Button>
+      ) : null}
     </PopoverContent>
   </Popover>
 }

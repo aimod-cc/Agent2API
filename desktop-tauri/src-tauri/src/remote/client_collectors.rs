@@ -382,6 +382,21 @@ pub async fn handle(
                 .ok_or_else(|| "缺少 enabled 布尔值".to_string())?;
             set_enabled(connection, id, enabled).await
         }
+        ("GET", p) if p.starts_with("/api/client-collectors/") && p.ends_with("/export") => {
+            let raw_id = p
+                .trim_start_matches("/api/client-collectors/")
+                .trim_end_matches("/export")
+                .trim_end_matches('/');
+            let pack_id = raw_id.to_string();
+            let (filename, bytes) = tokio::task::spawn_blocking(move || {
+                agent2api_server::server::core::local_direct::manifest::export_pack_zip(&pack_id)
+            })
+            .await
+            .map_err(|err| format!("采集插件导出任务中断：{err}"))??;
+            Ok(agent2api_server::server::core::plugin_host::export::export_zip_json(
+                filename, bytes,
+            ))
+        }
         ("POST", "/api/client-collectors/uninstall") => {
             let id = body
                 .and_then(|v| v.get("id"))

@@ -35,6 +35,7 @@ pub mod catalog;
 mod compatibility;
 pub(crate) mod error_rules;
 mod errors;
+pub mod export;
 mod gemini_signatures;
 pub(crate) mod icon_store;
 mod install;

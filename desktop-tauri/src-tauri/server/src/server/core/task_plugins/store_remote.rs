@@ -460,6 +460,82 @@ pub async fn install_from_store(plugin_id: &str) -> Result<TaskPlugin, String> {
     store::upsert_plugin(plugin, true)
 }
 
+/// 将已安装的定时任务插件导出为可重新导入的 ZIP 字节（仅含清单、图标与脚本代码，不含账号密码与参数）。
+pub fn export_plugin_zip(plugin: &TaskPlugin) -> Result<(String, Vec<u8>), String> {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let script = super::types::serialize_single_file(plugin);
+    let mut manifest = json!({
+        "id": plugin.id,
+        "name": plugin.name,
+        "version": plugin.version,
+        "description": plugin.description,
+    });
+    if let Some(PackInstallSource::GithubRepo { repository, .. }) = plugin.source_info.as_ref() {
+        manifest["homepage"] = json!(format!("https://github.com/{repository}"));
+    }
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("序列化 pack.json 失败：{error}"))?;
+
+    let mut icon_entry: Option<(&'static str, Vec<u8>)> = None;
+    let icon_raw = plugin.icon.trim();
+    if let Some((prefix, b64)) = icon_raw.split_once(";base64,") {
+        let filename = match prefix {
+            "data:image/png" => Some("icon.png"),
+            "data:image/webp" => Some("icon.webp"),
+            "data:image/svg+xml" => Some("icon.svg"),
+            _ => None,
+        };
+        if let Some(name) = filename {
+            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                if !decoded.is_empty() && decoded.len() <= 256 * 1024 {
+                    icon_entry = Some((name, decoded));
+                }
+            }
+        }
+    }
+
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated);
+        writer
+            .start_file("pack.json", options)
+            .map_err(|error| format!("写入 pack.json 失败：{error}"))?;
+        writer
+            .write_all(&manifest_bytes)
+            .map_err(|error| format!("写入 pack.json 内容失败：{error}"))?;
+        writer
+            .start_file("script.js", options)
+            .map_err(|error| format!("写入 script.js 失败：{error}"))?;
+        writer
+            .write_all(script.as_bytes())
+            .map_err(|error| format!("写入 script.js 内容失败：{error}"))?;
+        if let Some((icon_name, icon_bytes)) = icon_entry {
+            writer
+                .start_file(icon_name, options)
+                .map_err(|error| format!("写入图标失败：{error}"))?;
+            writer
+                .write_all(&icon_bytes)
+                .map_err(|error| format!("写入图标内容失败：{error}"))?;
+        }
+        writer
+            .finish()
+            .map_err(|error| format!("完成 ZIP 打包失败：{error}"))?;
+    }
+
+    let bytes = cursor.into_inner();
+    if bytes.is_empty() || bytes.len() > MAX_ZIP_BYTES {
+        return Err("导出 ZIP 超过 2 MB 上限".to_string());
+    }
+    let filename =
+        crate::server::core::plugin_host::export::safe_zip_filename(&plugin.id, &plugin.version);
+    Ok((filename, bytes))
+}
+
 /// 导入 ZIP 包（支持官方 ed25519 签名验证与第三方未签名包）。
 pub fn import_zip_bytes(bytes: &[u8], require_official_signature: bool) -> Result<TaskPlugin, String> {
     import_zip_bytes_with_meta(bytes, require_official_signature).map(|(plugin, _)| plugin)
@@ -825,5 +901,40 @@ export async function onSchedule() { return { level: "success", message: "ok" };
             .expect("oversized asset must fail before network request");
         assert!(err.contains("超过 2 MB 上限"), "unexpected err: {err}");
         assert!(!err.contains("图标地址无效"), "must not go through icon fetch_bytes");
+    }
+
+    #[test]
+    fn export_plugin_zip_roundtrips_with_import_and_omits_secrets() {
+        let mut plugin = super::super::types::parse_single_file(
+            r#"/* @agent2api-task-plugin
+{
+  "id": "demo-export",
+  "name": "Demo Export",
+  "version": "1.2.3",
+  "description": "Roundtrip test",
+  "domains": ["example.com"],
+  "fields": [{ "key": "password", "label": "密码", "type": "password", "secret": true }],
+  "actions": [{ "id": "checkin", "label": "签到", "defaultCron": "0 8 * * *" }]
+}
+*/
+export async function run(ctx) {
+  return { ok: true, message: "ok" };
+}
+"#,
+            "local",
+        )
+        .unwrap();
+        plugin.icon = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=".to_string();
+
+        let (filename, bytes) = export_plugin_zip(&plugin).unwrap();
+        assert_eq!(filename, "demo-export-1.2.3.zip");
+        assert!(looks_like_task_plugin_zip(&bytes));
+
+        let imported = import_zip_bytes(&bytes, false).unwrap();
+        assert_eq!(imported.id, "demo-export");
+        assert_eq!(imported.version, "1.2.3");
+        assert_eq!(imported.name, "Demo Export");
+        assert!(imported.icon.starts_with("data:image/png;base64,"));
+        assert!(!imported.signed);
     }
 }
