@@ -109,47 +109,78 @@ fn public_builtin_items(active: &[(String, Vec<Value>)]) -> Vec<(String, Value)>
     result
 }
 
-/// 开关开启时，为活跃的内置/插件及自定义提供商额外生成 `<中文显示名>/<模型名>` 条目（保留原有无前缀模型）。
+struct ProviderSuffixedItem {
+    provider: String,
+    item: Value,
+    base_model: String,
+    suffix: String,
+}
+
+fn model_name_sort_key(
+    item: &Value,
+    suffix_meta: &HashMap<String, (String, String)>,
+) -> (String, bool, String) {
+    let id_lower = model_id(item).to_lowercase();
+    if let Some((base_lower, suffix_lower)) = suffix_meta.get(&id_lower) {
+        (base_lower.clone(), true, suffix_lower.clone())
+    } else {
+        (id_lower, false, String::new())
+    }
+}
+
+fn sort_items_by_model_name(
+    data: &mut [Value],
+    suffix_meta: &HashMap<String, (String, String)>,
+) {
+    data.sort_by_key(|item| model_name_sort_key(item, suffix_meta));
+}
+
+/// 开关开启时，为活跃的内置/插件及自定义提供商额外生成 `<模型名>/<中文显示名>` 条目（保留原有无后缀模型）。
 fn provider_prefixed_items(
     store: &AccountStore,
     scope: Option<&KeyScope>,
     active_builtin: &[(String, Vec<Value>)],
     allowed_account_providers: Option<&HashSet<String>>,
     claimed: &mut HashSet<String>,
-) -> Vec<(String, Value)> {
+) -> Vec<ProviderSuffixedItem> {
     if !crate::server::config::routing_settings().provider_prefixed_models {
         return Vec::new();
     }
     let mut out = Vec::new();
-    let mut push_prefixed = |provider: &str, mut item: Value| {
+    let mut push_suffixed = |provider: &str, mut item: Value| {
         let raw_id = model_id(&item);
         if raw_id.is_empty() {
             return;
         }
         let label = super::super::label_of(provider);
-        let prefix = label.trim();
-        if prefix.is_empty() {
+        let suffix = label.trim();
+        if suffix.is_empty() {
             return;
         }
-        let prefixed_id = format!("{prefix}/{raw_id}");
-        if !key_scope::allows_model(scope, &prefixed_id) && !key_scope::allows_model(scope, &raw_id) {
+        let suffixed_id = format!("{raw_id}/{suffix}");
+        if !key_scope::allows_model(scope, &suffixed_id) && !key_scope::allows_model(scope, &raw_id) {
             return;
         }
-        if !claimed.insert(prefixed_id.to_lowercase()) {
+        if !claimed.insert(suffixed_id.to_lowercase()) {
             return;
         }
         if let Some(object) = item.as_object_mut() {
-            object.insert("id".to_string(), Value::String(prefixed_id.clone()));
-            object.insert("name".to_string(), Value::String(prefixed_id));
+            object.insert("id".to_string(), Value::String(suffixed_id.clone()));
+            object.insert("name".to_string(), Value::String(suffixed_id));
             object.insert("is_default".to_string(), Value::Bool(false));
         }
-        out.push((provider.to_string(), item));
+        out.push(ProviderSuffixedItem {
+            provider: provider.to_string(),
+            item,
+            base_model: raw_id,
+            suffix: suffix.to_string(),
+        });
     };
 
     for (provider, manifest) in active_builtin {
         let items = public_builtin_items(&[(provider.clone(), manifest.clone())]);
         for (_, item) in items {
-            push_prefixed(provider, item);
+            push_suffixed(provider, item);
         }
     }
     for (provider, models) in super::super::custom::catalog_providers(store) {
@@ -162,7 +193,7 @@ fn provider_prefixed_items(
             continue;
         }
         for model in models {
-            push_prefixed(&provider, crate::server::core::models::list_item(&model, &provider));
+            push_suffixed(&provider, crate::server::core::models::list_item(&model, &provider));
         }
     }
     out
@@ -217,22 +248,31 @@ pub(super) fn models_response_with_active(
         .collect();
     let builtin_count = data.len();
     super::super::custom::append_models_response(store, scope, &mut data);
-    if crate::server::config::routing_settings().provider_prefixed_models {
+    let mut suffix_meta: HashMap<String, (String, String)> = HashMap::new();
+    let suffix_mode = crate::server::config::routing_settings().provider_prefixed_models;
+    if suffix_mode {
         let mut claimed: HashSet<String> = data
             .iter()
             .map(|item| model_id(item).to_lowercase())
             .collect();
-        for (_, item) in provider_prefixed_items(
+        for entry in provider_prefixed_items(
             store,
             scope,
             &active,
             allowed_account_providers.as_ref(),
             &mut claimed,
         ) {
-            data.push(item);
+            suffix_meta.insert(
+                model_id(&entry.item).to_lowercase(),
+                (entry.base_model.to_lowercase(), entry.suffix.to_lowercase()),
+            );
+            data.push(entry.item);
         }
     }
     crate::server::core::routing_groups::append_public(store, scope, &mut data);
+    if suffix_mode {
+        sort_items_by_model_name(&mut data, &suffix_meta);
+    }
     let source = if data.len() > builtin_count { "aggregate" } else { source };
     list_response_from(data, source, refreshed_at)
 }
@@ -294,10 +334,10 @@ pub fn advertised_manifest_contains(store: &AccountStore, model: &str) -> bool {
     if snapshot.models.iter().any(|id| id.eq_ignore_ascii_case(model)) {
         return true;
     }
-    // 兼容英文提供商标识前缀（例如 `raccoon/xxx` 对应目录里广告的 `小浣熊/xxx`）
+    // 兼容英文提供商标识后缀与旧版前缀（例如 `xxx/raccoon`、`小浣熊/xxx` 均对应目录里广告的 `xxx/小浣熊`）
     if let Some((target_provider, inner_model)) = split_provider_prefixed_model(model) {
         let label = super::super::label_of(&target_provider);
-        let canonical = format!("{}/{inner_model}", label.trim());
+        let canonical = format!("{inner_model}/{}", label.trim());
         if snapshot.models.iter().any(|id| id.eq_ignore_ascii_case(&canonical)) {
             return true;
         }
@@ -401,21 +441,30 @@ fn collect_models_with_providers(
         };
         rows.push((provider, item, owners));
     }
-    for (provider, item) in provider_prefixed_items(
+    let mut suffix_meta: HashMap<String, (String, String)> = HashMap::new();
+    let suffix_mode = crate::server::config::routing_settings().provider_prefixed_models;
+    for entry in provider_prefixed_items(
         store,
         scope,
         &active,
         allowed_account_providers.as_ref(),
         &mut claimed,
     ) {
-        let owners = if collect_all_owners { vec![provider.clone()] } else { Vec::new() };
-        rows.push((provider, item, owners));
+        suffix_meta.insert(
+            model_id(&entry.item).to_lowercase(),
+            (entry.base_model.to_lowercase(), entry.suffix.to_lowercase()),
+        );
+        let owners = if collect_all_owners { vec![entry.provider.clone()] } else { Vec::new() };
+        rows.push((entry.provider, entry.item, owners));
     }
     let mut group_items: Vec<Value> = rows.iter().map(|(_, item, _)| item.clone()).collect();
     let before = group_items.len();
     crate::server::core::routing_groups::append_public(store, scope, &mut group_items);
     for item in group_items.into_iter().skip(before) {
         rows.push(("routing-group".to_string(), item, Vec::new()));
+    }
+    if suffix_mode {
+        rows.sort_by_key(|(_, item, _)| model_name_sort_key(item, &suffix_meta));
     }
     rows
 }
@@ -845,5 +894,51 @@ mod tests {
             .expect("默认启用时请求小写也应兼容路由");
         assert_eq!(wire.model, "Kimi-K3");
         assert_eq!(wire.reasoning.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn sorts_models_by_base_model_name_keeping_same_model_variants_adjacent() {
+        let mut items = vec![
+            json!({ "id": "glm-4.6-air" }),
+            json!({ "id": "glm-4.6" }),
+            json!({ "id": "deepseek-ai/DeepSeek-V3" }),
+            json!({ "id": "glm-4.6/智谱" }),
+            json!({ "id": "glm-4.6-air/小浣熊" }),
+            json!({ "id": "glm-4.6/小浣熊" }),
+            json!({ "id": "deepseek-ai/DeepSeek-V3/小浣熊" }),
+        ];
+        let mut suffix_meta = HashMap::new();
+        suffix_meta.insert(
+            "glm-4.6/智谱".to_lowercase(),
+            ("glm-4.6".to_string(), "智谱".to_string()),
+        );
+        suffix_meta.insert(
+            "glm-4.6/小浣熊".to_lowercase(),
+            ("glm-4.6".to_string(), "小浣熊".to_string()),
+        );
+        suffix_meta.insert(
+            "glm-4.6-air/小浣熊".to_lowercase(),
+            ("glm-4.6-air".to_string(), "小浣熊".to_string()),
+        );
+        suffix_meta.insert(
+            "deepseek-ai/deepseek-v3/小浣熊".to_string(),
+            ("deepseek-ai/deepseek-v3".to_string(), "小浣熊".to_string()),
+        );
+
+        sort_items_by_model_name(&mut items, &suffix_meta);
+
+        let ids: Vec<String> = items.iter().map(model_id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "deepseek-ai/DeepSeek-V3",
+                "deepseek-ai/DeepSeek-V3/小浣熊",
+                "glm-4.6",
+                "glm-4.6/小浣熊",
+                "glm-4.6/智谱",
+                "glm-4.6-air",
+                "glm-4.6-air/小浣熊",
+            ]
+        );
     }
 }

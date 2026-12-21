@@ -16,12 +16,14 @@ pub struct WireTarget {
     pub reasoning: Option<String>,
 }
 
-/// 当「供应商前缀模型名」开关开启时，按第一道 `/` 拆解 `<供应商名或ID>/<模型名>`。
+/// 当「供应商后缀模型名」开关开启时，优先按最后一道 `/` 拆解 `<模型名>/<供应商名或ID>`，
+/// 同时向后兼容旧版前缀格式 `<供应商名或ID>/<模型名>`。
 ///
 /// - 开关关闭时直接返回 `None`（零开销、不改变既有行为）；
-/// - 仅按第一道 `/` 拆分，保留模型名自身可能携带的 `/`（如 `小浣熊/deepseek-ai/DeepSeek-V3`）；
+/// - 优先按最后一道 `/` 拆分，保留模型名自身可能携带的 `/`（如 `deepseek-ai/DeepSeek-V3/小浣熊`）；
+/// - 若后缀未命中任何已知提供商，则回退按第一道 `/` 尝试匹配旧版前缀格式（如 `小浣熊/glm-4.6`）；
 /// - 同时兼容提供商的英文标识（`provider_id`）与中文显示名（`providers::label_of`）；
-/// - 第一段无法匹配任何已知提供商时返回 `None`，按普通模型名走原有路由，绝不误伤。
+/// - 两端均无法匹配任何已知提供商时返回 `None`，按普通模型名走原有路由，绝不误伤。
 pub fn split_provider_prefixed_model(model: &str) -> Option<(String, String)> {
     if !crate::server::config::routing_settings().provider_prefixed_models {
         return None;
@@ -30,14 +32,57 @@ pub fn split_provider_prefixed_model(model: &str) -> Option<(String, String)> {
     split_provider_prefixed_model_with(model, &custom_list)
 }
 
-fn split_provider_prefixed_model_with(model: &str, custom_list: &[Value]) -> Option<(String, String)> {
-    if !crate::server::config::routing_settings().provider_prefixed_models {
+fn match_provider_token(token: &str, providers: &[(String, String)]) -> Option<String> {
+    let token = token.trim();
+    if token.is_empty() {
         return None;
     }
-    let (prefix, rest) = model.trim().split_once('/')?;
-    let prefix = prefix.trim();
-    let rest = rest.trim();
-    if prefix.is_empty() || rest.is_empty() {
+    // 先匹配英文 provider_id，再匹配中文显示名
+    if let Some((id, _)) = providers.iter().find(|(id, _)| id.eq_ignore_ascii_case(token)) {
+        return Some(id.clone());
+    }
+    for (id, label) in providers {
+        let label = label.trim();
+        if !label.is_empty() && label.eq_ignore_ascii_case(token) {
+            return Some(id.clone());
+        }
+    }
+    None
+}
+
+fn split_provider_prefixed_model_from_providers(
+    model: &str,
+    providers: &[(String, String)],
+) -> Option<(String, String)> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 优先匹配后缀格式 `<模型名>/<供应商名或ID>`
+    if let Some((model_part, suffix)) = trimmed.rsplit_once('/') {
+        let model_part = model_part.trim();
+        let suffix = suffix.trim();
+        if !model_part.is_empty() && !suffix.is_empty() {
+            if let Some(matched) = match_provider_token(suffix, providers) {
+                return Some((matched, model_part.to_string()));
+            }
+        }
+    }
+    // 向后兼容旧版前缀格式 `<供应商名或ID>/<模型名>`
+    if let Some((prefix, rest)) = trimmed.split_once('/') {
+        let prefix = prefix.trim();
+        let rest = rest.trim();
+        if !prefix.is_empty() && !rest.is_empty() {
+            if let Some(matched) = match_provider_token(prefix, providers) {
+                return Some((matched, rest.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn split_provider_prefixed_model_with(model: &str, custom_list: &[Value]) -> Option<(String, String)> {
+    if !crate::server::config::routing_settings().provider_prefixed_models {
         return None;
     }
     let mut all_ids = all_provider_ids();
@@ -48,18 +93,14 @@ fn split_provider_prefixed_model_with(model: &str, custom_list: &[Value]) -> Opt
             }
         }
     }
-    // 先匹配英文 provider_id，再匹配中文显示名
-    if let Some(matched) = all_ids.iter().find(|id| id.eq_ignore_ascii_case(prefix)) {
-        return Some((matched.clone(), rest.to_string()));
-    }
-    for id in &all_ids {
-        let label = super::super::label_of(id);
-        let label = label.trim();
-        if !label.is_empty() && label.eq_ignore_ascii_case(prefix) {
-            return Some((id.clone(), rest.to_string()));
-        }
-    }
-    None
+    let providers: Vec<(String, String)> = all_ids
+        .into_iter()
+        .map(|id| {
+            let label = super::super::label_of(&id);
+            (id, label)
+        })
+        .collect();
+    split_provider_prefixed_model_from_providers(model, &providers)
 }
 
 pub(crate) fn entry_id_in_manifest(manifest: &[Value], requested: &str) -> Option<String> {
@@ -472,5 +513,59 @@ impl ChatRoutingIndex {
     pub fn eligible_providers(&self, model: &str) -> &[String] {
         let key = model.trim().to_ascii_lowercase();
         self.by_model.get(&key).map(Vec::as_slice).unwrap_or(&[])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_providers() -> Vec<(String, String)> {
+        vec![
+            ("raccoon".to_string(), "小浣熊".to_string()),
+            ("zhipu".to_string(), "智谱".to_string()),
+        ]
+    }
+
+    #[test]
+    fn parses_suffix_format_for_label_and_id() {
+        let providers = sample_providers();
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("glm-4.6/小浣熊", &providers),
+            Some(("raccoon".to_string(), "glm-4.6".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("glm-4.6/raccoon", &providers),
+            Some(("raccoon".to_string(), "glm-4.6".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("deepseek-ai/DeepSeek-V3/小浣熊", &providers),
+            Some(("raccoon".to_string(), "deepseek-ai/DeepSeek-V3".to_string()))
+        );
+    }
+
+    #[test]
+    fn keeps_backward_compatibility_for_legacy_prefix_format() {
+        let providers = sample_providers();
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("小浣熊/glm-4.6", &providers),
+            Some(("raccoon".to_string(), "glm-4.6".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("raccoon/deepseek-ai/DeepSeek-V3", &providers),
+            Some(("raccoon".to_string(), "deepseek-ai/DeepSeek-V3".to_string()))
+        );
+    }
+
+    #[test]
+    fn ignores_unknown_provider_tokens_and_invalid_shapes() {
+        let providers = sample_providers();
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("deepseek-ai/DeepSeek-V3", &providers),
+            None
+        );
+        assert_eq!(split_provider_prefixed_model_from_providers("glm-4.6", &providers), None);
+        assert_eq!(split_provider_prefixed_model_from_providers("/小浣熊", &providers), None);
+        assert_eq!(split_provider_prefixed_model_from_providers("glm-4.6/", &providers), None);
     }
 }

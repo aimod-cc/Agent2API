@@ -244,9 +244,9 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
           />
           {globalAccounts ? <TooltipProvider delay={180}><div className='routing-protection-summary routing-prefix-row'>
             <RouteIcon name='plugins' size={14} />
-            <span className='routing-prefix-label'>{t('供应商前缀模型名')}</span>
+            <span className='routing-prefix-label'>{t('供应商后缀模型名')}</span>
             <Tooltip>
-              <TooltipTrigger render={<button type='button' className='routing-help-trigger' aria-label={t('供应商前缀模型名')} />}>
+              <TooltipTrigger render={<button type='button' className='routing-help-trigger' aria-label={t('供应商后缀模型名')} />}>
                 <svg width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.9' strokeLinecap='round' strokeLinejoin='round' aria-hidden='true'>
                   <circle cx='12' cy='12' r='9' />
                   <path d='M9.5 9.2a2.5 2.5 0 0 1 4.8.8c0 1.6-2.3 2-2.3 3.2' />
@@ -254,14 +254,14 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
                 </svg>
               </TooltipTrigger>
               <TooltipContent variant='plain' side='top' sideOffset={6}>
-                <p className='routing-prefix-tip'>{t('开启后，模型列表会额外输出「供应商名/模型名」格式，用于按供应商定向调用（原有不带前缀的模型名仍保留）。')}</p>
+                <p className='routing-prefix-tip'>{t('开启后，模型列表会额外输出「模型名/供应商名」格式并按模型名排序，用于按供应商定向调用（原有不带后缀的模型名仍保留，并兼容旧的「供应商名/模型名」调用）。')}</p>
               </TooltipContent>
             </Tooltip>
             <Switch
               className='routing-prefix-switch'
               checked={Boolean(workspace.settings.providerPrefixedModels)}
               disabled={editor.busy || prefixBusy}
-              aria-label={t('供应商前缀模型名')}
+              aria-label={t('供应商后缀模型名')}
               onCheckedChange={async checked => {
                 setPrefixBusy(true)
                 try {
