@@ -65,9 +65,69 @@ pub(in crate::server::core::plugin_host) enum RequestBody {
     Multipart(reqwest::multipart::Form),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::server::core::plugin_host) enum HttpOpenFailureStage {
+    PreConnect,
+    ConnectFailed,
+    HeadersTimeout,
+    SendOrResponseUncertain,
+}
+
+impl HttpOpenFailureStage {
+    pub(in crate::server::core::plugin_host) fn as_str(self) -> &'static str {
+        match self {
+            Self::PreConnect => "pre_connect",
+            Self::ConnectFailed => "connect_failed",
+            Self::HeadersTimeout => "headers_timeout",
+            Self::SendOrResponseUncertain => "send_or_response_uncertain",
+        }
+    }
+
+    pub(in crate::server::core::plugin_host) fn block_basis(self) -> &'static str {
+        match self {
+            Self::PreConnect => "发起请求前失败，未发送至上游",
+            Self::ConnectFailed => "建立上游连接失败，请求未写出",
+            Self::HeadersTimeout => "等待上游响应头超时，无法确认请求是否已送达上游",
+            Self::SendOrResponseUncertain => "发送请求或等待响应头期间连接异常，无法确认请求是否已送达上游",
+        }
+    }
+}
+
+/// 仅供宿主内部使用的 HTTP 打开失败结果：明确区分「确认未写出」与「已发出或结果不明」，
+/// 不从插件侧错误码或文本恢复重放资格。
+#[derive(Debug)]
+pub(in crate::server::core::plugin_host) struct HttpOpenError {
+    pub wire: proto::WireError,
+    pub unsubmitted: bool,
+    pub stage: HttpOpenFailureStage,
+}
+
+impl HttpOpenError {
+    fn pre_connect(wire: proto::WireError) -> Self {
+        Self { wire, unsubmitted: true, stage: HttpOpenFailureStage::PreConnect }
+    }
+
+    fn connect_failed(wire: proto::WireError) -> Self {
+        Self { wire, unsubmitted: true, stage: HttpOpenFailureStage::ConnectFailed }
+    }
+
+    fn headers_timeout(wire: proto::WireError) -> Self {
+        Self { wire, unsubmitted: false, stage: HttpOpenFailureStage::HeadersTimeout }
+    }
+
+    fn uncertain(wire: proto::WireError) -> Self {
+        Self { wire, unsubmitted: false, stage: HttpOpenFailureStage::SendOrResponseUncertain }
+    }
+}
+
 pub(in crate::server::core::plugin_host) async fn open_body_with_policy(params: &Value, body: Option<RequestBody>,
     system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
     open_with_client(params, body, None, system_proxy_when_unset, deadline).await
+}
+
+pub(in crate::server::core::plugin_host) async fn open_tracked_body_with_policy(params: &Value, body: Option<RequestBody>,
+    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), HttpOpenError> {
+    open_with_client_tracked(params, body, None, system_proxy_when_unset, deadline).await
 }
 
 // 客户端和期限都是宿主构造的类型化值，不能从插件 JSON 注入 DNS/代理/重定向/期限策略。
@@ -79,6 +139,11 @@ pub(in crate::server::core::plugin_host) async fn open_pinned(params: &Value, cl
 pub(in crate::server::core::plugin_host) async fn open_pinned_body(params: &Value, body: Option<RequestBody>,
     client: reqwest::Client, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
     open_with_client(params, body, Some(client), false, deadline).await
+}
+
+pub(in crate::server::core::plugin_host) async fn open_tracked_pinned_body(params: &Value, body: Option<RequestBody>,
+    client: reqwest::Client, deadline: HttpDeadline) -> Result<(Value, HttpHandle), HttpOpenError> {
+    open_with_client_tracked(params, body, Some(client), false, deadline).await
 }
 
 // 仅宿主可传整个冻结包装、原强执行占用和非Clone发送票；JSON不能替换它们。
@@ -93,40 +158,60 @@ where F: FnOnce(&reqwest::Request) -> Result<(), proto::WireError> + Send + 'sta
 
 async fn open_with_client(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
     system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    deadline.run(open_inner(params, body, pinned, system_proxy_when_unset, deadline)).await
+    open_with_client_tracked(params, body, pinned, system_proxy_when_unset, deadline)
+        .await
+        .map_err(|err| err.wire)
+}
+
+async fn open_with_client_tracked(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
+    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), HttpOpenError> {
+    deadline.check().map_err(HttpOpenError::pre_connect)?;
+    let result = tokio::select! {
+        biased;
+        _ = deadline.elapsed() => Err(HttpOpenError::headers_timeout(HttpDeadline::error())),
+        result = open_inner(params, body, pinned, system_proxy_when_unset, deadline) => result,
+    };
+    if let Err(wire) = deadline.check() {
+        return match result {
+            Err(err) if err.unsubmitted => Err(err),
+            _ => Err(HttpOpenError::headers_timeout(wire)),
+        };
+    }
+    result
 }
 
 async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<reqwest::Client>,
-    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    deadline.check()?;
+    system_proxy_when_unset: bool, deadline: HttpDeadline) -> Result<(Value, HttpHandle), HttpOpenError> {
+    deadline.check().map_err(HttpOpenError::pre_connect)?;
     let sensitive = pinned.is_some();
     let url = params["url"]
         .as_str()
-        .ok_or_else(|| error("脚本请求缺少地址"))?;
-    let url = url::Url::parse(url).map_err(|_| error("脚本请求地址无效"))?;
+        .ok_or_else(|| HttpOpenError::pre_connect(error("脚本请求缺少地址")))?;
+    let url = url::Url::parse(url).map_err(|_| HttpOpenError::pre_connect(error("脚本请求地址无效")))?;
     if !matches!(url.scheme(), "https" | "http")
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(error("脚本请求只允许不含账号信息的 HTTP 地址"));
+        return Err(HttpOpenError::pre_connect(error("脚本请求只允许不含账号信息的 HTTP 地址")));
     }
     let client = match pinned {
         Some(client) => client,
         None => {
-            let proxy = proxy_for(&url, params)?;
-            egress::resolved_client(proxy.as_ref(), system_proxy_when_unset && !is_loopback(&url), "", &[]).map_err(error)?
+            let proxy = proxy_for(&url, params).map_err(HttpOpenError::pre_connect)?;
+            egress::resolved_client(proxy.as_ref(), system_proxy_when_unset && !is_loopback(&url), "", &[])
+                .map_err(|msg| HttpOpenError::pre_connect(error(msg)))?
         }
     };
-    deadline.check()?;
+    deadline.check().map_err(HttpOpenError::pre_connect)?;
     let method = reqwest::Method::from_bytes(params["method"].as_str().unwrap_or("GET").as_bytes())
-        .map_err(|_| error("脚本请求方法无效"))?;
+        .map_err(|_| HttpOpenError::pre_connect(error("脚本请求方法无效")))?;
     let mut request = client.request(method, url.clone());
     let multipart = matches!(body, Some(RequestBody::Multipart(_)));
     let mut sent_headers = Vec::new();
     if let Some(headers) = params["headers"].as_object() {
         if headers.len() > 128 {
-            return Err(error("脚本请求头过多"));
+            return Err(HttpOpenError::pre_connect(error("脚本请求头过多")));
         }
         for (key, value) in headers {
             if multipart && key.eq_ignore_ascii_case("content-type") { continue; }
@@ -161,18 +246,18 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
         };
     } else if let Some(body) = params["body"].as_str() {
         if body.len() > 120 * 1024 * 1024 {
-            return Err(error("脚本请求体过大"));
+            return Err(HttpOpenError::pre_connect(error("脚本请求体过大")));
         }
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(body)
-            .map_err(|_| error("脚本请求体编码无效"))?;
-        deadline.check()?;
+            .map_err(|_| HttpOpenError::pre_connect(error("脚本请求体编码无效")))?;
+        deadline.check().map_err(HttpOpenError::pre_connect)?;
         if capture.is_some() {
             sent_body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         }
         request = request.body(bytes);
     }
-    deadline.check()?;
+    deadline.check().map_err(HttpOpenError::pre_connect)?;
     if let Some(capture) = &capture {
         capture.reset_request(
             url.as_str(),
@@ -181,26 +266,37 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
             &sent_body,
         );
     }
-    let handle = lifecycle::register(params, deadline, capture.clone(), sensitive, system_proxy_when_unset)?;
+    let handle = lifecycle::register(params, deadline, capture.clone(), sensitive, system_proxy_when_unset)
+        .map_err(HttpOpenError::pre_connect)?;
     let download = &handle.download;
-    let mut guard = download.wait(download.response.lock()).await?;
+    let mut guard = download.wait(download.response.lock()).await.map_err(HttpOpenError::pre_connect)?;
     let timeout = crate::server::config::timeout_settings()
         .headers_ms()
         .clamp(1000, 600_000);
-    let response = download.wait(tokio::time::timeout(Duration::from_millis(timeout), request.send())).await?
+    let response = download.wait(tokio::time::timeout(Duration::from_millis(timeout), request.send())).await
+        .map_err(HttpOpenError::uncertain)?
         .map_err(|_| {
             if let Some(trace) = &download.usage_trace {
                 trace.failed(crate::server::core::usage_query::network::FailureKind::RequestTimeout,
                     "连接或等待响应头超时");
             }
-            proto::WireError::with_code("脚本上游连接等待超时", "timeout")
+            HttpOpenError::headers_timeout(proto::WireError::with_code("脚本上游连接等待超时", "timeout"))
         })?
         .map_err(|failure| {
             if let (Some(trace), Some(kind)) = (&download.usage_trace,
                 crate::server::core::usage_query::network::classify(&failure, false)) {
                 trace.failed(kind, &egress::describe_error_detail(&failure));
             }
-            if sensitive { error("受控账号服务器连接失败") } else { error(egress::describe_error_detail(&failure)) }
+            let wire = if sensitive {
+                error("受控账号服务器连接失败")
+            } else {
+                error(egress::describe_error_detail(&failure))
+            };
+            if failure.is_connect() || failure.is_builder() {
+                HttpOpenError::connect_failed(wire)
+            } else {
+                HttpOpenError::uncertain(wire)
+            }
         })?;
     if let Some(trace) = &download.usage_trace { trace.response(response.status().as_u16()); }
     if let Some(trace_id) = params["trace"].as_str() {
@@ -225,9 +321,9 @@ async fn open_inner(params: &Value, body: Option<RequestBody>, pinned: Option<re
     }).collect();
     let result = json!({ "id": handle.id(), "status": response.status().as_u16(), "headers": headers,
         "headers_raw": headers_raw, "url": response.url().as_str() });
-    download.check()?;
+    download.check().map_err(HttpOpenError::uncertain)?;
     *guard = Some(response);
-    download.check()?;
+    download.check().map_err(HttpOpenError::uncertain)?;
     drop(guard);
     Ok((result, handle))
 }
@@ -400,7 +496,7 @@ pub fn convert(params: &Value) -> Result<Value, proto::WireError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{convert, io_read_failure_kind, open_body_with_policy, HttpDeadline};
+    use super::{convert, io_read_failure_kind, open_body_with_policy, open_tracked_body_with_policy, HttpDeadline, HttpOpenFailureStage};
     use serde_json::json;
 
     /// 回归：chat 协议的 `body` 不是对象时回 `bad_params`，而不是按 key 写入。
@@ -491,5 +587,83 @@ mod tests {
             let error = std::io::Error::new(kind, "Authorization: secret");
             assert_eq!(io_read_failure_kind(&error), expected, "{kind:?}");
         }
+    }
+
+    /// 首次建连即失败（未写出 HTTP 请求）：宿主应明确标记 unsubmitted = true 且阶段为 ConnectFailed。
+    #[tokio::test]
+    async fn connect_failure_is_marked_unsubmitted() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let params = json!({
+            "id": "open-failure-connect",
+            "method": "POST",
+            "url": format!("http://{address}/api/v2/chat/completions"),
+            "provider": "codearts",
+        });
+        let err = open_tracked_body_with_policy(&params, None, false, HttpDeadline::default())
+            .await
+            .err()
+            .expect("连接到已关闭端口必须失败");
+        assert!(err.unsubmitted, "建连失败确认未写出请求，应标记 unsubmitted=true");
+        assert_eq!(err.stage, HttpOpenFailureStage::ConnectFailed);
+    }
+
+    /// 请求已写出后对端直接断开或等待响应头超时：宿主无法确认是否送达，必须保持 unsubmitted = false。
+    #[tokio::test]
+    async fn mid_flight_disconnect_and_headers_timeout_are_not_marked_unsubmitted() {
+        // 场景 A：对端接收请求头后直接关连接（未返回 HTTP 状态行）
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncReadExt;
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let read = socket.read(&mut buf).await.unwrap();
+                if read == 0 { break; }
+                request.extend_from_slice(&buf[..read]);
+            }
+            drop(socket);
+        });
+        let params = json!({
+            "id": "open-failure-midflight",
+            "method": "POST",
+            "url": format!("http://{address}/api/v2/chat/completions"),
+            "provider": "codearts",
+        });
+        let err = open_tracked_body_with_policy(&params, None, false, HttpDeadline::default())
+            .await
+            .err()
+            .expect("对端断流必须失败");
+        assert!(!err.unsubmitted, "请求已写出后断流结果不确定，不得标记为未提交");
+        assert_eq!(err.stage, HttpOpenFailureStage::SendOrResponseUncertain);
+        server.await.unwrap();
+
+        // 场景 B：对端接收请求后不回复，触发单请求期限超时
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncReadExt;
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        });
+        let params = json!({
+            "id": "open-failure-timeout",
+            "method": "POST",
+            "url": format!("http://{address}/api/v2/chat/completions"),
+            "provider": "codearts",
+        });
+        let deadline = HttpDeadline::at(tokio::time::Instant::now() + std::time::Duration::from_millis(120));
+        let err = open_tracked_body_with_policy(&params, None, false, deadline)
+            .await
+            .err()
+            .expect("等待响应头超时必须失败");
+        assert!(!err.unsubmitted, "等待响应头超时结果不确定，不得标记为未提交");
+        assert_eq!(err.stage, HttpOpenFailureStage::HeadersTimeout);
+        server.await.unwrap();
     }
 }

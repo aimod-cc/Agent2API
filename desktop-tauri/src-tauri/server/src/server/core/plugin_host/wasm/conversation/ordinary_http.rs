@@ -23,28 +23,70 @@ use crate::server::core::plugin_host::wasm::context::{Context, Shared};
 impl Context {
     pub(in crate::server::core::plugin_host::wasm) fn finish_http_submission(
         &mut self,
-        result: &Result<(Value, crate::server::core::plugin_host::script::HttpHandle), proto::WireError>,
+        result: &Result<
+            (Value, crate::server::core::plugin_host::script::HttpHandle),
+            crate::server::core::plugin_host::script::HttpOpenError,
+        >,
     ) {
         let Some(call) = self.conversation.as_ref() else { return };
         let Ok(state) = call.signal.state.lock() else { return };
         if !state.http_submission { return; }
         drop(state);
-        if let Ok((value, handle)) = result.as_ref() {
-            if value["status"].as_u64().is_some_and(|status| is_safe_http_rejection(status as u16)) {
-                call.preparation.confirm_unsubmitted_http_rejection();
-                return;
+        match result.as_ref() {
+            Ok((value, handle)) => {
+                if let Some(status) = value["status"].as_u64() {
+                    let status = status as u16;
+                    if is_safe_http_rejection(status) {
+                        call.preparation.confirm_unsubmitted_http_rejection_with_stage("http_rejected");
+                        return;
+                    }
+                    if let Some(observer) = HttpRejectionObserver::for_response(
+                        &self.shared.options.provider,
+                        handle.id(),
+                        value,
+                        call.preparation.clone(),
+                    ) {
+                        self.http_rejection = Some(observer);
+                        return;
+                    }
+                    call.preparation.lock_permanent_replay_block_with_detail(
+                        "upstream_response",
+                        format!("上游已返回 HTTP {status}，无法确认是否已受理或扣费"),
+                    );
+                    return;
+                }
+                call.preparation.lock_permanent_replay_block_with_detail(
+                    "upstream_response",
+                    "上游已返回响应，无法确认是否已受理或扣费",
+                );
             }
-            if let Some(observer) = HttpRejectionObserver::for_response(
-                &self.shared.options.provider,
-                handle.id(),
-                value,
-                call.preparation.clone(),
-            ) {
-                self.http_rejection = Some(observer);
-                return;
+            Err(open_error) if open_error.unsubmitted => {
+                call.preparation
+                    .confirm_unsubmitted_http_rejection_with_stage(open_error.stage.as_str());
+            }
+            Err(open_error) => {
+                call.preparation.lock_permanent_replay_block_with_detail(
+                    open_error.stage.as_str(),
+                    open_error.stage.block_basis(),
+                );
             }
         }
-        call.preparation.lock_permanent_replay_block();
+    }
+
+    pub(in crate::server::core::plugin_host::wasm) fn note_http_submission_read_failure(
+        &self,
+        result: &Result<Value, proto::WireError>,
+    ) {
+        if result.is_ok() {
+            return;
+        }
+        let Some(call) = self.conversation.as_ref() else { return };
+        let Ok(state) = call.signal.state.lock() else { return };
+        if !state.http_submission {
+            return;
+        }
+        drop(state);
+        call.preparation.note_response_read_failure();
     }
 
     pub(in crate::server::core::plugin_host::wasm) fn attach_http_rejection_observer(
@@ -109,7 +151,10 @@ impl Context {
         }
         if let Some(call) = self.conversation.as_ref() {
             call.revoke_workbuddy_retry();
-            call.preparation.lock_permanent_replay_block();
+            call.preparation.lock_permanent_replay_block_with_detail(
+                "stream_started",
+                "已向下游开始输出响应流",
+            );
         }
     }
 
