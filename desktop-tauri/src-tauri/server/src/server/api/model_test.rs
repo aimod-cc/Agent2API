@@ -935,7 +935,7 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
             .unwrap_or("chat_completions")
     };
     let key_scope = access.scope.clone().unwrap_or_default();
-    if !key_scope.allows_model(&model) {
+    if !key_scope.allows_test_model(&provider, &model) {
         let error = errors::GatewayError::with_status(404, format!("模型 '{model}' 不在这把网关 Key 的可用模型列表里"))
             .with_code("model_not_found");
         pipeline::record_early_failure(&state, logging::now_ms(), &model, "", early_protocol, &access.source, &error);

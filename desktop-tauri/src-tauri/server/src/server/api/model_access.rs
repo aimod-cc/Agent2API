@@ -168,7 +168,35 @@ pub async fn models(
 }
 
 pub async fn list_keys() -> axum::response::Response {
-    crate::server::http::ok_json(json!({ "keys": key_choices() }))
+    crate::server::http::ok_json(json!({
+        "keys": key_choices(),
+        "routingGroups": routing_group_choices(),
+    }))
+}
+
+pub fn routing_group_choices() -> Vec<Value> {
+    config::routing_profiles()
+        .groups
+        .values()
+        .map(|group| {
+            let members: Vec<Value> = group
+                .members
+                .iter()
+                .filter(|member| member.included)
+                .map(|member| {
+                    json!({
+                        "provider": member.provider,
+                        "model": member.model,
+                    })
+                })
+                .collect();
+            json!({
+                "id": group.id,
+                "model": group.model,
+                "members": members,
+            })
+        })
+        .collect()
 }
 
 pub fn key_choices() -> Vec<Value> {
@@ -190,7 +218,13 @@ pub fn key_choices() -> Vec<Value> {
             "source": "env",
             "enabled": true,
             "allowedProviders": [],
+            "allowedAccounts": [],
+            "allowedRoutingGroups": [],
             "allowedModels": [],
+            "providerListMode": "allow",
+            "accountListMode": "allow",
+            "routingGroupListMode": "allow",
+            "modelListMode": "allow",
             "usageLimit": null,
             "maxConcurrent": null,
         }));

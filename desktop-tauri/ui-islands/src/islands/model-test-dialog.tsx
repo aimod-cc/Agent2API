@@ -42,7 +42,7 @@ import {
 } from './models-panel-state'
 import { t } from '../i18n'
 import { ModelApiKeyField } from '../../../ui-shared/model-api-key-field'
-import { modelApiKeyAllows } from '../../../ui-shared/model-api-key'
+import { modelApiKeyAllowsTest } from '../../../ui-shared/model-api-key'
 import { useModelApiKeys } from '../../../ui-shared/use-model-api-keys'
 import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memory'
 import { gatewayBase } from './assistant-state'
@@ -457,7 +457,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   })
   const { value: apiKeyId, ready: keySelectionReady, select: setApiKeyId } = useRememberedModelApiKey('model-test', gatewayBase)
   const selectedKey = keyState.keys.find(key => key.id === apiKeyId)
-  const keyAllowed = Boolean(selectedKey && modelApiKeyAllows(selectedKey, target.id, provider))
+  const keyAllowed = Boolean(selectedKey && modelApiKeyAllowsTest(selectedKey, target.id, provider))
   const selectedKeyRef = React.useRef(selectedKey)
   selectedKeyRef.current = selectedKey
 

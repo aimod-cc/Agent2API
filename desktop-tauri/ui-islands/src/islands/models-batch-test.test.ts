@@ -1,3 +1,4 @@
+import { modelApiKeyAllows, modelApiKeyAllowsTest, parseModelApiKeys } from '../../../ui-shared/model-api-key'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ManageModel } from './models-custom-source'
 import { rowKeyOf } from './models-panel-state'
@@ -208,5 +209,80 @@ describe('models-batch-test helpers', () => {
       },
     )
     expect(fpTargets.map(m => m.id)).toEqual(['m-fail-on'])
+  })
+})
+
+describe('routing group key scope for model test', () => {
+  const parsed = parseModelApiKeys({
+    keys: [
+      {
+        id: 'k-rg',
+        name: 'ds4.1-flash',
+        key: 'sk-rg',
+        masked: 'sk-rg***',
+        enabled: true,
+        allowedProviders: [],
+        allowedRoutingGroups: ['deepseek-v4.1-flash'],
+        allowedModels: [],
+        providerListMode: 'allow',
+        routingGroupListMode: 'allow',
+        modelListMode: 'allow',
+      },
+      {
+        id: 'k-deny',
+        name: 'deny-member',
+        key: 'sk-deny',
+        masked: 'sk-deny***',
+        enabled: true,
+        allowedProviders: [],
+        allowedRoutingGroups: [],
+        allowedModels: ['sn-deepseek-v4-1-flash-1214'],
+        providerListMode: 'allow',
+        routingGroupListMode: 'allow',
+        modelListMode: 'deny',
+      },
+    ],
+    routingGroups: [
+      {
+        id: 'deepseek-v4.1-flash',
+        model: 'ds-v4.1-flash',
+        members: [
+          { provider: 'raccoon', model: 'sn-deepseek-v4-1-flash-1214' },
+          { provider: 'marvis', model: 'deepseek-v4.1-flash-official' },
+        ],
+      },
+    ],
+  })
+
+  it('allows testing member models of a whitelisted routing group while denying unrelated models', () => {
+    const rgKey = parsed[0]
+    expect(modelApiKeyAllowsTest(rgKey, 'sn-deepseek-v4-1-flash-1214', 'raccoon')).toBe(true)
+    expect(modelApiKeyAllowsTest(rgKey, 'SN-DEEPSEEK-V4-1-FLASH-1214', 'RACCOON')).toBe(true)
+    expect(modelApiKeyAllowsTest(rgKey, 'sn-deepseek-v4-1-flash-1214', 'marvis')).toBe(false)
+    expect(modelApiKeyAllowsTest(rgKey, 'unrelated-model', 'raccoon')).toBe(false)
+    // Normal model call allows the routing group public model ID, not raw member IDs
+    expect(modelApiKeyAllows(rgKey, 'ds-v4.1-flash')).toBe(true)
+    expect(modelApiKeyAllows(rgKey, 'sn-deepseek-v4-1-flash-1214')).toBe(false)
+  })
+
+  it('does not bypass explicit model denylist via routing group membership', () => {
+    const denyKey = parsed[1]
+    expect(modelApiKeyAllowsTest(denyKey, 'sn-deepseek-v4-1-flash-1214', 'raccoon')).toBe(false)
+    expect(modelApiKeyAllowsTest(denyKey, 'deepseek-v4.1-flash-official', 'marvis')).toBe(true)
+  })
+
+  it('unblocks routing group members in batchConnectivityBlockReason', () => {
+    ;(window as unknown as { wbApp?: unknown }).wbApp = {
+      getState: () => ({
+        accounts: {
+          accounts: [{ id: 'acc-1', provider: 'raccoon', enabled: true, available: true }],
+        },
+      }),
+    }
+    const rgKey = parsed[0]
+    const member = makeModel({ provider: 'raccoon', id: 'sn-deepseek-v4-1-flash-1214' })
+    const unrelated = makeModel({ provider: 'raccoon', id: 'other-model' })
+    expect(batchConnectivityBlockReason(member, rgKey)).toBe('')
+    expect(batchConnectivityBlockReason(unrelated, rgKey)).toContain('无权访问')
   })
 })
