@@ -113,6 +113,7 @@ pub(super) async fn attempt_queue(
     // 缓存因此不只省一次脱敏：429 记账与成功清理都从这里取真名，不必再解析一遍。
     let mut send_cache: HashMap<(&'static str, String, String, bool), SendBody<'_>> = HashMap::new();
     let mut last_error = None;
+    let mut context_failover_floor: Option<u64> = None;
 
     // 标签是必需的：下面「429 降级到下一个账号」发生在**内层发送循环**里，
     // 裸 `continue` 会回到内层（用同一个账号再发一次，正好是要避免的事）。
@@ -131,7 +132,7 @@ pub(super) async fn attempt_queue(
         }
         let mut target = match upstream::account_admission::select(
             service, provider_ids, &cooldown_keys, &tried_ids, ctx.pinned_account,
-            &conv_key, &ctx.routing, connections, ctx.telemetry,
+            &conv_key, &ctx.routing, context_failover_floor, connections, ctx.telemetry,
         ).await {
             Ok(target) => target,
             Err(error) => {
@@ -226,6 +227,7 @@ pub(super) async fn attempt_queue(
                     let mut error = error;
                     if upstream::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
                         &failed_target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                        note_context_failover(&mut context_failover_floor, &failed_target, &cooldown_keys, &error);
                         last_error = Some(error); continue 'accounts;
                     }
                     return Err(error);
@@ -363,6 +365,7 @@ pub(super) async fn attempt_queue(
                     let mut error = error;
                     if upstream::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
                         &failed_target, &mut error, &mut tried_ids, &mut switches_left, switch_total, sticky) {
+                        note_context_failover(&mut context_failover_floor, &failed_target, &cooldown_keys, &error);
                         last_error = Some(error); continue 'accounts;
                     }
                     return Err(error);
@@ -517,6 +520,9 @@ pub(super) async fn attempt_queue(
         })
         .await?
         else {
+            if let Some(error) = last_error.as_ref() {
+                note_context_failover(&mut context_failover_floor, &target, &cooldown_keys, error);
+            }
             continue 'accounts;
         };
         let response = sent.response;
@@ -579,8 +585,26 @@ pub(super) async fn attempt_queue(
         .await?
         {
             Some(outcome) => return Ok(outcome),
-            None => continue 'accounts,
+            None => {
+                if let Some(error) = last_error.as_ref() {
+                    note_context_failover(&mut context_failover_floor, &target, &cooldown_keys, error);
+                }
+                continue 'accounts;
+            }
         }
     }
     Err(GatewayError::with_status(500, "上游转发重试次数超限"))
+}
+
+fn note_context_failover(
+    floor: &mut Option<u64>,
+    target: &upstream::RouteTarget,
+    keys: &rotate::CooldownKeys<'_>,
+    error: &GatewayError,
+) {
+    if !error.routing_error.as_ref().is_some_and(|decision| decision.context_length_exceeded) {
+        return;
+    }
+    let failed_cap = rotate::declared_max_input_tokens_for_target(target, keys).unwrap_or(0);
+    *floor = Some(floor.map_or(failed_cap, |prev| prev.max(failed_cap)));
 }
