@@ -140,4 +140,37 @@ describe('批量签到的结果提示', () => {
     expect(checkinAllAccounts).toHaveBeenCalledTimes(1)
     expect(toasts).toEqual([{ message: '✅ 签到完成：1/1 个账号成功领取', tone: 'ok' }])
   })
+
+  it('后台批量进度变化时会广播 wb:checkin-job 事件供验证浮窗同步进度', async () => {
+    vi.useFakeTimers()
+    try {
+      const dispatched: Array<unknown> = []
+      const statuses: Array<Record<string, unknown>> = [
+        { running: true, done: 2, total: 5, failed: 0, result: null },
+        { running: false, done: 5, total: 5, failed: 0, result: { results: [], succeeded: 5, total: 5 } },
+      ]
+      installHost({
+        startCheckinAll: async () => ({ running: true, done: 0, total: 5, failed: 0, result: null }),
+        getCheckinStatus: async () => statuses.shift(),
+        getCheckinCenter: async () => null,
+      })
+      const win = (globalThis as unknown as { window: Record<string, unknown> }).window
+      win.dispatchEvent = (event: { type?: string; detail?: unknown }) => {
+        if (event?.type === 'wb:checkin-job') dispatched.push(event.detail)
+        return true
+      }
+
+      const running = runAllCheckin()
+      await vi.advanceTimersByTimeAsync(5 * CHECKIN_JOB_POLL_MS)
+      await running
+
+      expect(dispatched).toEqual([
+        { running: true, done: 0, total: 5, failed: 0, result: null },
+        { running: true, done: 2, total: 5, failed: 0, result: null },
+        { running: false, done: 5, total: 5, failed: 0, result: { results: [], succeeded: 5, total: 5 } },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

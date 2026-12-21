@@ -223,8 +223,36 @@ pub(crate) fn with_stop_fields(mut value: Value, fields: &Value) -> Value {
 
 /// 今天还没签的排前面（组内保持原顺序）：一轮被预算或叫停截断之后再点一次，先轮到
 /// 剩下的，不会每次都从头把签过的再走一遍。判据与补签同一份（`checked_in_today`）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn unfinished_first(targets: &mut [Value]) {
     targets.sort_by_key(checked_in_today);
+}
+
+/// 批量签到排序（组内保持原顺序）：
+///   1. 今天还没签的排前面（`checked_in_today == false`），与 [`unfinished_first`] 同一口径；
+///   2. 同一完成度分组内，无需人工人机验证的提供商排前面，声明了 `claim_verification`
+///      （如小浣熊、ZCode）的提供商集中排在后面；
+///   3. 同一提供商分组内，没有历史 `captcha` 标记的账号排前面，已知需要人工滑块的账号
+///      集中排在后面连续处理。
+///
+/// 这样整批签到时，无需滑块或无感可过的账号先快速完成，不会被中间的人机验证弹窗卡住；
+/// 需要手动滑块的账号集中在末尾连续出现，减少中途反复等待。
+pub(crate) fn prioritize_targets<F>(
+    targets: &mut [Value],
+    interactive_providers: &[String],
+    mut defer_captcha: F,
+) where
+    F: FnMut(&Value) -> bool,
+{
+    targets.sort_by_key(|account| {
+        let done_today = checked_in_today(account);
+        let provider = super::provider_of(account);
+        let interactive = interactive_providers
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(provider));
+        let prior_captcha = defer_captcha(account);
+        (done_today, interactive, prior_captcha)
+    });
 }
 
 #[cfg(test)]
@@ -391,5 +419,41 @@ mod tests {
             step_through(targets(3), &control, |account| async move { success(account) }).await;
             assert_eq!(stopped.snapshot(), (3, 0, 0), "预算已经用完，一个都没签");
         });
+    }
+
+    /// 批量排序：未签优先于已签；同组内非人机验证提供商先跑，需人机验证提供商集中排后；
+    /// 同一提供商内上次触发滑块（captcha）的账号排在无标记账号之后，各组内保持原顺序。
+    #[test]
+    fn prioritize_targets_runs_fast_accounts_before_interactive_and_captcha_accounts() {
+        let now = crate::server::logging::now_ms();
+        let interactive = vec!["raccoon".to_string(), "zcode".to_string()];
+        let mut targets = vec![
+            json!({ "id": "rc-done", "provider": "raccoon", "checkinAt": now }),
+            json!({ "id": "rc-captcha-1", "provider": "raccoon" }),
+            json!({ "id": "wb-1", "provider": "workbuddy" }),
+            json!({ "id": "rc-normal-1", "provider": "raccoon" }),
+            json!({ "id": "wb-done", "provider": "workbuddy", "checkedInToday": true }),
+            json!({ "id": "ca-1", "provider": "codearts" }),
+            json!({ "id": "rc-captcha-2", "provider": "raccoon" }),
+            json!({ "id": "rc-normal-2", "provider": "raccoon" }),
+        ];
+        prioritize_targets(&mut targets, &interactive, |account| {
+            account["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("rc-captcha"))
+        });
+        assert_eq!(
+            ids(&targets),
+            [
+                "wb-1",
+                "ca-1",
+                "rc-normal-1",
+                "rc-normal-2",
+                "rc-captcha-1",
+                "rc-captcha-2",
+                "wb-done",
+                "rc-done",
+            ]
+        );
     }
 }
