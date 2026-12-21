@@ -81,24 +81,20 @@ impl ExpectedOutput {
         json_text::shape(original, MAX_MESSAGE).map_err(|_| invalid())?;
         super::message::fields(original).map_err(|_| invalid())?;
         if original["type"] != "assistant" || original["finished"] != true { return Err(invalid()); }
-        if let Some(id) = original.get("messageId") { identifier(id, 256)?; }
+        if let Some(id) = original.get("messageId").filter(|value| !value.is_null()) { identifier(id, 256)?; }
         let blocks = original["content"].as_array().filter(|blocks| blocks.len() <= 1024).ok_or_else(invalid)?;
         let mut message = Projection::new();
         for block in blocks {
             match block["type"].as_str() {
                 Some("text") => {
-                    json_text::fields(block, &["type", "text", "reasoningContent"], &["type"]).map_err(|_| invalid())?;
-                    if block.get("text").is_none() && block.get("reasoningContent").is_none() { return Err(invalid()); }
-                    if let Some(text) = block.get("text") { message.append_content(text.as_str().ok_or_else(invalid)?)?; }
-                    if let Some(text) = block.get("reasoningContent") { message.append_reasoning(text.as_str().ok_or_else(invalid)?)?; }
+                    let (text, reasoning) = super::message::text_block(block).map_err(|_| invalid())?;
+                    if let Some(text) = text { message.append_content(text)?; }
+                    if let Some(text) = reasoning { message.append_reasoning(text)?; }
                 }
                 Some("tool_use") => {
-                    json_text::fields(block, &["type", "toolCallId", "toolName", "toolParams"],
-                        &["type", "toolCallId", "toolName", "toolParams"]).map_err(|_| invalid())?;
-                    let arguments = block["toolParams"].as_str().ok_or_else(invalid)?;
+                    let (id, name, arguments) = super::message::tool_use_block(block).map_err(|_| invalid())?;
                     check_arguments(arguments)?;
-                    message.add_tool(block["toolCallId"].as_str().ok_or_else(invalid)?,
-                        block["toolName"].as_str().ok_or_else(invalid)?, arguments)?;
+                    message.add_tool(id, name, arguments)?;
                 }
                 _ => return Err(invalid()),
             }
