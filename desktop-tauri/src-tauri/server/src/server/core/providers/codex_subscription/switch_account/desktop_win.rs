@@ -9,8 +9,12 @@ use std::time::{Duration, Instant};
 
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, LPARAM, STILL_ACTIVE, WAIT_OBJECT_0,
-    WPARAM,
+    CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, LPARAM, RPC_E_CHANGED_MODE,
+    STILL_ACTIVE, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_LOCAL_SERVER,
+    COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
@@ -20,6 +24,9 @@ use windows::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
     WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
+use windows::Win32::UI::Shell::{
+    ApplicationActivationManager, IApplicationActivationManager, AO_NONE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
@@ -31,7 +38,8 @@ use super::desktop::{
 };
 use super::manifest::{
     build_desktop_package_inner_script, encode_utf16le_base64, escape_ps_single_quoted,
-    is_safe_msix_token, parse_appx_manifest, parse_msix_package_full_name,
+    is_safe_msix_token, join_windows_args, parse_appx_manifest, parse_msix_package_full_name,
+    summarize_powershell_stderr,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -665,15 +673,88 @@ fn launch_via_desktop_package(
         .map_err(|e| format!("调用容器启动命令失败：{e}"))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let detail = if stderr.is_empty() {
+        let raw_stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = summarize_powershell_stderr(&raw_stderr).unwrap_or_else(|| {
             "容器启动返回失败（请确认 Windows 应用执行别名已开启，或开启开发者模式后重试）"
                 .to_string()
-        } else {
-            stderr.lines().take(3).collect::<Vec<_>>().join(" ")
-        };
+        });
         return Err(detail);
     }
+
+    Ok(wait_for_new_root(target, before, Duration::from_secs(10)))
+}
+
+struct ComGuard {
+    should_uninit: bool,
+}
+
+impl ComGuard {
+    fn init_sta() -> Result<Self, String> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr.is_ok() {
+            Ok(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(Self {
+                should_uninit: false,
+            })
+        } else {
+            Err(format!("初始化 Windows COM 失败：{hr:?}"))
+        }
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+fn activation_manager_note(plan: &LaunchPlan) -> Option<String> {
+    match &plan.proxy {
+        ProxyInjectMode::Proxy { .. } => Some(
+            "已通过 Windows 原生应用激活启动：已传入 Chromium 代理参数，但原生激活无法注入代理环境变量，后台子进程代理未必生效"
+                .to_string(),
+        ),
+        ProxyInjectMode::Direct => Some(
+            "已通过 Windows 原生应用激活启动：已传入 Chromium 直连参数，但原生激活无法覆盖代理环境变量，后台子进程仍可能沿用系统环境代理"
+                .to_string(),
+        ),
+        ProxyInjectMode::Inherit => None,
+    }
+}
+
+fn launch_via_activation_manager(
+    target: &DesktopTarget,
+    package_family_name: &str,
+    app_id: &str,
+    plan: &LaunchPlan,
+    before: &HashSet<(u32, u64)>,
+) -> Result<bool, String> {
+    if !is_safe_msix_token(package_family_name) || !is_safe_msix_token(app_id) {
+        return Err("MSIX 包标识格式无效，无法执行原生应用激活".to_string());
+    }
+    let _com = ComGuard::init_sta()?;
+    let manager: IApplicationActivationManager = unsafe {
+        CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+    }
+    .map_err(|e| format!("创建 Windows 应用激活管理器失败：{e}"))?;
+
+    let aumid = wide(&format!("{package_family_name}!{app_id}"));
+    let args = build_chromium_args(&plan.extra_args, &plan.proxy);
+    let joined_args = join_windows_args(&args);
+    let args_wide = (!joined_args.is_empty()).then(|| wide(&joined_args));
+    let args_pcwstr = args_wide
+        .as_ref()
+        .map_or(PCWSTR::null(), |buf| PCWSTR(buf.as_ptr()));
+
+    unsafe { manager.ActivateApplication(PCWSTR(aumid.as_ptr()), args_pcwstr, AO_NONE) }
+        .map_err(|e| format!("Windows 原生应用激活失败：{e}"))?;
 
     Ok(wait_for_new_root(target, before, Duration::from_secs(10)))
 }
@@ -736,7 +817,7 @@ pub(super) fn launch_target(
             }
 
             if plan.needs_injection() {
-                match launch_via_desktop_package(
+                let pkg_err = match launch_via_desktop_package(
                     target,
                     executable,
                     package_family_name,
@@ -751,16 +832,56 @@ pub(super) fn launch_target(
                         });
                     }
                     Ok(false) => {
-                        return Err(
-                            "已通过 MSIX 容器尝试拉起客户端，但超时未检测到主界面进程，请手动打开客户端"
-                                .to_string(),
-                        );
+                        "已通过 MSIX 容器尝试拉起客户端，但超时未检测到主界面进程".to_string()
                     }
-                    Err(pkg_err) => {
+                    Err(err) => format!("MSIX 容器注入启动失败：{err}"),
+                };
+
+                // 自定义 CODEX_HOME 依赖环境变量注入，不能在原生激活中静默丢弃。
+                if plan.codex_home_override.is_some() {
+                    let prefix = alias_err.map(|e| format!("{e}；")).unwrap_or_default();
+                    return Err(format!(
+                        "{prefix}{pkg_err}；已配置自定义 CODEX_HOME，无法回退到无环境变量注入的原生激活，请手动带 CODEX_HOME 启动客户端"
+                    ));
+                }
+
+                match launch_via_activation_manager(
+                    target,
+                    package_family_name,
+                    app_id,
+                    plan,
+                    &before,
+                ) {
+                    Ok(true) => {
+                        return Ok(LaunchOutcome {
+                            method: "app_activation_manager",
+                            note: activation_manager_note(plan),
+                        });
+                    }
+                    Ok(false) => {
                         let prefix = alias_err.map(|e| format!("{e}；")).unwrap_or_default();
-                        return Err(format!("{prefix}MSIX 容器注入启动失败：{pkg_err}"));
+                        return Err(format!(
+                            "{prefix}{pkg_err}；已尝试 Windows 原生应用激活，但超时未检测到主界面进程，请手动打开客户端"
+                        ));
+                    }
+                    Err(act_err) => {
+                        let prefix = alias_err.map(|e| format!("{e}；")).unwrap_or_default();
+                        return Err(format!("{prefix}{pkg_err}；{act_err}"));
                     }
                 }
+            }
+
+            if let Ok(true) = launch_via_activation_manager(
+                target,
+                package_family_name,
+                app_id,
+                plan,
+                &before,
+            ) {
+                return Ok(LaunchOutcome {
+                    method: "app_activation_manager",
+                    note: None,
+                });
             }
 
             let shell_target = format!("shell:AppsFolder\\{package_family_name}!{app_id}");

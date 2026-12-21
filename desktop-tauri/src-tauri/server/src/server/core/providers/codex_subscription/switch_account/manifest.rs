@@ -192,7 +192,7 @@ pub fn parse_appx_manifest(xml: &str) -> Option<ManifestAppEntry> {
         } else {
             0u8
         };
-        (priority, entry.execution_alias.is_some())
+        (priority, is_app_id, entry.execution_alias.is_some())
     })
 }
 
@@ -234,6 +234,89 @@ pub fn escape_windows_arg(arg: &str) -> String {
     out
 }
 
+/// 按 Windows CreateProcess 命令行规则拼接参数列表。
+pub fn join_windows_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| escape_windows_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 清洗 PowerShell stderr（含 `-EncodedCommand` 默认输出的 `#< CLIXML` 包装），提取简洁可读的报错摘要。
+pub fn summarize_powershell_stderr(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let extracted = if trimmed.contains("#< CLIXML") || trimmed.contains("<Objs") {
+        let mut error_chunks: Vec<String> = Vec::new();
+        let mut fallback_chunks: Vec<String> = Vec::new();
+        let mut cursor = 0usize;
+        while let Some(rel) = trimmed[cursor..].find("<S ") {
+            let start = cursor + rel;
+            let Some(open_end_rel) = trimmed[start..].find('>') else {
+                break;
+            };
+            let open_end = start + open_end_rel;
+            let open_tag = &trimmed[start..=open_end];
+            let Some(close_rel) = trimmed[open_end + 1..].find("</S>") else {
+                break;
+            };
+            let body = &trimmed[open_end + 1..open_end + 1 + close_rel];
+            cursor = open_end + 1 + close_rel + "</S>".len();
+
+            let decoded = unescape_xml_attr(body)
+                .replace("_x000D__x000A_", "\n")
+                .replace("_x000A_", "\n")
+                .replace("_x000D_", "\n")
+                .replace("_x0009_", " ");
+            let is_error = extract_xml_attr(open_tag, "S")
+                .is_some_and(|s| s.eq_ignore_ascii_case("error"));
+            if is_error {
+                error_chunks.push(decoded);
+            } else {
+                fallback_chunks.push(decoded);
+            }
+        }
+        let joined = if !error_chunks.is_empty() {
+            error_chunks.concat()
+        } else {
+            fallback_chunks.concat()
+        };
+        if joined.trim().is_empty() {
+            trimmed.to_string()
+        } else {
+            joined
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    let mut lines: Vec<&str> = Vec::new();
+    for line in extracted.lines() {
+        let clean = line.trim();
+        if clean.is_empty() || clean == "#< CLIXML" || clean.starts_with("+ CategoryInfo") || clean.starts_with("+ FullyQualifiedErrorId") {
+            continue;
+        }
+        lines.push(clean);
+        if lines.len() >= 2 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let summary = lines.join(" ");
+    const MAX_CHARS: usize = 240;
+    if summary.chars().count() > MAX_CHARS {
+        let truncated: String = summary.chars().take(MAX_CHARS).collect();
+        Some(format!("{truncated}…"))
+    } else {
+        Some(summary)
+    }
+}
+
 pub fn encode_utf16le_base64(script: &str) -> String {
     let mut bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -252,11 +335,7 @@ pub fn build_desktop_package_inner_script(
 ) -> String {
     let exe_lit = escape_ps_single_quoted(&executable.to_string_lossy());
     let dir_lit = escape_ps_single_quoted(&working_dir.to_string_lossy());
-    let joined_args = args
-        .iter()
-        .map(|arg| escape_windows_arg(arg))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let joined_args = join_windows_args(args);
     let args_lit = escape_ps_single_quoted(&joined_args);
 
     let mut script = String::new();
@@ -363,5 +442,73 @@ mod tests {
         assert!(script.contains("EnvironmentVariables['HTTP_PROXY'] = 'http://127.0.0.1:7890'"));
         assert!(script.contains("--proxy-server=http://127.0.0.1:7890"));
         assert!(!encode_utf16le_base64(&script).is_empty());
+    }
+
+    #[test]
+    fn parses_appx_manifest_prefers_app_id_over_skydive_regardless_of_order() {
+        let app_node = r#"    <Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication">
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias">
+          <uap3:AppExecutionAlias><desktop:ExecutionAlias Alias="chatgpt-desktop.exe" /></uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>"#;
+        let skydive_node = r#"    <Application Id="Skydive" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication">
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias">
+          <uap3:AppExecutionAlias><desktop:ExecutionAlias Alias="codex-skydive.exe" /></uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>"#;
+
+        let xml_app_first = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><Package><Applications>\n{app_node}\n{skydive_node}\n</Applications></Package>"
+        );
+        let parsed_first = parse_appx_manifest(&xml_app_first).expect("manifest should parse");
+        assert_eq!(parsed_first.app_id, "App");
+        assert_eq!(parsed_first.executable, "app/ChatGPT.exe");
+        assert_eq!(
+            parsed_first.execution_alias.as_deref(),
+            Some("chatgpt-desktop.exe")
+        );
+
+        let xml_skydive_first = format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><Package><Applications>\n{skydive_node}\n{app_node}\n</Applications></Package>"
+        );
+        let parsed_second = parse_appx_manifest(&xml_skydive_first).expect("manifest should parse");
+        assert_eq!(parsed_second.app_id, "App");
+        assert_eq!(parsed_second.executable, "app/ChatGPT.exe");
+        assert_eq!(
+            parsed_second.execution_alias.as_deref(),
+            Some("chatgpt-desktop.exe")
+        );
+    }
+
+    #[test]
+    fn joins_windows_args_with_escaping() {
+        let joined = join_windows_args(&[
+            "--proxy-server=http://127.0.0.1:7890".to_string(),
+            r"--user-data-dir=C:\My Folder\Codex".to_string(),
+        ]);
+        assert_eq!(
+            joined,
+            r#"--proxy-server=http://127.0.0.1:7890 "--user-data-dir=C:\My Folder\Codex""#
+        );
+    }
+
+    #[test]
+    fn summarizes_powershell_clixml_and_plain_stderr() {
+        let clixml = "#< CLIXML\r\n<Objs Version=\"1.1.0.1\" xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><S S=\"Error\">Invoke-CommandInDesktopPackage : Access is denied._x000D__x000A_</S><S S=\"Error\">At line:3 char:1_x000D__x000A_</S><S S=\"Error\">+ CategoryInfo : PermissionDenied_x000D__x000A_</S></Objs>";
+        let summary = summarize_powershell_stderr(clixml).expect("should extract clixml error");
+        assert!(summary.contains("Invoke-CommandInDesktopPackage : Access is denied."));
+        assert!(!summary.contains("CLIXML"));
+        assert!(!summary.contains("<Objs"));
+        assert!(!summary.contains("CategoryInfo"));
+
+        assert_eq!(
+            summarize_powershell_stderr("  Access denied\nline 2\nline 3  ").as_deref(),
+            Some("Access denied line 2")
+        );
+        assert!(summarize_powershell_stderr("   \n  ").is_none());
     }
 }

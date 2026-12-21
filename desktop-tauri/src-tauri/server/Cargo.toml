@@ -202,6 +202,9 @@ windows = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
+    # Codex MSIX 原生应用激活回退（providers/codex_subscription/switch_account/desktop_win.rs）
+    "Win32_System_Com",
+    "Win32_UI_Shell",
 ] }
 # Windows 服务形态（bin/service.rs）：`--service` 参数下把进程交给 SCM
 # （StartServiceCtrlDispatcherW + 控制事件回调 + 状态上报）。

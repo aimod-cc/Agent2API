@@ -668,17 +668,22 @@ pub async fn execute(
         }
     }
 
+    let chromium_args_only = launch_method == Some("app_activation_manager");
     let proxy_applied = if restart_requested {
         match &proxy_mode {
             ProxyInjectMode::Proxy { label, address, .. } => Some(json!({
                 "mode": "proxy",
                 "label": label,
                 "address": address,
+                "envInjected": !chromium_args_only,
+                "chromiumArgsOnly": chromium_args_only,
             })),
             ProxyInjectMode::Direct => Some(json!({
                 "mode": "direct",
                 "label": "",
                 "address": "",
+                "envInjected": !chromium_args_only,
+                "chromiumArgsOnly": chromium_args_only,
             })),
             ProxyInjectMode::Inherit => Some(json!({
                 "mode": "inherit",
@@ -691,7 +696,13 @@ pub async fn execute(
     };
 
     let proxy_log_suffix = match &proxy_mode {
+        ProxyInjectMode::Proxy { address, .. } if restarted && chromium_args_only => {
+            format!("，代理：{address}（仅 Chromium 参数）")
+        }
         ProxyInjectMode::Proxy { address, .. } if restarted => format!("，代理：{address}"),
+        ProxyInjectMode::Direct if restarted && chromium_args_only => {
+            "，代理：直连（仅 Chromium 参数）".to_string()
+        }
         ProxyInjectMode::Direct if restarted => "，代理：直连".to_string(),
         _ => String::new(),
     };
