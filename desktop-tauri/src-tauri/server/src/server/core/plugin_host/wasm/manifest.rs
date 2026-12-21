@@ -299,6 +299,16 @@ pub fn checked_entry(dir: &Path, entry: &str) -> Result<PathBuf, String> {
 }
 
 impl Options {
+    #[cfg(test)]
+    pub(super) fn for_test(provider: &str, manifest: Manifest) -> Self {
+        Self {
+            provider: provider.to_string(),
+            manifest,
+            sanitize_ruleset: None,
+            source_digest: [0u8; 32],
+        }
+    }
+
     pub(crate) fn source_digest(&self) -> &[u8; 32] { &self.source_digest }
 
     /// 宿主兜底抬高单次运行内存上限，避免旧包因签名锁定无法修改而卡在 64 MiB。

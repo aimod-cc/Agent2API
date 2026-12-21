@@ -10,6 +10,7 @@
   - `.wasm` binary ≤ **16 MiB**
   - `wasm.json` `memory_mib`: **8–256** (default `128`; host may boost chat calls to `256`)
   - **Single message** between host and plugin, in all four directions (inbound request, plugin output, plugin→host call, host reply): **128 MiB**. The SDK reports this limit through the `a2a_message_limit` export, emitted automatically by `sdk::export_provider!`. Plugins built with an older SDK that lacks this export are still limited to **16 MiB** by the host.
+  - **Protocol conversion (`protocol.convert.v1`)**: `protocol.request` aligns with the plugin's active single-message limit (**128 MiB**, or **16 MiB** for older SDK builds, reserving 11 bytes for the reply envelope; `contract.limits.protocolRequestBytes`) and returns HTTP **413** / `plugin_request_too_large` when exceeded. Streaming `protocol.push` keeps its **4 MiB** per-chunk output cap (`protocolOutputBytes`).
   - **Per-call resource pool** for chunked bodies sent via `resources.v1`: **128 MiB**
   - **Runtime memory**: host floors are 128 MiB for ordinary calls and 256 MiB for chat calls, raised in proportion to the inbound message (8 MiB of memory per 1 MiB of message, capped at 1 GiB). The cap does not pre-allocate; send large bodies through `resources.v1` chunking instead of copying whole payloads in linear memory.
 - **ZIP root layout**: `pack.json`, `wasm.json`, `<entry>.wasm`, and optional `assets/` must sit directly at the ZIP root (do not nest inside an extra top-level folder).
@@ -83,6 +84,7 @@
 | `websocket.v1` | Open allowlisted WebSocket connections |
 | `accounts.cas.v1` / `accounts.identity.v1` | Atomic compare-and-swap (CAS) credential updates and account identity |
 | `chat.stream.v1` | Stream text, reasoning, tool calls, images, and usage to the gateway |
+| `protocol.convert.v1` | Convert OpenAI chat requests (`protocol.request`, aligned after `3.7.4` to the plugin's active single-message limit: 128 MiB / 16 MiB legacy, returning 413 `plugin_request_too_large` when exceeded) and stream responses (`protocol.open`/`push`/`close`, 4 MiB per-chunk output cap) |
 | `catalog.v1` / `catalog.accounts.v1` | Static/online model catalogs and per-account model buckets |
 | `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | Cross-platform login forms, interactive steps (including universal QR via `text` / `imageDataUrl` / allowlisted `url`), gateway callbacks (`callback_url`, `callback_origin`, and path-bound `callback_url_with_flow` → `/api/session/login/wasm-callback/{flow}` after `3.6.8`), device code, and SMS login |
 | `login.captcha.aliyun.v1` / `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.sms.alicom4.v1` | Cross-platform interactive CAPTCHA during login & SMS flows (Aliyun V2/V3, Geetest, Alicom4 with custom `captchaId`) |
@@ -173,6 +175,18 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### After `3.7.4` — `protocol.request` Limit Aligned with Channel Message Cap & Clear 413 / Resource Limit Diagnostics
+
+- **What changed**:
+  - Raised the host `protocol.request` input/output JSON size limit from the legacy hardcoded **4 MiB** to align with the plugin's active single-message channel cap (**128 MiB** for current SDK builds, **16 MiB** for legacy SDK builds without `a2a_message_limit`, reserving the 11-byte host reply envelope so results never fail during reply serialization). Exposed `"protocolRequestBytes": 128 MiB` alongside `"protocolOutputBytes": 4 MiB` in the `init` contract.
+  - Streaming response conversion (`protocol.push`) keeps its existing **4 MiB** per-chunk output guardrail and **64 MiB** total stream cap unchanged.
+  - Oversized `protocol.request` payloads now return `plugin_request_too_large` (mapped to HTTP **413** / `BadRequest` hard-stop with size, cap, and actionable hint) instead of `plugin_resource_limit` (HTTP **503**), preventing clients from treating size-limit rejections as transient errors and retrying repeatedly.
+  - Expanded host `plugin_resource_limit` pass-through so all known host limit messages (protocol streaming caps, resource pool caps, memory budget, inbound image limits, call count/state limits) surface verbatim, and ensured the fallback branch logs and preserves sanitized detail instead of silently swallowing the root cause.
+- **Effective from**: First Agent2API host release after `3.7.4` (built-in Skill `1.0.12`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible with **no plugin rebuild or manifest changes required** (`pack.json` `protocol: 1`, `wasm.json` `abi: 1`, and `requires` unchanged). Plugins already built with the 128 MiB SDK immediately gain 128 MiB `protocol.request` headroom upon upgrading the host; older SDK plugins automatically gain 16 MiB (up from 4 MiB) and can rebuild against the latest `agent2api-wasm-sdk` to reach 128 MiB.
+  - **Plugins running on an older host (`<= 3.7.4`)**: Older hosts still enforce the legacy 4 MiB `protocol.request` cap and map it to 503 — upgrade the Agent2API host to unlock larger contexts.
 
 ### After `3.7.3` — `desktop.launch.v1` `presence_file` Storage & Keyring Deletion
 

@@ -121,3 +121,71 @@ fn legacy_errors_without_classification_keep_their_fallback_behavior() {
         UpstreamErrorClass::Fatal { status: 403, .. }
     ));
 }
+
+#[test]
+fn plugin_request_too_large_maps_to_413_bad_request_hard_stop() {
+    use crate::server::config::error_policy::{ErrorAction, ErrorKind};
+    use crate::server::core::upstream::error_policy;
+
+    let wire = proto::WireError::with_code(
+        "协议转换请求或结果约 129.0 MiB，超过协议转换上限 128 MiB；请新建会话或减少图片后重试",
+        "plugin_request_too_large",
+    );
+    let failure = rpc_error("phanthy", wire, proto::methods::gateway::CONVERSATION);
+    assert_eq!(failure.status_code, 413);
+    assert_eq!(failure.code.as_deref(), Some("plugin_request_too_large"));
+    assert!(failure.message.contains("128 MiB"));
+
+    let class = UpstreamErrorClass::Fatal {
+        status: 413,
+        message: failure.message.clone(),
+        upstream_code: None,
+    };
+    let decision = error_policy::decide(
+        "phanthy",
+        "claude-sonnet-4-5",
+        &class,
+        413,
+        &serde_json::json!({ "code": "plugin_request_too_large", "message": failure.message }),
+        true,
+        false,
+    );
+    assert_eq!(decision.kind, ErrorKind::BadRequest);
+    assert_eq!(decision.action, ErrorAction::ReturnError);
+    assert!(decision.hard_stop);
+}
+
+#[test]
+fn plugin_resource_limit_preserves_known_host_messages_and_fallback_detail() {
+    let known = rpc_error(
+        "phanthy",
+        proto::WireError::with_code("协议转换结果超过 4 MiB 限制", "plugin_resource_limit"),
+        proto::methods::gateway::CONVERSATION,
+    );
+    assert_eq!(known.status_code, 503);
+    assert_eq!(known.code.as_deref(), Some("plugin_resource_limit"));
+    assert_eq!(known.message, "协议转换结果超过 4 MiB 限制");
+
+    let memory_budget = rpc_error(
+        "phanthy",
+        proto::WireError::with_code("运行内存预算不足，未继续分配资源", "plugin_resource_limit"),
+        proto::methods::gateway::CONVERSATION,
+    );
+    assert_eq!(memory_budget.message, "运行内存预算不足，未继续分配资源");
+
+    let fallback = rpc_error(
+        "phanthy",
+        proto::WireError::with_code("自定义资源限制\n触发细节", "plugin_resource_limit"),
+        proto::methods::gateway::CONVERSATION,
+    );
+    assert_eq!(fallback.status_code, 503);
+    assert_eq!(fallback.message, "插件运行资源已达上限：自定义资源限制 触发细节");
+
+    let strict_fallback = rpc_error(
+        "qwenwork",
+        proto::WireError::with_code("内部自由文本细节", "plugin_resource_limit"),
+        proto::methods::gateway::CONVERSATION,
+    );
+    assert_eq!(strict_fallback.status_code, 503);
+    assert_eq!(strict_fallback.message, "插件运行资源已达上限，未继续处理请求");
+}

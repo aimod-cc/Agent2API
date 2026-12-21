@@ -593,6 +593,7 @@ impl Runtime {
         let reported = plugin_message_limit(store, &instance).await?;
         let limit = reported.unwrap_or(super::LEGACY_MAX_MESSAGE);
         store.data_mut().context.message_limit = limit;
+        store.data_mut().context.message_limit_legacy = reported.is_none();
         if bytes.len() > limit {
             // 旧插件写不进这么大的输入；在分配前拦下，提示更新插件。
             store.data_mut().input_oversize = Some(InputOversize { size: bytes.len(), limit, legacy: reported.is_none() });

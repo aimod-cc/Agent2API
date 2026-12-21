@@ -507,6 +507,89 @@ impl RpcAdapter {
 }
 
 /// 控制面与 head 前的会话错误共用同一解码，不靠文案猜分类。
+fn known_resource_limit_message(message: &str) -> Option<&'static str> {
+    match message {
+        "Wasm 插件计算额度耗尽" => Some("Wasm 插件计算额度耗尽"),
+        "Wasm 插件执行栈溢出" => Some("Wasm 插件执行栈溢出"),
+        "Wasm 插件内存超限" => Some("Wasm 插件内存超限"),
+        "Wasm 插件表容量超限" => Some("Wasm 插件表容量超限"),
+        "Wasm 插件共享内存预算超限" => Some("Wasm 插件共享内存预算超限"),
+        "运行内存预算不足，未继续分配资源" => Some("运行内存预算不足，未继续分配资源"),
+        "插件调用次数超出上限" => Some("插件调用次数超出上限"),
+        "插件临时状态超过容量限制" => Some("插件临时状态超过容量限制"),
+        "单次调用协议转换器超过 8 个" => Some("单次调用协议转换器超过 8 个"),
+        "协议转换输入分片超过 64 KiB" => Some("协议转换输入分片超过 64 KiB"),
+        "单个协议转换流输入超过 64 MiB 限制" => Some("单个协议转换流输入超过 64 MiB 限制"),
+        "协议转换单个事件超过 1 MiB 限制" => Some("协议转换单个事件超过 1 MiB 限制"),
+        "协议转换结果超过 4 MiB 限制" => Some("协议转换结果超过 4 MiB 限制"),
+        "单次调用资源数量超过 16 个" => Some("单次调用资源数量超过 16 个"),
+        "宿主入场图片超过资源数量或字节上限" => Some("宿主入场图片超过资源数量或字节上限"),
+        "单次调用资源总量超过 128 MiB" => Some("单次调用资源总量超过 128 MiB"),
+        "单次调用公共图片下载累计超过 64 MiB" => Some("单次调用公共图片下载累计超过 64 MiB"),
+        "公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制" => {
+            Some("公共图片超过单图 32 MiB、累计 64 MiB 或资源总量 128 MiB 限制")
+        }
+        "内联图片超过单图 32 MiB 资源上限或内容为空" => Some("内联图片超过单图 32 MiB 资源上限或内容为空"),
+        "GIF 块数量超过本地安全处理上限，未登记资源" => Some("GIF 块数量超过本地安全处理上限，未登记资源"),
+        "单次最多接受 50 张图片，未继续准备" => Some("单次最多接受 50 张图片，未继续准备"),
+        "本次入场最多 15 张内联图片；原 16 个资源槽保留一个，未提高上限" => {
+            Some("本次入场最多 15 张内联图片；原 16 个资源槽保留一个，未提高上限")
+        }
+        "内联图片累计超过 64 MiB 资源上限" => Some("内联图片累计超过 64 MiB 资源上限"),
+        "请求嵌套超过图片入场安全上限" => Some("请求嵌套超过图片入场安全上限"),
+        "请求条目超过图片入场安全上限" => Some("请求条目超过图片入场安全上限"),
+        "图片资源化后其余请求内容与调用信封仍超过 128 MiB，请缩短非图片内容" => {
+            Some("图片资源化后其余请求内容与调用信封仍超过 128 MiB，请缩短非图片内容")
+        }
+        other if other == crate::server::core::protocol::LINE_TOO_LONG_MESSAGE => {
+            Some(crate::server::core::protocol::LINE_TOO_LONG_MESSAGE)
+        }
+        _ => None,
+    }
+}
+
+fn sanitize_resource_limit_detail(raw: &str) -> Option<String> {
+    let mut cleaned = String::new();
+    let mut prev_space = true;
+    let mut chars = 0usize;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !prev_space && chars < 160 {
+                cleaned.push(' ');
+                chars += 1;
+                prev_space = true;
+            }
+            continue;
+        }
+        if chars >= 160 {
+            cleaned.push('…');
+            break;
+        }
+        cleaned.push(ch);
+        chars += 1;
+        prev_space = false;
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() { None } else { Some(trimmed.to_string()) }
+}
+
+fn resource_limit_message(provider: &str, method: &str, raw: &str) -> String {
+    if let Some(known) = known_resource_limit_message(raw) {
+        return known.to_string();
+    }
+    if let Some(detail) = sanitize_resource_limit_detail(raw) {
+        crate::server::logging::log_with_level(
+            "[Plugin]",
+            &format!("插件运行资源超限 provider={provider} method={method} detail={detail}"),
+            "warn",
+        );
+        if !strict::applies(provider) {
+            return format!("插件运行资源已达上限：{detail}");
+        }
+    }
+    "插件运行资源已达上限，未继续处理请求".to_string()
+}
+
 pub(super) fn rpc_error(provider: &str, error: proto::WireError, method: &str) -> GatewayError {
     if error.code.as_deref() == Some("plugin_busy") {
         let (message, reason, retry_after) = crate::server::core::runtime_capacity::classify_busy_message(&error.message);
@@ -521,14 +604,7 @@ pub(super) fn rpc_error(provider: &str, error: proto::WireError, method: &str) -
         return GatewayError::with_status(413, error.message).with_code("plugin_request_too_large");
     }
     if error.code.as_deref() == Some("plugin_resource_limit") {
-        let message = match error.message.as_str() {
-            "Wasm 插件计算额度耗尽" => "Wasm 插件计算额度耗尽",
-            "Wasm 插件执行栈溢出" => "Wasm 插件执行栈溢出",
-            "Wasm 插件内存超限" => "Wasm 插件内存超限",
-            "Wasm 插件表容量超限" => "Wasm 插件表容量超限",
-            "Wasm 插件共享内存预算超限" => "Wasm 插件共享内存预算超限",
-            _ => "插件运行资源已达上限，未继续处理请求",
-        };
+        let message = resource_limit_message(provider, method, &error.message);
         return GatewayError::with_status(503, message).with_code("plugin_resource_limit");
     }
     if strict::applies(provider) { return strict::wire_error(provider, &error, method); }

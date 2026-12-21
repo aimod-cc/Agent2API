@@ -305,6 +305,17 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 
 ## 六、协议变更记录
 
+### 2026-12（3.7.4 之后）：`protocol.request` 协议转换上限对齐插件消息通道（128 MiB / 旧插件 16 MiB）并优化 413 与资源超限报错
+
+- **变更内容**
+  - **放宽请求协议转换上限**：`protocol.convert.v1` 中 `protocol.request` 的入参与转换结果 JSON 大小上限由原先硬编码的 **4 MiB** 调整为自动对齐当前插件调用的单条消息通道上限（新版 SDK 插件 **128 MiB**、未导出 `a2a_message_limit` 的旧版 SDK 插件 **16 MiB**，并预留 11 字节宿主回包信封）；`init` 握手契约新增 `limits.protocolRequestBytes`（128 MiB），原有 `limits.protocolOutputBytes`（4 MiB）继续保留用于流式响应分片输出（`protocol.push`）。
+  - **超限返回 413 而非 503**：`protocol.request` 超过通道上限时改用 `plugin_request_too_large` 错误码，网关映射为 HTTP **413**（不可重试的 `BadRequest` 硬停止），并明确给出体积、上限与操作建议（对话场景提示新建会话或减少图片，旧插件同步提示更新插件），避免客户端将尺寸超限误当 503 临时故障反复重试。
+  - **补齐资源超限诊断透传**：完善 `plugin_resource_limit` 的宿主内置错误文案白名单（覆盖流式协议转换、运行内存预算、资源池、图片入场、调用次数与临时状态等所有宿主限制），且未知兜底分支会在服务端日志与非严格提供商错误中保留清洗后的底层原因，不再默默吞掉真实报错。
+- **生效版本**：主程序 `3.7.4` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.12`）。
+- **兼容性与迁移**
+  - **既有插件 100% 向后兼容，无需修改或重新打包**：`pack.json`（`protocol: 1`）、`wasm.json`（`abi: 1`）与 `requires` 能力清单均无变化；升级主程序后，基于新版 128 MiB SDK 构建的插件立即获得 128 MiB 请求协议转换空间，旧版 SDK 插件自动从 4 MiB 放宽至 16 MiB（若需 128 MiB，使用新版 `agent2api-wasm-sdk` 重新构建即可）。
+  - **旧版主程序（`<= 3.7.4`）**：仍执行 4 MiB `protocol.request` 限制并折算为 503，升级主程序即可解决。
+
 ### 2026-12（3.6.11-beta.1 之后）：脚本插件提供商支持图片生成与图片编辑通道，模型能力覆盖开放生图/修图开关
 
 **变更内容**
