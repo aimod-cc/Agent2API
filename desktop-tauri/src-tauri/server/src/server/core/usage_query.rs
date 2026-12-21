@@ -485,6 +485,22 @@ pub async fn query_all(store: &AccountStore, id: Option<&str>) -> Result<Value, 
     Ok(json!({ "results": results, "skipped": skipped }))
 }
 
+/// 强制启动一次单账号实时额度刷新并等待完成（供预热后核验倒计时状态使用）。
+pub async fn refresh_account_now(store: &AccountStore, id: &str) -> Result<Value, TargetError> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(TargetError { message: "账号不存在".to_string(), status_code: 404 });
+    }
+    let (targets, _) = resolve_batch_targets(store, None, Some(trimmed))?;
+    let Some(account) = targets.first() else {
+        return Err(TargetError { message: "账号不存在".to_string(), status_code: 404 });
+    };
+    let Some(job) = run::start(store, account, true, true) else {
+        return Err(TargetError { message: "余额查询未能启动，请检查账号与数据库状态".to_string(), status_code: 503 });
+    };
+    Ok(jobs::wait(job).await)
+}
+
 // ─── Token 限制器的自动禁用钩子 ──────────────────────────────
 
 /// 「Token 限额自动禁用」钩子：sweeper 每轮（10 秒）在窗口事实刷新后判定。

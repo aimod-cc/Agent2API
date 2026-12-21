@@ -13,7 +13,7 @@ import {
 } from './accounts-usage-feedback'
 import {
   compactDurationText, exactResetLabel, formatResetCountdown, groupWindows,
-  isExhaustedRow, isLongWindowCode, isShortWindowCode, pickTopResetSummary,
+  hasActiveWindowCountdown, isExhaustedRow, isLongWindowCode, isShortWindowCode, pickTopResetSummary,
   supplementaryReadings, usageModelQuotas,
   type ModelQuotaReading, type UsageWindowReading, type WindowGroup,
 } from './accounts-usage-windows-data'
@@ -81,25 +81,26 @@ function WindowResetRow({
   )
 }
 
-function effectiveWindowResetAt(row: UsageWindowReading): number | null {
-  const isFull = row.unlimited || (row.percent !== null && row.percent >= 100)
+function effectiveWindowResetAt(row: UsageWindowReading, referenceNow: number): number | null {
   if (row.constrainedByModel && isLongWindowCode(row.windowCode)) return null
   if (row.constrainedByModel && isShortWindowCode(row.windowCode)) return row.modelResetsAt
-  return row.resetsAt !== null && !isFull ? row.resetsAt : null
+  return hasActiveWindowCountdown(row, referenceNow) ? row.resetsAt : null
 }
 
 function WindowTooltipBody({
   row,
   models,
   now,
+  referenceNow,
 }: {
   row: UsageWindowReading
   models: ModelQuotaReading[]
   now: number
+  referenceNow: number
 }) {
   const value = row.percentText || row.view
   const isFull = row.unlimited || (row.percent !== null && row.percent >= 100)
-  const ownResetAt = row.resetsAt !== null && !isFull ? row.resetsAt : null
+  const ownResetAt = hasActiveWindowCountdown(row, referenceNow) ? row.resetsAt : null
   const isConstrainedLong = row.constrainedByModel && isLongWindowCode(row.windowCode)
   const isConstrainedShort = row.constrainedByModel && isShortWindowCode(row.windowCode)
   const lowModels = isConstrainedShort && row.group
@@ -171,10 +172,12 @@ function AllWindowsTooltipBoard({
   groups,
   models,
   now,
+  referenceNow,
 }: {
   groups: WindowGroup[]
   models: ModelQuotaReading[]
   now: number
+  referenceNow: number
 }) {
   const lowModels = models.filter(model => model.percent !== null && model.percent < 20)
   return (
@@ -188,7 +191,7 @@ function AllWindowsTooltipBoard({
               const value = row.percentText || row.view
               const isFull = row.unlimited || (row.percent !== null && row.percent >= 100)
               const isConstrainedLong = row.constrainedByModel && isLongWindowCode(row.windowCode)
-              const effectiveResetAt = effectiveWindowResetAt(row)
+              const effectiveResetAt = effectiveWindowResetAt(row, referenceNow)
               const reset = effectiveResetAt !== null ? formatResetCountdown(effectiveResetAt, now) : null
               const exact = reset && effectiveResetAt !== null ? exactResetLabel(effectiveResetAt) : ''
               return (
@@ -232,14 +235,16 @@ function WindowReading({
   row,
   models,
   now,
+  referenceNow,
 }: {
   row: UsageWindowReading
   models: ModelQuotaReading[]
   now: number
+  referenceNow: number
 }) {
   const value = row.percentText || row.view
   const remaining = row.percent === null ? row.view : t('剩余 {percent}%', { percent: numberText(row.percent) })
-  const effectiveResetAt = effectiveWindowResetAt(row)
+  const effectiveResetAt = effectiveWindowResetAt(row, referenceNow)
   const reset = effectiveResetAt !== null ? formatResetCountdown(effectiveResetAt, now) : null
   const isZero = isExhaustedRow(row)
   const cdTone = reset?.overdue ? 'muted' : row.tone
@@ -269,7 +274,7 @@ function WindowReading({
         ) : null}
       </TooltipTrigger>
       <TooltipContent variant='plain' side='top' sideOffset={6} className='p-2'>
-        <WindowTooltipBody row={row} models={models} now={now} />
+        <WindowTooltipBody row={row} models={models} now={now} referenceNow={referenceNow} />
       </TooltipContent>
     </Tooltip>
   )
@@ -329,6 +334,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
 }) {
   const [detailTab, setDetailTab] = React.useState<'models' | 'windows'>('models')
   const now = nowProp ?? Date.now()
+  const referenceNow = updatedAt > 0 ? updatedAt : now
   const data = entry && typeof entry === 'object' ? entry : {}
   const subscription = data.subscription && typeof data.subscription === 'object'
     ? data.subscription as Record<string, unknown> : {}
@@ -386,7 +392,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
         }
       />
       <TooltipContent variant='plain' side='top' sideOffset={6} className='p-2.5'>
-        <AllWindowsTooltipBoard groups={groups} models={models} now={now} />
+        <AllWindowsTooltipBoard groups={groups} models={models} now={now} referenceNow={referenceNow} />
       </TooltipContent>
     </Tooltip>
   ) : hasAnyReset ? (
@@ -400,7 +406,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
         }
       />
       <TooltipContent variant='plain' side='top' sideOffset={6} className='p-2.5'>
-        <AllWindowsTooltipBoard groups={groups} models={models} now={now} />
+        <AllWindowsTooltipBoard groups={groups} models={models} now={now} referenceNow={referenceNow} />
       </TooltipContent>
     </Tooltip>
   ) : (
@@ -498,7 +504,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                     <span className={`usage-window-group${spanFull ? ' is-span-full' : ''}`} key={group.id}>
                       {group.name ? <span className='usage-window-group-name' title={title || group.name}>{group.name}</span> : null}
                       <span className='usage-window-rows'>
-                        {group.rows.map(row => <WindowReading key={row.id} row={row} models={models} now={now} />)}
+                        {group.rows.map(row => <WindowReading key={row.id} row={row} models={models} now={now} referenceNow={referenceNow} />)}
                       </span>
                     </span>
                   )
@@ -506,8 +512,8 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
               ) : (
                 <span className='usage-window-group'>
                   <span className='usage-window-rows'>
-                    {visible.map(row => <WindowReading key={row.id} row={row} models={models} now={now} />)}
-                    {split.hiddenPrimary.length ? <UsageMoreWindows rows={split.hiddenPrimary} now={now} /> : null}
+                    {visible.map(row => <WindowReading key={row.id} row={row} models={models} now={now} referenceNow={referenceNow} />)}
+                    {split.hiddenPrimary.length ? <UsageMoreWindows rows={split.hiddenPrimary} now={now} referenceNow={referenceNow} /> : null}
                   </span>
                 </span>
               )}
@@ -560,11 +566,11 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                       ) : detailGroups.map(group => (
                         <React.Fragment key={group.id}>
                           {group.name ? <div className='usage-pop-group'>{group.name}</div> : null}
-                          {group.rows.map(row => <UsagePopRow key={row.id} row={row} now={now} />)}
+                          {group.rows.map(row => <UsagePopRow key={row.id} row={row} now={now} referenceNow={referenceNow} />)}
                         </React.Fragment>
                       ))}
                       {detailHero && split.inlineSupplement.length ? <div className='usage-pop-divider' /> : null}
-                      {split.inlineSupplement.map(row => <UsagePopRow key={row.id} row={row} now={now} />)}
+                      {split.inlineSupplement.map(row => <UsagePopRow key={row.id} row={row} now={now} referenceNow={referenceNow} />)}
                       {split.folds.map(fold => <UsageFoldSection key={fold.name} fold={fold} split={split} now={now} />)}
                     </>
                   ) : (
@@ -573,7 +579,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                       const value = row.percentText || row.view
                       const isConstrainedShort = row.constrainedByModel && isShortWindowCode(row.windowCode)
                       const isConstrainedLong = row.constrainedByModel && isLongWindowCode(row.windowCode)
-                      const effectiveResetAt = effectiveWindowResetAt(row)
+                      const effectiveResetAt = effectiveWindowResetAt(row, referenceNow)
                       const inlineReset = effectiveResetAt !== null ? formatResetCountdown(effectiveResetAt, now) : null
                       return (
                         <div className='usage-window-reset' key={row.id}>
@@ -600,7 +606,7 @@ export function UsageWindowsCell({ entry, rows, updatedAt, now: nowProp, creditD
                             )
                           ) : (
                             <>
-                              {row.resetsAt !== null && !isFull ? (
+                              {hasActiveWindowCountdown(row, referenceNow) && row.resetsAt !== null ? (
                                 <WindowResetRow resetsAt={row.resetsAt} now={now} tone={row.tone} layout='pop' />
                               ) : !isConstrainedLong && row.expiresAt === null ? (
                                 <span className='usage-window-reset-unknown'>

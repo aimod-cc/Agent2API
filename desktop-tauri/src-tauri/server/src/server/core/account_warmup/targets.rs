@@ -61,9 +61,15 @@ fn is_chat_model(provider: &str, model: &str) -> bool {
         && !model.to_ascii_lowercase().contains("image")
 }
 
+/// 满额（100%）窗口用于区分「未激活滑动满周期」与「已激活但用量 < 1%」的容差（毫秒）。
+const SLIDING_RESET_TOLERANCE_MS: i64 = 120_000;
+
 fn light_model_rank(model: &str) -> (u8, usize) {
     let lower = model.to_ascii_lowercase();
-    let score = if lower.contains("flash-lite") || lower.contains("nano") {
+    let score = if lower.contains("spark") {
+        // 如 GPT-5.3-Codex-Spark 拥有独立额度池，自动预热主周限额时排在最后
+        9
+    } else if lower.contains("flash-lite") || lower.contains("nano") {
         0
     } else if lower.contains("haiku") || lower.contains("flash") || lower.contains("mini") {
         1
@@ -150,11 +156,58 @@ fn group_matches(row_group: &str, target_group: &str) -> bool {
     row_group.eq_ignore_ascii_case(target_group)
 }
 
+fn inferred_window_duration_ms(obj: &serde_json::Map<String, Value>, code: &str) -> Option<i64> {
+    if let Some(secs) = number_of(obj.get("windowSeconds")).filter(|s| *s > 0.0) {
+        return Some((secs * 1000.0) as i64);
+    }
+    match code {
+        "5h" => Some(5 * 3_600_000),
+        "weekly" => Some(7 * 86_400_000),
+        _ => None,
+    }
+}
+
+/// 判断一个满额（100%）窗口是否其实已进入真实倒计时（如 Codex 预热后用量不足 1%）：
+/// - 上游/解析层已显式标记 `countdownActive: true`，或
+/// - `resetsAt` 相对采集时刻 `observed_at` 的剩余时长已明显短于完整周期（排除未激活的滑动满周期）。
+pub(crate) fn window_has_active_countdown(
+    obj: &serde_json::Map<String, Value>,
+    code: &str,
+    observed_at: i64,
+) -> bool {
+    if obj.get("countdownActive").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    let Some(resets_at) = obj.get("resetsAt").and_then(Value::as_i64) else {
+        return false;
+    };
+    if observed_at <= 0 || resets_at <= observed_at {
+        return false;
+    }
+    let Some(duration_ms) = inferred_window_duration_ms(obj, code) else {
+        return false;
+    };
+    let remaining_ms = resets_at - observed_at;
+    remaining_ms > 0 && remaining_ms <= duration_ms.saturating_sub(SLIDING_RESET_TOLERANCE_MS)
+}
+
+fn is_auxiliary_unprefixed_row(obj: &serde_json::Map<String, Value>) -> bool {
+    let row_group = obj.get("group").and_then(Value::as_str).unwrap_or("").trim();
+    if !row_group.is_empty() {
+        return false;
+    }
+    obj.get("key")
+        .and_then(Value::as_str)
+        .is_some_and(|key| key.contains(':'))
+}
+
 /// 判定单个账号的指定配额组在目标窗口（weekly / 5h / either）下的满额状态。
 /// 口径与前端 `accounts-usage-windows.tsx` 保持一致：
-/// 非 unlimited 且 `remainingPercent >= 100` 视为满额未开始倒计时；`< 100` 视为已在倒计时中。
+/// 非 unlimited 且 `remainingPercent >= 100` 且未进入活跃倒计时视为满额未开始倒计时；
+/// `< 100` 或虽为 `100%` 但已确认进入真实倒计时视为已在倒计时中。
 pub fn inspect_group_fullness(
     usage: Option<&Value>,
+    observed_at: i64,
     group_id: &str,
     target: &WarmupWindowTarget,
 ) -> WindowFullness {
@@ -164,6 +217,15 @@ pub fn inspect_group_fullness(
     let Some(windows) = usage.get("windows").and_then(Value::as_array) else {
         return WindowFullness::Unknown;
     };
+
+    let has_primary_unprefixed = (group_id.is_empty() || group_id == DEFAULT_GROUP_ID)
+        && windows.iter().any(|row| {
+            let Some(obj) = row.as_object() else { return false };
+            obj.get("aside").and_then(Value::as_bool) != Some(true)
+                && obj.get("unlimited").and_then(Value::as_bool) != Some(true)
+                && !is_auxiliary_unprefixed_row(obj)
+                && number_of(obj.get("remainingPercent")).is_some()
+        });
 
     let mut matched_short: Vec<bool> = Vec::new();
     let mut matched_long: Vec<bool> = Vec::new();
@@ -177,6 +239,9 @@ pub fn inspect_group_fullness(
         if obj.get("unlimited").and_then(Value::as_bool) == Some(true) {
             continue;
         }
+        if has_primary_unprefixed && is_auxiliary_unprefixed_row(obj) {
+            continue;
+        }
         let row_group = obj.get("group").and_then(Value::as_str).unwrap_or("").trim();
         if !group_matches(row_group, group_id) {
             continue;
@@ -184,13 +249,13 @@ pub fn inspect_group_fullness(
         let Some(pct) = number_of(obj.get("remainingPercent")) else {
             continue;
         };
-        let is_full = pct >= 99.99;
         let code = obj
             .get("window")
             .and_then(Value::as_str)
             .unwrap_or("")
             .trim()
             .to_ascii_lowercase();
+        let is_full = pct >= 99.99 && !window_has_active_countdown(obj, &code, observed_at);
         matched_any.push(is_full);
         if is_short_window(&code) {
             matched_short.push(is_full);
@@ -371,13 +436,15 @@ pub fn list_provider_options(store: &AccountStore) -> Vec<WarmupProviderOption> 
             .filter_map(|acc| {
                 let id = routing::account_id(acc)?.to_string();
                 let enabled = acc.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-                let usage = usage_map.get(&id).and_then(|rec| rec.usage.as_ref());
+                let rec = usage_map.get(&id);
+                let usage = rec.and_then(|r| r.usage.as_ref());
+                let observed_at = rec.map(|r| r.last_success_at).unwrap_or(0);
                 let has_unstarted_weekly = groups.iter().any(|g| {
-                    inspect_group_fullness(usage, &g.id, &WarmupWindowTarget::Weekly)
+                    inspect_group_fullness(usage, observed_at, &g.id, &WarmupWindowTarget::Weekly)
                         == WindowFullness::FullUnstarted
                 });
                 let has_unstarted_5h = groups.iter().any(|g| {
-                    inspect_group_fullness(usage, &g.id, &WarmupWindowTarget::FiveHour)
+                    inspect_group_fullness(usage, observed_at, &g.id, &WarmupWindowTarget::FiveHour)
                         == WindowFullness::FullUnstarted
                 });
                 Some(WarmupAccountOption {
@@ -398,4 +465,78 @@ pub fn list_provider_options(store: &AccountStore) -> Vec<WarmupProviderOption> 
         });
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn treats_full_window_with_active_countdown_as_already_active() {
+        let now = 1_800_000_000_000_i64;
+        // 刚查到的满额滑动周窗（仍约 7 天）-> FullUnstarted
+        let sliding = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": now + 604_790_000 }
+            ]
+        });
+        assert_eq!(
+            inspect_group_fullness(Some(&sliding), now, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WindowFullness::FullUnstarted
+        );
+
+        // 满额但已明显开始倒计时（剩 6 天 23 小时）-> AlreadyActive
+        let ticking = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": now + 600_000_000 }
+            ]
+        });
+        assert_eq!(
+            inspect_group_fullness(Some(&ticking), now, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WindowFullness::AlreadyActive
+        );
+
+        // 满额且后端已标记 countdownActive: true -> AlreadyActive
+        let flagged = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": now + 604_795_000, "countdownActive": true }
+            ]
+        });
+        assert_eq!(
+            inspect_group_fullness(Some(&flagged), now, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WindowFullness::AlreadyActive
+        );
+    }
+
+    #[test]
+    fn ignores_auxiliary_spark_window_when_main_weekly_is_active() {
+        let now = 1_800_000_000_000_i64;
+        let usage = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 80.0, "windowSeconds": 604800.0, "resetsAt": now + 500_000_000 },
+                { "key": "GPT-5.3-Codex-Spark:secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": now + 604_800_000 }
+            ]
+        });
+        assert_eq!(
+            inspect_group_fullness(Some(&usage), now, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WindowFullness::AlreadyActive
+        );
+    }
+
+    #[test]
+    fn deprioritizes_spark_models_when_picking_lightest_model() {
+        let models = vec![
+            "gpt-5.3-codex-spark".to_string(),
+            "gpt-5.4".to_string(),
+            "gpt-5.4-mini".to_string(),
+        ];
+        assert_eq!(pick_lightest_model(&models), "gpt-5.4-mini");
+
+        let only_standard_and_spark = vec![
+            "gpt-5.3-codex-spark".to_string(),
+            "gpt-5.4".to_string(),
+        ];
+        assert_eq!(pick_lightest_model(&only_standard_and_spark), "gpt-5.4");
+    }
 }
