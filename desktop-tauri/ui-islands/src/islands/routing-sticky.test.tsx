@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -188,5 +190,89 @@ describe('会话粘滞弹窗与手动强制改绑', () => {
       candidateId: 'acc-2',
     })
     expect(toast).toHaveBeenCalledWith('已改绑到 OpenRouter · 备用号 B', 'ok')
+  })
+
+  it('强制改绑弹窗支持点击折叠/展开提供商分组、一键折叠全部，且搜索时自动展开命中分组', async () => {
+    const getRoutingSticky = vi.fn().mockResolvedValue({
+      entries: [sampleEntry],
+      now,
+      sticky: 'session',
+    })
+    const getRoutingStickyCandidates = vi.fn().mockResolvedValue(sampleCandidates)
+
+    const win = window as unknown as RoutingHost
+    win.workbuddyDesktop = {
+      getRoutingWorkspace: vi.fn(),
+      getRoutingSticky,
+      getRoutingStickyCandidates,
+      rebindRoutingSticky: vi.fn(),
+      clearRoutingSticky: vi.fn(),
+    } as unknown as RoutingHost['workbuddyDesktop']
+    win.wbShell = { toast: vi.fn() }
+
+    await act(async () => {
+      root.render(<RoutingStickyDialog model='' onClose={vi.fn()} />)
+    })
+
+    const rebindBtn = Array.from(document.body.querySelectorAll('button')).find(
+      btn => btn.textContent?.trim() === '强制改绑',
+    )
+    await act(async () => {
+      rebindBtn!.click()
+    })
+
+    const groupHeads = () => Array.from(document.body.querySelectorAll('button.routing-rebind-group-head')) as HTMLButtonElement[]
+    expect(groupHeads().length).toBe(2)
+
+    const openRouterHead = groupHeads().find(btn => btn.textContent?.includes('OpenRouter'))!
+    expect(openRouterHead.getAttribute('aria-expanded')).toBe('true')
+    expect(openRouterHead.textContent).toContain('1 / 2 可选')
+
+    // 点击提供商分组头折叠 OpenRouter
+    await act(async () => {
+      openRouterHead.click()
+    })
+    expect(openRouterHead.getAttribute('aria-expanded')).toBe('false')
+    expect(document.body.querySelectorAll('button.routing-rebind-item').length).toBe(1)
+
+    // 搜索关键词时，已折叠的命中分组应自动展开
+    const searchInput = document.body.querySelector('input[aria-label="搜索提供商、账号或映射目标模型"]') as HTMLInputElement
+    expect(searchInput).toBeTruthy()
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, '备用号 B')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(groupHeads().length).toBe(1)
+    expect(groupHeads()[0]!.getAttribute('aria-expanded')).toBe('true')
+    expect(document.body.textContent).toContain('备用号 B')
+
+    // 清空搜索后恢复原有折叠状态，再通过一键折叠/展开全部切换
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+      setter.call(searchInput, '')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const toggleAllBtn = () => Array.from(document.body.querySelectorAll('button')).find(
+      btn => btn.textContent?.trim() === '折叠全部' || btn.textContent?.trim() === '展开全部',
+    ) as HTMLButtonElement | undefined
+
+    expect(toggleAllBtn()?.textContent?.trim()).toBe('折叠全部')
+    await act(async () => {
+      toggleAllBtn()!.click()
+    })
+    expect(groupHeads().every(btn => btn.getAttribute('aria-expanded') === 'false')).toBe(true)
+    expect(toggleAllBtn()?.textContent?.trim()).toBe('展开全部')
+
+    await act(async () => {
+      toggleAllBtn()!.click()
+    })
+    expect(groupHeads().every(btn => btn.getAttribute('aria-expanded') === 'true')).toBe(true)
+  })
+
+  it('page-routing.css 为强制改绑候选列表常驻展示滚动条并正确隐藏折叠分组', () => {
+    const css = readFileSync(resolve(import.meta.dirname, '../../../ui/css/page-routing.css'), 'utf8')
+    expect(css).toMatch(/\.routing-rebind-list\s*\{[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*stable;[\s\S]*?--sb-thumb-alpha:\s*1;/)
+    expect(css).toMatch(/\.routing-rebind-group-items\[hidden\]\s*\{\s*display:\s*none;\s*\}/)
   })
 })
