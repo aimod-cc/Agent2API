@@ -231,21 +231,19 @@ export function ModelsBatchTestDialog({
 
     const runnable: ManageModel[] = []
     let preSkipped = 0
-    setConnMap(prev => {
-      const next = { ...prev }
-      for (const model of targets) {
-        const key = rowKeyOf(model)
-        const blockReason = batchConnectivityBlockReason(model, selectedKey)
-        if (blockReason) {
-          next[key] = { status: 'skipped', detail: blockReason }
-          preSkipped += 1
-        } else {
-          next[key] = { status: 'queued' }
-          runnable.push(model)
-        }
+    const initialStates: Record<string, ConnItemState> = {}
+    for (const model of targets) {
+      const key = rowKeyOf(model)
+      const blockReason = batchConnectivityBlockReason(model, selectedKey)
+      if (blockReason) {
+        initialStates[key] = { status: 'skipped', detail: blockReason }
+        preSkipped += 1
+      } else {
+        initialStates[key] = { status: 'queued' }
+        runnable.push(model)
       }
-      return next
-    })
+    }
+    setConnMap(prev => ({ ...prev, ...initialStates }))
 
     if (!runnable.length) {
       activeRunTokenRef.current = ''
@@ -346,30 +344,33 @@ export function ModelsBatchTestDialog({
     setRunning(true)
 
     const runnable: ManageModel[] = []
-    setFpMap(prev => {
-      const next = { ...prev }
-      for (const model of targets) {
-        const key = rowKeyOf(model)
-        const provider = model.provider || ''
-        if (skipNonChat && isNonChatModel(model)) {
-          next[key] = { status: 'skipped', skipReason: t('非对话模型不支持指纹检测，已自动跳过') }
+    let preSkipped = 0
+    const initialStates: Record<string, FpItemState> = {}
+    for (const model of targets) {
+      const key = rowKeyOf(model)
+      const provider = model.provider || ''
+      if (skipNonChat && isNonChatModel(model)) {
+        initialStates[key] = { status: 'skipped', skipReason: t('非对话模型不支持指纹检测，已自动跳过') }
+        preSkipped += 1
+      } else {
+        const blockReason = testBlockReason(provider, model)
+        if (blockReason) {
+          initialStates[key] = { status: 'skipped', skipReason: blockReason }
+          preSkipped += 1
+        } else if (!modelApiKeyAllowsTest(selectedKey, model.id, provider)) {
+          initialStates[key] = { status: 'fail', verdict: 'error', summary: t('当前所选 API Key 无权访问该模型') }
+          preSkipped += 1
         } else {
-          const blockReason = testBlockReason(provider, model)
-          if (blockReason) {
-            next[key] = { status: 'skipped', skipReason: blockReason }
-          } else if (!modelApiKeyAllowsTest(selectedKey, model.id, provider)) {
-            next[key] = { status: 'fail', verdict: 'error', summary: t('当前所选 API Key 无权访问该模型') }
-          } else {
-            next[key] = { status: 'queued', round: 0, totalRounds: rounds }
-            runnable.push(model)
-          }
+          initialStates[key] = { status: 'queued', round: 0, totalRounds: rounds }
+          runnable.push(model)
         }
       }
-      return next
-    })
+    }
+    setFpMap(prev => ({ ...prev, ...initialStates }))
 
     if (!runnable.length) {
       setRunning(false)
+      toast(t('所选模型均已跳过（{n} 个不可测，请查看每行说明）', { n: preSkipped }), 'err')
       return
     }
 
