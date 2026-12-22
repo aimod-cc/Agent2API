@@ -89,7 +89,7 @@ pub(in super::super) async fn attempt_custom(
     // **即将发送**。`send_body` 对自定义 id 是零改写（它的模型名改写只认
     // modelRules），处理结果就是「提示词/脱敏后的客户端请求体」—— 自定义
     // 语义的改写（映射 alias → 真名、思考等级）在 forward 里做。
-    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.rerank && ctx.decision.is_none() && upstream::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
+    let native = if ctx.images.is_none() && !ctx.embeddings && !ctx.tts && !ctx.rerank && ctx.decision.is_none() && upstream::native_payload::eligible(ctx, &provider_id, target.account.as_ref())? { ctx.native } else { None };
     let send = match match native {
         Some(native) => upstream::native_payload::prepare(ctx, native, &provider_id, target.account.as_ref(), degraded),
         None => send_body(ctx, &provider_id, target.account.as_ref(), degraded).await,
@@ -160,6 +160,18 @@ pub(in super::super) async fn attempt_custom(
             .await
         } else if ctx.embeddings {
             Box::pin(custom_forward::forward_embeddings(
+                &service.store,
+                &provider_id,
+                target.account_id.as_deref().unwrap_or(""),
+                &send.body,
+                route_model,
+                proxy.clone(),
+                system_proxy_when_unset,
+                ctx.telemetry,
+            ))
+            .await
+        } else if ctx.tts {
+            Box::pin(custom_forward::forward_tts(
                 &service.store,
                 &provider_id,
                 target.account_id.as_deref().unwrap_or(""),
@@ -467,7 +479,15 @@ pub(in super::super) async fn attempt_stateful(
             describe_proxy(target.proxy.as_ref(), system_proxy),
         ),
     );
-    let forwarded = if let Some(operation) = ctx.images {
+    let forwarded = if ctx.tts {
+        // 插件契约里还没有语音合成方法：与其把文本请求塞进对话通道让上游报错，
+        // 不如在这里明确回 501，用户能一眼看出是插件能力缺口。
+        Err(GatewayError::with_status(
+            501,
+            "该提供商的插件尚未声明语音合成能力（TTS），请改用自定义提供商的 Speech 协议",
+        )
+        .with_code("tts_not_supported"))
+    } else if let Some(operation) = ctx.images {
         adapter.forward_images(target.account_id.as_deref().unwrap_or(""), body,
             ctx.client_headers, target.proxy.clone(), operation, ctx.telemetry).await
     } else if let Some(native) = ctx.native.filter(|native| {

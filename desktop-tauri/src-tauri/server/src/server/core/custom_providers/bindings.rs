@@ -332,6 +332,17 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
                 object.insert("output_modalities".to_string(), json!(["image"]));
                 object.insert("supports_image_generation".to_string(), Value::Bool(true));
                 object.insert("supports_image_editing".to_string(), Value::Bool(true));
+            } else if effective_protocol == super::PROTOCOL_IMAGES_EDITS {
+                // 只改图：**不能**标成可生图（否则模型列表与生图入口都以为它能出图）。
+                object.insert("kind".to_string(), Value::String("image".to_string()));
+                object.insert("output_modalities".to_string(), json!(["image"]));
+                object.insert("supports_image_generation".to_string(), Value::Bool(false));
+                object.insert("supports_image_editing".to_string(), Value::Bool(true));
+            } else if super::is_speech_protocol(&effective_protocol) {
+                object.insert("kind".to_string(), Value::String("speech".to_string()));
+                object.remove("output_modalities");
+                object.remove("supports_image_generation");
+                object.remove("supports_image_editing");
             } else if effective_protocol == super::PROTOCOL_EMBEDDINGS {
                 object.insert("kind".to_string(), Value::String("embedding".to_string()));
             } else if effective_protocol == super::PROTOCOL_RERANK {

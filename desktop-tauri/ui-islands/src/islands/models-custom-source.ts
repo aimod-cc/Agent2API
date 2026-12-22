@@ -107,7 +107,7 @@ export type ManageModel = {
   upstreamStatus?: 'undeployed' | null
   /** 自定义提供商模型显式指定的协议（空串 / undefined = 跟随提供商默认或模板推导） */
   protocol?: string
-  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / gemini / images / embeddings / rerank / decisions / systemone） */
+  /** 自定义提供商模型实际生效的协议（chat_completions / responses / anthropic / gemini / images / images_edits / embeddings / rerank / decisions / systemone / tts / gemini_tts） */
   effectiveProtocol?: string
   /** 所属自定义提供商的默认协议 */
   providerProtocol?: string
@@ -228,10 +228,13 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'anthropic', label: 'Anthropic - Messages', shortLabel: 'Anthropic Messages' },
   { value: 'gemini', label: 'Google - Gemini', shortLabel: 'Gemini' },
   { value: 'images', label: 'OpenAI - Images (/images/generations)', shortLabel: 'Images' },
+  { value: 'images_edits', label: 'OpenAI - Images Edit (/images/edits, JSON)', shortLabel: 'Images Edit' },
   { value: 'embeddings', label: 'OpenAI - Embeddings', shortLabel: 'Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)', shortLabel: 'Rerank' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)', shortLabel: 'Decisions' },
   { value: 'systemone', label: 'System One (/systemone)', shortLabel: 'System One' },
+  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)', shortLabel: 'Speech' },
+  { value: 'gemini_tts', label: 'Gemini - Speech (/audio/speech, 翻译)', shortLabel: 'Gemini Speech' },
 ] as const
 
 export type CustomProtocolValue = (typeof CUSTOM_PROTOCOL_OPTIONS)[number]['value']
@@ -273,6 +276,18 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
   if (proto === 'images') {
     const cleanBase = base.replace(/\/images\/(?:generations|edits)$/i, '')
     return `${cleanBase}/images/generations${suffix}`
+  }
+  if (proto === 'images_edits') {
+    const cleanBase = base.replace(/\/images\/(?:generations|edits)$/i, '')
+    return `${cleanBase}/images/edits${suffix}`
+  }
+  if (proto === 'tts') {
+    const cleanBase = base.replace(/\/audio\/speech$/i, '')
+    return `${cleanBase}/audio/speech${suffix}`
+  }
+  if (proto === 'gemini_tts') {
+    const versioned = geminiVersionedBase(base)
+    return versioned ? `${versioned}/models/{model}:generateContent${suffix}` : ''
   }
   if (proto === 'embeddings') {
     return `${base}/embeddings${suffix}`
@@ -577,18 +592,23 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
       provider: id,
       providerLabel: name,
       source: '',
-      kind: effectiveProtocol === 'images'
+      kind: effectiveProtocol === 'images' || effectiveProtocol === 'images_edits'
         ? 'image'
         : effectiveProtocol === 'embeddings'
           ? 'embedding'
           : effectiveProtocol === 'rerank'
             ? 'rerank'
-            : (effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone')
-              ? 'decision'
-              : (typeof raw?.kind === 'string' ? raw.kind : undefined),
-      output_modalities: effectiveProtocol === 'images' ? ['image'] : undefined,
+            : (effectiveProtocol === 'tts' || effectiveProtocol === 'gemini_tts')
+              ? 'speech'
+              : (effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone')
+                ? 'decision'
+                : (typeof raw?.kind === 'string' ? raw.kind : undefined),
+      output_modalities: effectiveProtocol === 'images' || effectiveProtocol === 'images_edits'
+        ? ['image']
+        : undefined,
+      // images_edits 只改图：标成可生图会让模型列表与生图入口都以为它能出图。
       supports_image_generation: effectiveProtocol === 'images',
-      supports_image_editing: effectiveProtocol === 'images',
+      supports_image_editing: effectiveProtocol === 'images' || effectiveProtocol === 'images_edits',
       supports_embeddings: effectiveProtocol === 'embeddings',
       supports_rerank: effectiveProtocol === 'rerank',
       supports_decisions: effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone',

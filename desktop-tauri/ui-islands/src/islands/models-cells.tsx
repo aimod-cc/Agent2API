@@ -256,12 +256,16 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
       || row.supports_image_generation === true
       || row.supports_image_editing === true
       || row.effectiveProtocol === 'images'
+      || row.effectiveProtocol === 'images_edits'
     const isEmbedding = row.kind === 'embedding' || row.supports_embeddings === true || row.effectiveProtocol === 'embeddings'
     const isRerank = row.kind === 'rerank' || row.supports_rerank === true || row.effectiveProtocol === 'rerank'
     const isDecision = row.kind === 'decision'
       || row.supports_decisions === true
       || row.effectiveProtocol === 'decisions'
       || row.effectiveProtocol === 'systemone'
+    const isSpeech = row.kind === 'speech'
+      || row.effectiveProtocol === 'tts'
+      || row.effectiveProtocol === 'gemini_tts'
     const imageTags: Array<{ key: string; label: string; title: string }> = []
     if (isImage) {
       if (row.supports_image_generation) imageTags.push({ key: 'generate', label: t('图片生成'), title: 'POST /v1/images/generations' })
@@ -300,6 +304,10 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
         ) : isDecision ? (
           <span className='mm-spec-img-tags'>
             <span className='binding-default' title='POST /v1/decisions · /v1/systemone'>{t('决策评估')}</span>
+          </span>
+        ) : isSpeech ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/audio/speech'>{t('语音合成')}</span>
           </span>
         ) : (
           <span className='mm-spec-dots'>

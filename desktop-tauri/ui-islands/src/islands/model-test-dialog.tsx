@@ -131,6 +131,7 @@ function bridge(): WindowBridge {
 /* ─── 常量 ─────────────────────────────────── */
 
 export const DEFAULT_PROMPT = '你好'
+const DEFAULT_TTS_PROMPT = '你好，这是一次语音合成连通性测试。'
 const MAX_PROMPT_CHARS = 4000
 export const DEFAULT_TIMEOUT_SECS = 180
 export const MIN_TIMEOUT_SECS = 10
@@ -214,6 +215,7 @@ const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'responses', label: 'OpenAI - Responses' },
   { value: 'anthropic', label: 'Anthropic - Messages' },
   { value: 'gemini', label: 'Google - Gemini' },
+  { value: 'tts', label: '语音合成 (/audio/speech)' },
   { value: 'embeddings', label: 'OpenAI - Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
@@ -354,7 +356,12 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     || model.effectiveProtocol === 'decisions'
     || model.effectiveProtocol === 'systemone'
   ))
-  const isNonChat = isImage || isEmbedding || isRerank || isDecision
+  const isTts = Boolean(model && (
+    model.kind === 'speech'
+    || model.effectiveProtocol === 'tts'
+    || model.effectiveProtocol === 'gemini_tts'
+  ))
+  const isNonChat = isImage || isEmbedding || isRerank || isDecision || isTts
   const defaultProtocol = isImage
     ? (imageCaps.supportsGen ? 'images_generations' : 'images_edits')
     : isEmbedding
@@ -363,13 +370,17 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         ? 'rerank'
         : isDecision
           ? (model?.effectiveProtocol === 'systemone' ? 'systemone' : 'decisions')
-          : 'chat_completions'
+          : isTts
+            ? 'tts'
+            : 'chat_completions'
   const defaultPromptFor = (proto: string): string => (
     proto === 'images_generations'
       ? DEFAULT_IMAGE_GENERATE_PROMPT
       : proto === 'images_edits'
         ? DEFAULT_IMAGE_EDIT_PROMPT
-        : DEFAULT_PROMPT
+        : proto === 'tts'
+          ? DEFAULT_TTS_PROMPT
+          : DEFAULT_PROMPT
   )
 
   const usable = usableAccounts(provider)
@@ -1153,13 +1164,18 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
             { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
             { value: 'systemone', label: 'System One (/systemone)' },
           ]
-          : baseProtocols.filter(item =>
-            item.value !== 'images'
-            && item.value !== 'embeddings'
-            && item.value !== 'rerank'
-            && item.value !== 'decisions'
-            && item.value !== 'systemone',
-          )
+          : isTts
+            ? [{ value: 'tts', label: t('语音合成 (/audio/speech)') }]
+            : baseProtocols.filter(item =>
+              item.value !== 'images'
+              && item.value !== 'images_edits'
+              && item.value !== 'embeddings'
+              && item.value !== 'rerank'
+              && item.value !== 'decisions'
+              && item.value !== 'systemone'
+              && item.value !== 'tts'
+              && item.value !== 'gemini_tts',
+            )
   const protocolLabel = protocols.find(item => item.value === protocol)?.label || protocol
   const proxyItems: Array<{ value: string; label: string; disabled?: boolean }> = [
     { value: '', label: t('跟随账号配置') },

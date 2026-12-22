@@ -181,6 +181,7 @@ enum ResolveKind {
     Embedding,
     Rerank,
     Decision,
+    Speech,
 }
 
 impl ResolveKind {
@@ -199,7 +200,9 @@ impl ResolveKind {
                     profiles.group_for_model(model)
                 }
             }
-            Self::Image | Self::Embedding | Self::Rerank | Self::Decision => profiles.group_for_exact_model(model),
+            Self::Image | Self::Embedding | Self::Rerank | Self::Decision | Self::Speech => {
+                profiles.group_for_exact_model(model)
+            }
         }
     }
 }
@@ -226,6 +229,14 @@ pub fn resolve_embedding_model(
     scope: Option<&KeyScope>,
 ) -> Result<String, GatewayError> {
     resolve_model_for(state, payload, scope, ResolveKind::Embedding)
+}
+
+pub fn resolve_speech_model(
+    state: &ServerState,
+    payload: &mut Value,
+    scope: Option<&KeyScope>,
+) -> Result<String, GatewayError> {
+    resolve_model_for(state, payload, scope, ResolveKind::Speech)
 }
 
 pub fn resolve_rerank_model(
@@ -273,6 +284,9 @@ fn resolve_model_for(
         }
         if kind == ResolveKind::Decision {
             return Err(GatewayError::bad_request("决策请求必须指定 model"));
+        }
+        if kind == ResolveKind::Speech {
+            return Err(GatewayError::bad_request("语音合成请求必须指定 model"));
         }
         // 客户端没点名 → 网关默认。三级回落链的候选集合走
         // `default_model_catalog()`（按「认不认默认模型概念」收窄后的聚合清单）：
@@ -342,6 +356,7 @@ fn resolve_model_for(
         if kind == ResolveKind::Embedding { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if kind == ResolveKind::Rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         if kind == ResolveKind::Decision { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
+        if kind == ResolveKind::Speech { return Err(GatewayError::bad_request("对话路由组不能用于语音合成请求")); }
         if let Some(object) = payload.as_object_mut() {
             object.insert("model".into(), group.model.clone().into());
             object.insert("_wb_route_group_id".into(), group.id.clone().into());
@@ -462,6 +477,40 @@ fn resolve_model_for(
                 "模型 '{requested_model}' 是决策模型，请使用 POST /v1/decisions 或 POST /v1/systemone"
             ))
             .with_code("decision_endpoint_required"));
+        }
+        if kind == ResolveKind::Chat
+            && !providers.is_empty()
+            && providers.iter().all(|provider| {
+                crate::server::core::providers::speech::provider_model_is_speech(provider, &requested_model)
+            })
+        {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested_model}' 是语音合成模型，请使用 POST /v1/audio/speech"
+            ))
+            .with_code("tts_endpoint_required"));
+        }
+        if kind == ResolveKind::Speech
+            && !providers.is_empty()
+            && !providers.iter().any(|provider| {
+                crate::server::core::providers::speech::provider_model_is_speech(provider, &requested_model)
+            })
+        {
+            let message = if providers.iter().all(|provider| {
+                crate::server::core::providers::images::provider_model_is_image(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是图片模型，请使用 POST /v1/images/generations 或 POST /v1/images/edits")
+            } else if providers.iter().all(|provider| {
+                crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是嵌入模型，请使用 POST /v1/embeddings")
+            } else if providers.iter().all(|provider| {
+                crate::server::core::providers::rerank::provider_model_is_rerank(provider, &requested_model)
+            }) {
+                format!("模型 '{requested_model}' 是重排模型，请使用 POST /v1/rerank")
+            } else {
+                format!("模型 '{requested_model}' 不是语音合成模型，请使用对话接口或在模型管理中将其协议调整为 Speech")
+            };
+            return Err(GatewayError::bad_request(message).with_code("tts_not_supported"));
         }
         if kind == ResolveKind::Embedding
             && !providers.is_empty()

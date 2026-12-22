@@ -1064,5 +1064,8 @@
   "已启用 {enabled} / 共 {total} 个模型": "有効 {enabled} / 合計 {total} モデル",
   "重刷": "再取得",
   "选择要启用的模型": "有効にするモデルを選択",
-  "选模型": "モデル選択"
+  "选模型": "モデル選択",
+  "语音合成 (/audio/speech)": "音声合成 (/audio/speech)",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone 或 /audio/speech": "OpenAI 互換の場合は /v1 まで入力すればよいです。/chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech を追記する必要はありません",
+  "语音合成": "音声合成"
 }

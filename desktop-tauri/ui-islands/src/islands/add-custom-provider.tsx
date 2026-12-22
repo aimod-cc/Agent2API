@@ -76,7 +76,7 @@ const MAX_NAME_CHARS = 64
 const MAX_ACCOUNT_NAME_CHARS = 100
 
 /** Base URL 的填法：Anthropic / Gemini 走根地址，OpenAI 兼容要带 /v1（后端按协议拼路径） */
-const BASE_HINT_OPENAI = t('OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions 或 /systemone')
+const BASE_HINT_OPENAI = t('OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone 或 /audio/speech')
 const BASE_HINT_ANTHROPIC = t('Anthropic 协议填根地址（无需追加 /v1/messages）')
 const BASE_HINT_GEMINI = t('Gemini 协议填根地址（无需追加 /v1beta/models）')
 const BASE_PLACEHOLDER_OPENAI = 'https://open.bigmodel.cn/api/paas/v4'
@@ -94,6 +94,9 @@ const FALLBACK_PROTOCOLS = [
   { value: 'rerank', label: 'Rerank (/rerank)' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
   { value: 'systemone', label: 'System One (/systemone)' },
+  { value: 'images_edits', label: 'OpenAI - Images Edit (/images/edits, JSON)' },
+  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)' },
+  { value: 'gemini_tts', label: 'Gemini - Speech (/audio/speech, 翻译)' },
 ]
 
 const PROTOCOL_ID = 'custom-protocol-select'
@@ -168,8 +171,8 @@ function detectTrailingEndpoint(baseUrl: string, protocol: string): string | nul
     }
     return null
   }
-  if (/\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|embeddings|rerank|decisions|systemone)$/i.test(trimmed)) {
-    return trimmed.replace(/\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|embeddings|rerank|decisions|systemone)$/i, '')
+  if (/\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|embeddings|rerank|decisions|systemone|audio\/speech)$/i.test(trimmed)) {
+    return trimmed.replace(/\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|embeddings|rerank|decisions|systemone|audio\/speech)$/i, '')
   }
   return null
 }

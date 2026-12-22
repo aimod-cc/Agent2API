@@ -282,6 +282,18 @@ fn validate_parameters(
     Ok(())
 }
 
+/// 该模型在所有可用提供商下是否都**只能改图**（配的是 `images_edits` 协议）。
+fn is_edit_only_model(model: &str) -> bool {
+    let providers = catalog::forwarding_providers(model);
+    !providers.is_empty()
+        && providers.iter().all(|provider| {
+            crate::server::core::custom_providers::is_custom_provider_id(provider)
+                && crate::server::core::custom_providers::effective_protocol_for(provider, Some(model))
+                    .as_deref()
+                    == Some(crate::server::core::custom_providers::PROTOCOL_IMAGES_EDITS)
+        })
+}
+
 fn resolve_model(
     state: &ServerState,
     payload: &mut Value,
@@ -335,6 +347,13 @@ fn resolve_model(
         .iter()
         .any(|provider| key_scope::allows_provider(scope, provider))
     {
+        // 该模型配的是「只改图」协议时，给出可直接照做的提示：换成改图入口。
+        if operation == image_models::ImageOperation::Generate && is_edit_only_model(&requested) {
+            return Err(GatewayError::bad_request(format!(
+                "模型 '{requested}' 配置为图片编辑协议，请通过 POST /v1/images/edits 调用"
+            ))
+            .with_code("image_edit_required"));
+        }
         return Err(GatewayError::bad_request(format!(
             "模型 '{requested}' 没有获准使用的{}通道，请从 GET /v1/models 选择对应能力的模型并更新插件", operation.label()
         )).with_code(if operation == image_models::ImageOperation::Edit {

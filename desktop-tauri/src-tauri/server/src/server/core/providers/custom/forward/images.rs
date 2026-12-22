@@ -271,12 +271,21 @@ pub(crate) async fn forward(
     })?;
     let requested_model = route_model.or_else(|| body.get("model").and_then(Value::as_str));
     let protocol_owned = custom_providers::effective_protocol_of_provider(&provider, requested_model);
-    if protocol_owned != custom_providers::PROTOCOL_IMAGES {
+    let edits_only = protocol_owned == custom_providers::PROTOCOL_IMAGES_EDITS;
+    if protocol_owned != custom_providers::PROTOCOL_IMAGES && !edits_only {
         return Err(GatewayError::bad_request(format!(
             "自定义提供商「{}」当前模型未配置为图片生成协议（当前为 {protocol_owned}），请在模型管理中将请求协议调整为 Images",
             custom_providers::label_of(provider_id).unwrap_or_else(|| provider_id.to_string()),
         ))
         .with_code(unsupported_code(operation)));
+    }
+    // 改图协议只认 /v1/images/edits：生成入口在这里明确拒绝，别让上游报一个看不懂的错。
+    if edits_only && operation != ImageOperation::Edit {
+        return Err(GatewayError::bad_request(format!(
+            "自定义提供商「{}」的该模型配置为图片编辑协议，请通过 POST /v1/images/edits 调用",
+            custom_providers::label_of(provider_id).unwrap_or_else(|| provider_id.to_string()),
+        ))
+        .with_code("image_edit_required"));
     }
     let upstream_proto = upstream_protocol_label(operation);
     telemetry.note_upstream_protocol(upstream_proto);
@@ -339,7 +348,7 @@ pub(crate) async fn forward(
             let capture_body = outbound.clone();
             ("application/json", outbound, capture_body)
         }
-        ImageOperation::Edit if edit_style == custom_providers::IMAGES_EDIT_STYLE_JSON => {
+        ImageOperation::Edit if edits_only || edit_style == custom_providers::IMAGES_EDIT_STYLE_JSON => {
             let (outbound, capture_body) = build_edit_json_payload(body, &wire_model, &quirks)?;
             ("application/json", outbound, capture_body)
         }
@@ -563,6 +572,33 @@ mod tests {
         let gpt_image = build_generate_payload(&input, "openai/gpt-image-1");
         assert_eq!(gpt_image["model"], json!("openai/gpt-image-1"));
         assert!(gpt_image.get("response_format").is_none());
+    }
+
+    #[test]
+    fn build_edit_json_payload_keeps_standard_fields_only() {
+        let input = json!({
+            "model": "alias",
+            "prompt": "make it sunny",
+            "n": 1,
+            "size": "1024x1024",
+            "response_format": "b64_json",
+            "images": [{ "image_url": "data:image/png;base64,AAAA" }],
+            "stream": false,
+            "_wb_internal": true
+        });
+        let quirks = ProviderQuirks::from_provider(&json!({}));
+        let (outbound, _capture) = build_edit_json_payload(&input, "sensenova-edit", &quirks)
+            .expect("json edit payload");
+        assert_eq!(outbound["model"], json!("sensenova-edit"));
+        assert_eq!(outbound["prompt"], json!("make it sunny"));
+        assert_eq!(outbound["images"][0]["image_url"], json!("data:image/png;base64,AAAA"));
+        // 流式开关与内部字段不带走
+        assert!(outbound.get("stream").is_none());
+        assert!(outbound.get("_wb_internal").is_none());
+        // 厂商私有参数（watermark / prompt_extend）**不由通用协议注入**：
+        // 那是各家 extraBody 的事，注入进来会让严格的上游因未知参数报错。
+        assert!(outbound.get("watermark").is_none());
+        assert!(outbound.get("prompt_extend").is_none());
     }
 
     #[test]

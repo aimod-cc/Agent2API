@@ -61,6 +61,7 @@ pub mod assistant_images;
 // 本机接入的管理面，以及对外运行时端点（Skill / MCP / REST）。上游配置与
 // 编排在 `core::tool_services`，见那两个文件模块头
 pub mod tools;
+pub mod tts;
 pub mod tools_custom;
 pub mod tool_runtime;
 pub mod tool_image_admin;

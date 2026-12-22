@@ -368,6 +368,7 @@ pub fn default_model_catalog() -> Vec<Value> {
             if !id.is_empty()
                 && !super::super::images::model_is_image(&entry)
                 && !super::super::embeddings::model_is_embedding(&entry)
+                && !super::super::speech::model_is_speech(&entry)
                 && !super::super::rerank::model_is_rerank(&entry)
                 && !super::super::decisions::model_is_decision(&entry)
                 && rules.default_enabled(&provider, &id)
@@ -410,6 +411,7 @@ impl ChatRoutingIndex {
                 if !key.is_empty() && seen_ids.insert(key.clone()) {
                     if super::super::images::model_is_image(entry)
                         || super::super::embeddings::model_is_embedding(entry)
+                        || super::super::speech::model_is_speech(entry)
                         || super::super::rerank::model_is_rerank(entry)
                         || super::super::decisions::model_is_decision(entry)
                     {
@@ -493,8 +495,10 @@ impl ChatRoutingIndex {
                 }
                 let protocol = custom_providers::effective_protocol_of_provider(&provider, Some(&name));
                 if protocol == custom_providers::PROTOCOL_IMAGES
+                    || protocol == custom_providers::PROTOCOL_IMAGES_EDITS
                     || protocol == custom_providers::PROTOCOL_EMBEDDINGS
                     || protocol == custom_providers::PROTOCOL_RERANK
+                    || custom_providers::is_speech_protocol(&protocol)
                     || super::super::decisions::is_decision_protocol(&protocol)
                 {
                     continue;

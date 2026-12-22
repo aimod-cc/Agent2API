@@ -1064,5 +1064,8 @@
   "已启用 {enabled} / 共 {total} 个模型": "Ativados {enabled} / Total {total} modelos",
   "重刷": "Atualizar",
   "选择要启用的模型": "Selecionar modelos para ativar",
-  "选模型": "Modelos"
+  "选模型": "Modelos",
+  "语音合成 (/audio/speech)": "Síntese de voz (/audio/speech)",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone 或 /audio/speech": "Para provedores compatíveis com OpenAI, preencha até /v1; não é preciso anexar /chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone ou /audio/speech",
+  "语音合成": "Síntese de voz"
 }

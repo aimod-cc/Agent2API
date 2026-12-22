@@ -53,6 +53,7 @@ pub(in super::super) async fn forward_with_providers(
         if ctx.embeddings { return Err(GatewayError::bad_request("对话路由组不能用于嵌入向量请求")); }
         if ctx.rerank { return Err(GatewayError::bad_request("对话路由组不能用于重排请求")); }
         if ctx.decision.is_some() { return Err(GatewayError::bad_request("对话路由组不能用于决策评估请求")); }
+        if ctx.tts { return Err(GatewayError::bad_request("对话路由组不能用于语音合成请求")); }
         ctx.routing.providers(Vec::new())
     } else if ctx.ignore_model_gate {
         ctx.key_scope
@@ -62,6 +63,8 @@ pub(in super::super) async fn forward_with_providers(
         ctx.routing.providers(crate::server::core::providers::images::operation_providers(&model, operation))
     } else if ctx.embeddings {
         ctx.routing.providers(crate::server::core::providers::embeddings::embedding_providers(&model))
+    } else if ctx.tts {
+        ctx.routing.providers(crate::server::core::providers::speech::speech_providers(&model))
     } else if ctx.rerank {
         ctx.routing.providers(crate::server::core::providers::rerank::rerank_providers(&model))
     } else if ctx.decision.is_some() {
@@ -74,12 +77,13 @@ pub(in super::super) async fn forward_with_providers(
         } else { available };
         ctx.routing.providers(available)
     };
-    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.rerank || ctx.decision.is_some() || ctx.routing.group.is_some() {
+    let candidates: Vec<_> = if ctx.images.is_some() || ctx.embeddings || ctx.tts || ctx.rerank || ctx.decision.is_some() || ctx.routing.group.is_some() {
         candidates
     } else {
         candidates.into_iter().filter(|provider| {
             !crate::server::core::providers::images::provider_model_is_image(provider, &model)
                 && !crate::server::core::providers::embeddings::provider_model_is_embedding(provider, &model)
+                && !crate::server::core::providers::speech::provider_model_is_speech(provider, &model)
                 && !crate::server::core::providers::rerank::provider_model_is_rerank(provider, &model)
                 && !crate::server::core::providers::decisions::provider_model_is_decision(provider, &model)
         }).collect()
@@ -160,6 +164,7 @@ pub(in super::super) async fn forward_with_providers(
     );
     if ctx.images.is_none()
         && !ctx.embeddings
+        && !ctx.tts
         && !ctx.rerank
         && ctx.decision.is_none()
         && ctx.pinned_account.is_none()

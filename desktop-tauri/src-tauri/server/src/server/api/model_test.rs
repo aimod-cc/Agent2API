@@ -107,6 +107,8 @@ const MAX_PROMPT_CHARS: usize = 4000;
 /// 桌面壳（`src/gateway.rs`）与远端传输层（`src/remote/transport.rs`）会按本次请求的
 /// `timeout_secs` 额外留出 15 秒缓冲，确保后端先返回清晰的「测试超时」而不是传输层报错。
 const DEFAULT_TEST_TIMEOUT_SECS: u64 = 180;
+/// 语音合成测试的默认提示词（一段短句，够验证「连得通、拿得到音频」）。
+const DEFAULT_TEST_TTS_PROMPT: &str = "你好，这是一次语音合成连通性测试。";
 const MIN_TEST_TIMEOUT_SECS: u64 = 10;
 const MAX_TEST_TIMEOUT_SECS: u64 = 600;
 const TEST_TIMEOUT: Duration = Duration::from_secs(DEFAULT_TEST_TIMEOUT_SECS);
@@ -124,6 +126,7 @@ enum TestProtocol {
     Rerank,
     Decisions,
     SystemOne,
+    Tts,
 }
 
 impl TestProtocol {
@@ -143,8 +146,9 @@ impl TestProtocol {
             "rerank" | "reranks" | "cohere_rerank" => Ok(Self::Rerank),
             "decisions" | "decision" | "openai_decisions" => Ok(Self::Decisions),
             "systemone" | "system_one" | "system-one" => Ok(Self::SystemOne),
+            "tts" | "speech" | "audio_speech" | "audio/speech" | "gemini_tts" => Ok(Self::Tts),
             other => Err(format!(
-                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / images_generations / images_edits / embeddings / rerank / decisions / systemone）"
+                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / images_generations / images_edits / embeddings / rerank / decisions / systemone / tts）"
             )),
         }
     }
@@ -161,6 +165,7 @@ impl TestProtocol {
             Self::Rerank => "rerank",
             Self::Decisions => "decisions",
             Self::SystemOne => "systemone",
+            Self::Tts => "tts",
         }
     }
 
@@ -426,6 +431,14 @@ fn build_protocol_request(
                         ]
                     }
                 ]
+            });
+            Ok((req.clone(), req))
+        }
+        TestProtocol::Tts => {
+            // 语音合成测试：一段固定短句，够验证「连得通、拿得到音频」。
+            let req = json!({
+                "model": model,
+                "input": prompt,
             });
             Ok((req.clone(), req))
         }
@@ -801,6 +814,39 @@ fn translate_completion(
             raw_response: pipeline::capture_raw_json(&chat_completion),
             images: Vec::new(),
         },
+        TestProtocol::Tts => {
+            let encoded = chat_completion
+                .get("audio")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let content_type = chat_completion
+                .get("contentType")
+                .and_then(Value::as_str)
+                .unwrap_or("audio/wav");
+            match base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                encoded.trim(),
+            ) {
+                Ok(bytes) if !bytes.is_empty() => TestOutcome {
+                    status,
+                    error: None,
+                    reply: format!("语音合成成功：{} 字节（{}）", bytes.len(), content_type),
+                    reasoning_text: String::new(),
+                    raw_response: Some(
+                        json!({ "bytes": bytes.len(), "contentType": content_type }).to_string(),
+                    ),
+                    images: Vec::new(),
+                },
+                _ => TestOutcome {
+                    status: 502,
+                    error: Some("上游未返回有效音频".to_string()),
+                    reply: String::new(),
+                    reasoning_text: String::new(),
+                    raw_response: None,
+                    images: Vec::new(),
+                },
+            }
+        }
         TestProtocol::Decisions | TestProtocol::SystemOne => TestOutcome {
             status,
             error: None,
@@ -906,6 +952,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         crate::server::core::providers::rerank::provider_model_is_rerank(&provider, &model);
     let is_decision =
         crate::server::core::providers::decisions::provider_model_is_decision(&provider, &model);
+    let is_tts =
+        crate::server::core::providers::speech::provider_model_is_speech(&provider, &model);
     let default_decision_protocol = if is_decision {
         crate::server::core::custom_providers::effective_protocol_for(&provider, Some(&model))
             .as_deref()
@@ -931,6 +979,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         "embeddings"
     } else if protocol_raw.is_empty() && is_rerank {
         "rerank"
+    } else if protocol_raw.is_empty() && is_tts {
+        "tts"
     } else if protocol_raw.is_empty() && is_decision {
         default_decision_protocol.as_str()
     } else {
@@ -991,6 +1041,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         TestProtocol::Embeddings
     } else if protocol_raw.is_empty() && is_rerank {
         TestProtocol::Rerank
+    } else if protocol_raw.is_empty() && is_tts {
+        TestProtocol::Tts
     } else if protocol_raw.is_empty() && is_decision {
         default_decision_protocol
     } else {
@@ -1049,6 +1101,18 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         return errors::management_error(
             400,
             "决策模型请使用 Decisions（/v1/decisions）或 System One（/v1/systemone）协议测试",
+        );
+    }
+    if is_tts && protocol != TestProtocol::Tts {
+        return errors::management_error(
+            400,
+            "语音合成模型请使用 Speech（/v1/audio/speech）协议测试",
+        );
+    }
+    if !is_tts && protocol == TestProtocol::Tts {
+        return errors::management_error(
+            400,
+            "当前模型未配置为语音合成协议，请切换为对应协议测试，或在模型管理中调整请求协议",
         );
     }
     if !is_embedding && protocol == TestProtocol::Embeddings {
@@ -1113,6 +1177,7 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
                 TestProtocol::ImagesEdits => {
                     model_test_images::DEFAULT_IMAGE_EDIT_PROMPT.to_string()
                 }
+                TestProtocol::Tts => DEFAULT_TEST_TTS_PROMPT.to_string(),
                 _ => DEFAULT_TEST_PROMPT.to_string(),
             }
         } else {
@@ -1353,6 +1418,7 @@ async fn run_forward(
             TestProtocol::ImagesGenerations => state.upstream().generate_images(request).await,
             TestProtocol::ImagesEdits => state.upstream().edit_images(request).await,
             TestProtocol::Embeddings => state.upstream().create_embeddings(request).await,
+            TestProtocol::Tts => state.upstream().create_speech(request).await,
             TestProtocol::Rerank => state.upstream().create_rerank(request).await,
             TestProtocol::Decisions => {
                 state

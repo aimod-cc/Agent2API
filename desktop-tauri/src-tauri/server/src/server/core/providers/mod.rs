@@ -98,6 +98,7 @@ pub mod qoder;
 pub mod refresh_flight;
 pub mod rerank;
 pub mod router;
+pub mod speech;
 pub mod retry;
 pub mod workbuddy;
 pub mod zcode;

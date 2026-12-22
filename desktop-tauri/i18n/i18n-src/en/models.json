@@ -1064,5 +1064,8 @@
   "已启用 {enabled} / 共 {total} 个模型": "Enabled {enabled} / Total {total} models",
   "重刷": "Refresh",
   "选择要启用的模型": "Select models to enable",
-  "选模型": "Models"
+  "选模型": "Models",
+  "语音合成 (/audio/speech)": "Speech synthesis (/audio/speech)",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone 或 /audio/speech": "Fill the OpenAI-compatible base URL up to /v1; no need to append /chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone or /audio/speech",
+  "语音合成": "Speech synthesis"
 }

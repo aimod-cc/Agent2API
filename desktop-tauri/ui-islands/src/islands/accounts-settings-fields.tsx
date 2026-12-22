@@ -174,10 +174,13 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
     { value: 'anthropic', label: 'Anthropic - Messages' },
     { value: 'gemini', label: 'Google - Gemini' },
     { value: 'images', label: 'OpenAI - Images (/images/generations)' },
+    { value: 'images_edits', label: 'OpenAI - Images Edit (/images/edits, JSON)' },
     { value: 'embeddings', label: 'OpenAI - Embeddings' },
     { value: 'rerank', label: 'Rerank (/rerank)' },
     { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
     { value: 'systemone', label: 'System One (/systemone)' },
+    { value: 'tts', label: 'OpenAI - Speech (/audio/speech)' },
+    { value: 'gemini_tts', label: 'Gemini - Speech (/audio/speech, 翻译)' },
   ]
   const current = protocols.find(option => option.value === protocol)?.label || protocol
   const suffix = protocol === 'anthropic'
@@ -196,7 +199,13 @@ export function ProviderSection({ provider, name, protocol, baseUrl, accountBase
               ? '/decisions'
               : protocol === 'systemone'
                 ? '/systemone'
-                : '/chat/completions'
+                : protocol === 'images_edits'
+                  ? '/images/edits'
+                  : protocol === 'tts'
+                    ? '/audio/speech'
+                    : protocol === 'gemini_tts'
+                      ? '/v1beta/models/{model}:generateContent'
+                      : '/chat/completions'
   // 请求端点按**这个账号实际会用的地址**算：账号上的覆盖项优先于提供商的 Base URL。
   // 早先版本新建提供商时会把地址抄进首个账号，改提供商地址不生效就是它挡的
   // （issue #455）—— 预览必须如实反映这一点，否则界面显示的和实际发出的又是两个值。

@@ -1340,6 +1340,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/v1/images/generations", post(api::images::generations))
         .route("/v1/images/edits", post(api::images::edits))
         .route("/v1/embeddings", post(api::embeddings::create))
+        .route("/v1/audio/speech", post(api::tts::create))
         .route("/v1/rerank", post(api::rerank::create))
         .route("/v1/decisions", post(api::decisions::create_decisions))
         .route("/v1/systemone", post(api::decisions::create_systemone));

@@ -593,6 +593,7 @@ fn push_managed_model(
         "toolCallingMode": item.get("toolCallingMode"),
         "kind": if super::super::images::model_is_image(&item) { json!("image") }
             else if super::super::embeddings::model_is_embedding(&item) { json!("embedding") }
+            else if super::super::speech::model_is_speech(&item) { json!("speech") }
             else if super::super::rerank::model_is_rerank(&item) { json!("rerank") }
             else if super::super::decisions::model_is_decision(&item) { json!("decision") }
             else { item.get("kind").cloned().unwrap_or(json!("chat")) },
