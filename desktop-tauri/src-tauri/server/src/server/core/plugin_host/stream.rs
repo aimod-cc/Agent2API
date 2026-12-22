@@ -57,6 +57,7 @@ struct UsageSniffer {
     skipping_event: bool,
     skip_lf: bool,
     first_line_seen: bool,
+    non_error_event_seen: bool,
     done: bool,
     failure: Option<Value>,
 }
@@ -140,16 +141,28 @@ impl UsageSniffer {
 
     fn consume_data(&mut self, telemetry: &RequestTelemetry, complete: bool) {
         let Ok(text) = std::str::from_utf8(&self.data) else { return };
-        if text.trim() == "[DONE]" {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if trimmed == "[DONE]" {
             self.done |= complete;
             return;
         }
         if ![b"usage".as_slice(), b"error".as_slice()]
             .iter().any(|field| self.data.windows(field.len()).any(|window| window == *field))
         {
+            if complete {
+                self.non_error_event_seen = true;
+            }
             return;
         }
-        let Ok(chunk) = serde_json::from_slice::<Value>(&self.data) else { return };
+        let Ok(chunk) = serde_json::from_slice::<Value>(&self.data) else {
+            if complete {
+                self.non_error_event_seen = true;
+            }
+            return;
+        };
         if let Some(usage) = chunk.get("usage").filter(|value| value.is_object()) {
             telemetry.report_usage(usage);
         }
@@ -177,6 +190,8 @@ impl UsageSniffer {
                 .or_else(|| error.as_str()).filter(|text| !text.trim().is_empty())
                 .map(str::to_string).unwrap_or_else(|| "上游流式返回错误".to_string());
             telemetry.note_error(&message);
+        } else if complete {
+            self.non_error_event_seen = true;
         }
     }
 }
@@ -377,6 +392,156 @@ impl RpcStream {
     pub(super) fn raw(mut self) -> Self {
         self.raw = true;
         self
+    }
+
+    /// 流式 2xx 建流前的首帧错误预检（非 strict / 非 workbuddy 通用兜底）。
+    ///
+    /// 在把 HTTP 200 与流句柄交回编排层/客户端之前，有界预读到首个完整事件：
+    /// - 若尚未产出任何正常事件就收到明确错误帧（SSE `data: {"error": ...}`、
+    ///   原始 JSON `{"error": ...}` 或控制层 `Done(Err)` / `Failed`），直接返回 `Err`
+    ///   并保持 `response_started()` 为 `false`，让上层进入统一错误策略结算
+    ///   （解除粘性、记录账号冷却/降级；若未触碰重放锁则可顺延换号）；
+    /// - 一旦看到首个正常事件或达到安全缓冲上限，立刻放行所有已读字节并补记首帧。
+    pub(super) async fn peek_initial_inband_error(&mut self) -> Result<(), GatewayError> {
+        const MAX_PEEK_BYTES: usize = 64 * 1024;
+        const MAX_PEEK_CHUNKS: usize = 16;
+
+        let mut buffered_bytes: usize = self.pending.iter().map(Bytes::len).sum();
+        let mut chunks_read: usize = 0;
+
+        loop {
+            if self.telemetry.is_cancelled() {
+                self.close_conversation();
+                self.ended = true;
+                return Err(crate::server::core::upstream::cancellation::cancelled_error());
+            }
+            if let Some(error) = self.usage.failure.clone() {
+                self.close_conversation();
+                self.ended = true;
+                return Err(frame_failure(&error));
+            }
+            if self.usage.non_error_event_seen {
+                if !self.pending.is_empty() {
+                    self.telemetry.note_transport_frame();
+                }
+                return Ok(());
+            }
+            if let Some(decision) = raw_json_initial_error(&self.pending) {
+                return match decision {
+                    Ok(error) => {
+                        self.telemetry.note_error(&error.message);
+                        self.close_conversation();
+                        self.ended = true;
+                        Err(error)
+                    }
+                    Err(()) => {
+                        if !self.pending.is_empty() {
+                            self.telemetry.note_transport_frame();
+                        }
+                        Ok(())
+                    }
+                };
+            }
+            if self.ended || buffered_bytes >= MAX_PEEK_BYTES || chunks_read >= MAX_PEEK_CHUNKS {
+                if !self.pending.is_empty() {
+                    self.telemetry.note_transport_frame();
+                }
+                return Ok(());
+            }
+            let event = if let Some(cancel) = self.telemetry.cancel_token() {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        self.close_conversation();
+                        self.ended = true;
+                        return Err(crate::server::core::upstream::cancellation::cancelled_error());
+                    }
+                    event = self.events.recv() => event,
+                }
+            } else {
+                self.events.recv().await
+            };
+            match event {
+                None => {
+                    self.close_conversation();
+                    self.usage.finish(&self.telemetry);
+                    self.capture_frame_failure();
+                    self.ended = true;
+                    if let Some(error) = self.usage.failure.clone() {
+                        return Err(frame_failure(&error));
+                    }
+                    return Err(
+                        GatewayError::with_status(502, "插件流在收尾信号之前中断")
+                            .with_code("runtime_stream_interrupted"),
+                    );
+                }
+                Some(StreamEvent::Head(_)) => {}
+                Some(StreamEvent::Chunk(bytes)) => {
+                    let _ = self.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
+                    self.usage.feed(&bytes, &self.telemetry);
+                    self.capture_frame_failure();
+                    buffered_bytes = buffered_bytes.saturating_add(bytes.len());
+                    chunks_read += 1;
+                    self.pending.push_back(Bytes::from(bytes));
+                }
+                Some(StreamEvent::Failed(message)) => {
+                    self.close_conversation();
+                    self.usage.finish(&self.telemetry);
+                    self.capture_frame_failure();
+                    self.ended = true;
+                    if let Some(error) = self.usage.failure.clone() {
+                        return Err(frame_failure(&error));
+                    }
+                    return Err(
+                        GatewayError::with_status(502, message)
+                            .with_code("runtime_stream_interrupted"),
+                    );
+                }
+                Some(StreamEvent::Done(Ok(_))) => {
+                    self.close_conversation();
+                    self.usage.finish(&self.telemetry);
+                    self.capture_frame_failure();
+                    if let Some(error) = self.usage.failure.clone() {
+                        self.ended = true;
+                        return Err(frame_failure(&error));
+                    }
+                    if let Some(Ok(error)) = raw_json_initial_error(&self.pending) {
+                        self.telemetry.note_error(&error.message);
+                        self.ended = true;
+                        return Err(error);
+                    }
+                    if !self.usage.done {
+                        if self.failure.is_some() {
+                            self.ended = true;
+                            return Err(
+                                GatewayError::with_status(502, "辅助程序流缺少真实 [DONE]，未补成功终态")
+                                    .with_code("runtime_stream_interrupted"),
+                            );
+                        }
+                        self.pending.push_back(Bytes::from_static(b"\n\ndata: [DONE]\n\n"));
+                    }
+                    self.ended = true;
+                    if !self.pending.is_empty() {
+                        self.telemetry.note_transport_frame();
+                    }
+                    return Ok(());
+                }
+                Some(StreamEvent::Done(Err(error))) => {
+                    self.close_conversation();
+                    self.usage.finish(&self.telemetry);
+                    self.capture_frame_failure();
+                    self.ended = true;
+                    if let Some(frame_err) = self.usage.failure.clone() {
+                        return Err(frame_failure(&frame_err));
+                    }
+                    return Err(super::rpc::rpc_error(
+                        "",
+                        error,
+                        proto::methods::gateway::CONVERSATION,
+                    ));
+                }
+            }
+        }
     }
 
     fn capture_failure(&self, error: GatewayError) {
@@ -612,6 +777,33 @@ impl Drop for RpcStream {
     }
 }
 
+fn raw_json_initial_error(pending: &VecDeque<Bytes>) -> Option<Result<GatewayError, ()>> {
+    let total: usize = pending.iter().map(Bytes::len).sum();
+    if total == 0 {
+        return None;
+    }
+    let mut joined = Vec::with_capacity(total);
+    for chunk in pending {
+        joined.extend_from_slice(chunk);
+    }
+    let trimmed = joined
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&joined);
+    let first = trimmed.iter().copied().find(|byte| !byte.is_ascii_whitespace())?;
+    if first != b'{' {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(trimmed).ok()?;
+    if let Some(error) = value
+        .get("error")
+        .filter(|value| crate::server::core::protocol::is_truthy(value))
+    {
+        Some(Ok(frame_failure(error)))
+    } else {
+        Some(Err(()))
+    }
+}
+
 fn frame_failure(error: &Value) -> GatewayError {
     let raw_code = error.get("code").and_then(|value| {
         value
@@ -622,6 +814,7 @@ fn frame_failure(error: &Value) -> GatewayError {
     let raw_message = error
         .get("message")
         .and_then(Value::as_str)
+        .or_else(|| error.as_str())
         .unwrap_or("上游流式返回错误")
         .to_string();
     if let Some(parsed) = raw_code
@@ -744,5 +937,65 @@ mod tests {
             sniffer.finish(&telemetry);
             assert!(!sniffer.done, "缺少真实 [DONE] 时不应标记 done: {:?}", String::from_utf8_lossy(payload));
         }
+    }
+
+    #[test]
+    fn usage_sniffer_distinguishes_initial_inband_error_from_normal_sse_events() {
+        // 仅含心跳注释与首帧业务错误时，应命中 failure 且未标记 non_error_event_seen
+        let telemetry = RequestTelemetry::new();
+        let mut err_sniffer = UsageSniffer::default();
+        err_sniffer.feed(
+            b": keepalive\n\ndata: {\"error\":{\"message\":\"Request failed. Please switch models and retry, or contact technical support for assistance.\"}}\n\n",
+            &telemetry,
+        );
+        assert!(!err_sniffer.non_error_event_seen);
+        let err = err_sniffer.failure.as_ref().expect("应捕获首帧 SSE error");
+        let parsed = frame_failure(err);
+        assert_eq!(parsed.status_code, 502);
+        assert_eq!(
+            parsed.message,
+            "Request failed. Please switch models and retry, or contact technical support for assistance."
+        );
+
+        // 正常首帧应立即标记 non_error_event_seen，且不误报 failure
+        let telemetry = RequestTelemetry::new();
+        let mut ok_sniffer = UsageSniffer::default();
+        ok_sniffer.feed(
+            b"data: {\"id\":\"chatcmpl-1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            &telemetry,
+        );
+        assert!(ok_sniffer.non_error_event_seen);
+        assert!(ok_sniffer.failure.is_none());
+    }
+
+    #[test]
+    fn raw_json_initial_error_detects_inband_error_and_allows_normal_json() {
+        let mut err_pending = VecDeque::new();
+        err_pending.push_back(Bytes::from_static(
+            br#"{"error":{"message":"New session request rate exceeded. Please retry later or set up a custom model."}}"#,
+        ));
+        let err = raw_json_initial_error(&err_pending)
+            .expect("完整 JSON 错误体应立即可判")
+            .expect("应识别为错误");
+        assert_eq!(err.status_code, 502);
+        assert_eq!(
+            err.message,
+            "New session request rate exceeded. Please retry later or set up a custom model."
+        );
+
+        let mut string_err_pending = VecDeque::new();
+        string_err_pending.push_back(Bytes::from_static(br#"{"error":"upstream failed"}"#));
+        let str_err = raw_json_initial_error(&string_err_pending)
+            .expect("字符串 error 字段应立即可判")
+            .expect("应识别为错误");
+        assert_eq!(str_err.message, "upstream failed");
+
+        let mut ok_pending = VecDeque::new();
+        ok_pending.push_back(Bytes::from_static(br#"{"id":"1","choices":[]}"#));
+        assert!(matches!(raw_json_initial_error(&ok_pending), Some(Err(()))));
+
+        let mut sse_pending = VecDeque::new();
+        sse_pending.push_back(Bytes::from_static(b"data: {\"choices\":[]}\n\n"));
+        assert!(raw_json_initial_error(&sse_pending).is_none());
     }
 }
