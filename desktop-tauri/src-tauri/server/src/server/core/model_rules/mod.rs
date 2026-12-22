@@ -107,9 +107,9 @@ mod mutations;
 mod seeds;
 
 use seeds::seed_extra_aliases;
-pub use seeds::{migrate_qoder_default_enabled, migrate_workbuddy_default_enabled, seed_hidden_disabled, seed_qoder_defaults, QODER_DEFAULT_ENABLED};
+pub use seeds::{migrate_catalog_auto_enable, migrate_qoder_default_enabled, migrate_workbuddy_default_enabled, seed_hidden_disabled, seed_new_catalog_models_disabled, seed_qoder_defaults, QODER_DEFAULT_ENABLED};
 
-pub use mutations::{add_custom, add_mapping, remove_custom, remove_mapping, set_capabilities, set_state};
+pub use mutations::{add_custom, add_mapping, remove_custom, remove_mapping, set_auto_enable_new_models, set_capabilities, set_state, set_states_batch};
 
 pub const KEY_MODEL_RULES: &str = "modelRules";
 
@@ -314,6 +314,8 @@ pub struct ModelRules {
     /// 能力位覆盖（对下游出口的纠正，见模块头的「能力位覆盖」）
     pub capabilities: Vec<CapabilityOverride>,
     pub seeded: Vec<String>,
+    /// 拉取模型目录时是否自动启用新发现的模型（默认关闭，用户按需勾选启用）
+    pub auto_enable_new_models: bool,
 }
 
 /// 从规则数组的 JSON 形态还原条目列表（兼容旧版纯 id 字符串）
@@ -501,6 +503,10 @@ impl ModelRules {
                         .collect()
                 })
                 .unwrap_or_default(),
+            auto_enable_new_models: object
+                .get("autoEnableNewModels")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         }
     }
 
@@ -518,6 +524,7 @@ impl ModelRules {
             // 任何一次写规则都会把那个键的数据整份抹掉。
             "capabilities": self.capabilities.iter().map(CapabilityOverride::to_value).collect::<Vec<_>>(),
             "seeded": self.seeded,
+            "autoEnableNewModels": self.auto_enable_new_models,
         })
     }
 
@@ -797,4 +804,27 @@ pub fn custom_models_for(provider: &str) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod auto_enable_tests {
+    use super::*;
+
+    #[test]
+    fn auto_enable_new_models_defaults_to_false_and_roundtrips() {
+        let empty = Map::new();
+        let rules = ModelRules::from_raw(&empty);
+        assert!(!rules.auto_enable_new_models);
+
+        let mut raw = Map::new();
+        raw.insert(
+            KEY_MODEL_RULES.to_string(),
+            json!({ "autoEnableNewModels": true }),
+        );
+        let parsed = ModelRules::from_raw(&raw);
+        assert!(parsed.auto_enable_new_models);
+
+        let serialized = parsed.to_value();
+        assert_eq!(serialized.get("autoEnableNewModels"), Some(&json!(true)));
+    }
 }

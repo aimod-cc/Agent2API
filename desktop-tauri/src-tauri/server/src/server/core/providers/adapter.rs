@@ -2676,7 +2676,63 @@ pub async fn refresh_implemented(store: &AccountStore) -> Vec<Value> {
     // 可见性种子必须在**刷新之后**再跑一次：远程清单一落地，「上游说有但官方
     // 不展示」的那批 id 才第一次出现（缓存恢复时它们可能还不存在）。
     seed_hidden_visibility_defaults();
+    seed_refreshed_catalog_auto_enable(&results);
     results
+}
+
+fn seed_catalog_auto_enable_migration() {
+    let mut entries: Vec<(String, Vec<String>)> = Vec::new();
+    for provider in super::executable_provider_ids() {
+        // 只对已有远程缓存时间戳的提供商做历史保留迁移，避免全新安装时把内置兜底列表标成已见过。
+        if super::catalog::refresh_meta_for_provider(&provider).1 == 0 {
+            continue;
+        }
+        let Some(adapter) = adapter_by_id(&provider) else { continue };
+        let ids: Vec<String> = adapter
+            .list_models()
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !ids.is_empty() {
+            entries.push((provider, ids));
+        }
+    }
+    if let Some(summary) = crate::server::core::model_rules::migrate_catalog_auto_enable(&entries) {
+        crate::server::logging::log("[Models]", &summary);
+    }
+}
+
+fn seed_refreshed_catalog_auto_enable(results: &[Value]) {
+    for row in results {
+        if row.get("status").and_then(Value::as_str) != Some("refreshed") {
+            continue;
+        }
+        let Some(provider) = row.get("provider").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(adapter) = adapter_by_id(provider) else { continue };
+        let ids: Vec<String> = adapter
+            .list_models()
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        if let Some(summary) = crate::server::core::model_rules::seed_new_catalog_models_disabled(
+            provider,
+            &crate::server::core::providers::label_of(provider),
+            &ids,
+        ) {
+            crate::server::logging::log("[Models]", &summary);
+        }
+    }
 }
 
 /// 缓存装入后的目录预热与规则种子。插件缓存由装配时的 `set_defaults` 恢复，
@@ -2691,6 +2747,7 @@ pub fn restore_cached_catalogs() {
     // 启动这一刻手里是缓存恢复的清单（或内置兜底）：可见性种子要跟着就位，
     // 否则「重启后不可见模型又变成可用了」。
     seed_hidden_visibility_defaults();
+    seed_catalog_auto_enable_migration();
 }
 
 /// **手动**刷新模型清单：只刷「支持刷新」的家，且强制绕过缓存。
@@ -2761,6 +2818,7 @@ pub async fn refresh_implemented_forced(
     seed_current_cline_defaults();
     // 手动刷新落地的新清单里可能第一次出现「不可见」的条目，种子要跟上
     seed_hidden_visibility_defaults();
+    seed_refreshed_catalog_auto_enable(&results);
     results
 }
 

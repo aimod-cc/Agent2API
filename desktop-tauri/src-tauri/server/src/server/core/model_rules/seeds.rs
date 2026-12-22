@@ -179,3 +179,96 @@ pub fn seed_hidden_disabled(
         disabled.join(", ")
     ))
 }
+
+
+const CATALOG_AUTO_ENABLE_MIGRATION: &str = "migration:catalog-auto-enable-v1";
+
+/// 一次性兼容迁移：将升级前已经存在于本地缓存目录里的模型标记为已见过（`seen:<provider>:<id>`），
+/// 不改动它们的启停状态；此后任何新发现的模型才按 `auto_enable_new_models`（默认关闭）策略处理。
+pub fn migrate_catalog_auto_enable(entries: &[(String, Vec<String>)]) -> Option<String> {
+    let marked = super::mutations::mutate(|rules| {
+        if rules
+            .seeded
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(CATALOG_AUTO_ENABLE_MIGRATION))
+        {
+            return Ok(0usize);
+        }
+        let mut count = 0usize;
+        for (provider, ids) in entries {
+            let provider = provider.trim();
+            if provider.is_empty() {
+                continue;
+            }
+            for raw_id in ids {
+                let id = raw_id.trim();
+                if id.is_empty() {
+                    continue;
+                }
+                let key = format!("seen:{provider}:{id}");
+                if !rules
+                    .seeded
+                    .iter()
+                    .any(|item| item.eq_ignore_ascii_case(&key))
+                {
+                    rules.seeded.push(key);
+                    count += 1;
+                }
+            }
+        }
+        rules.seeded.push(CATALOG_AUTO_ENABLE_MIGRATION.to_string());
+        Ok(count)
+    })
+    .ok()?;
+    if marked == 0 {
+        return None;
+    }
+    Some(format!(
+        "🧩 模型默认策略迁移: 已保留 {marked} 个历史已发现模型的当前启停状态"
+    ))
+}
+
+/// 目录刷新落地后登记新发现的模型：
+/// - 若 `auto_enable_new_models == false`（默认），首次见到的模型自动禁用，由用户按需启用；
+/// - 若 `auto_enable_new_models == true`，首次见到的模型保持启用，但同样登记 `seen:` 以防后续重复处理。
+pub fn seed_new_catalog_models_disabled(
+    provider: &str,
+    label: &str,
+    ids: &[String],
+) -> Option<String> {
+    let provider = provider.trim();
+    if provider.is_empty() || ids.is_empty() {
+        return None;
+    }
+    let disabled = super::mutations::mutate(|rules| {
+        let mut disabled = Vec::new();
+        for raw_id in ids {
+            let id = raw_id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let key = format!("seen:{provider}:{id}");
+            if rules
+                .seeded
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&key))
+            {
+                continue;
+            }
+            rules.seeded.push(key);
+            if !rules.auto_enable_new_models && !rules.is_disabled(provider, id) {
+                set_membership(&mut rules.disabled, Some(provider), id, true);
+                disabled.push(id.to_string());
+            }
+        }
+        Ok(disabled)
+    })
+    .ok()?;
+    if disabled.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "🧩 {label} 新发现 {} 个模型，已按默认关闭策略停用（可在模型管理中按需开启）",
+        disabled.len()
+    ))
+}

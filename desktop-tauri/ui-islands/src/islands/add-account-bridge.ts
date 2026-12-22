@@ -195,6 +195,16 @@ export type SharedWindow = {
     onLoginProgress?: (callback: (progress: LoginProgress) => void) => (() => void) | void
     cancelLogin?(state?: string): Promise<unknown>
     readLocalDesktopCredentials?: (provider: string) => Promise<{ content?: string; fileName?: string }>
+    getModelManage?: () => Promise<import('./models-custom-source').ManageView | null | undefined>
+    refreshModels?: (payload: { accounts: Record<string, string>; providers: string[] }) => Promise<unknown>
+    setModelStatesBatch?: (payload: {
+      provider: string
+      items: Array<{ id: string; enabled: boolean }>
+    }) => Promise<unknown>
+    setAutoEnableNewModels?: (enabled: boolean) => Promise<{ autoEnableNewModels?: boolean } | null | undefined>
+  }
+  wbModelsCustom?: {
+    addModels?: (id: string, modelIds: readonly unknown[]) => Promise<number>
   }
   wbApp?: {
     toast?: (message: string, kind?: 'err' | 'ok' | 'warn') => void
@@ -585,7 +595,21 @@ export function closeAddModals(): void {
   shared().wbAddAccountModal?.close?.()
 }
 
-/** 添加成功后统一收尾：关窗、刷新列表、提示；如果是该提供商的首个账号，自动弹出获取模型窗口 */
+const configuredModelProviders = new Set<string>()
+
+/** 记录本次添加流程中用户已在「模型列表」分栏配置过模型，添加完成后不再强制弹获取模型窗 */
+export function markProviderModelsConfigured(provider: string): void {
+  const id = String(provider || '').trim()
+  if (id) configuredModelProviders.add(id)
+}
+
+export function consumeProviderModelsConfigured(provider: string): boolean {
+  const id = String(provider || '').trim()
+  if (!id) return false
+  return configuredModelProviders.delete(id)
+}
+
+/** 添加成功后统一收尾：关窗、刷新列表、提示；如果是该提供商的首个账号且未在弹窗内配置过模型，自动弹出获取模型窗口 */
 export async function afterAdd(name: string, label: string, result?: unknown, providerId?: string): Promise<void> {
   const resultObj = resultRecord(result)
   const accountObj = resultRecord(resultObj?.account)
@@ -594,12 +618,13 @@ export async function afterAdd(name: string, label: string, result?: unknown, pr
     || (typeof accountObj?.provider === 'string' ? accountObj.provider : '')
     || (typeof sessionObj?.provider === 'string' ? sessionObj.provider : '')
   const wasFirstAccount = Boolean(resolvedProvider) && accountCountOf(resolvedProvider) === 0
+  const modelsAlreadyConfigured = consumeProviderModelsConfigured(resolvedProvider)
   closeAddModals()
   await shared().wbApp?.refresh?.()
   const added = t('✅ {label}账号已添加{name}', { label, name: name ? `：${name}` : '' })
   const notice = accountImportNotice(result)
   toast(notice ? `${added}\n${t(notice.text)}` : added, notice?.warning ? 'warn' : 'ok')
-  if (wasFirstAccount && resolvedProvider) {
+  if (wasFirstAccount && resolvedProvider && !modelsAlreadyConfigured) {
     shared().wbModelsFetchModal?.open?.({
       providerId: resolvedProvider,
       custom: false,

@@ -404,6 +404,8 @@ const BRIDGE_JS: &str = r#"
     getTitleRoutes: () => call('GET', '/api/models/title-routes'),
     saveTitleRoutes: payload => call('PUT', '/api/models/title-routes', payload),
     setModelState: payload => call('POST', '/api/models/state', payload),
+    setModelStatesBatch: payload => call('POST', '/api/models/state/batch', payload),
+    setAutoEnableNewModels: enabled => call('POST', '/api/models/auto-enable', { autoEnableNewModels: Boolean(enabled) }),
     addModelMapping: (alias, target, provider, reasoning, enabled, create, ownedBy) => call('POST', '/api/models/mappings', {
       alias, target, provider,
       ...(reasoning === undefined ? {} : { reasoning }),

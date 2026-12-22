@@ -2078,6 +2078,8 @@ pub fn shim_js() -> &'static str {
     getTitleRoutes: function () { return call('GET', '/api/models/title-routes'); },
     saveTitleRoutes: function (payload) { return call('PUT', '/api/models/title-routes', payload); },
     setModelState: function (payload) { return call('POST', '/api/models/state', payload); },
+    setModelStatesBatch: function (payload) { return call('POST', '/api/models/state/batch', payload); },
+    setAutoEnableNewModels: function (enabled) { return call('POST', '/api/models/auto-enable', { autoEnableNewModels: Boolean(enabled) }); },
     // 第 4 / 第 5 个参数（思考等级 / 映射开关）都按「有没有传」决定是否进请求体：
     // 后端按「请求体里有没有这个键」区分三态，undefined 的键不会进 JSON
     addModelMapping: function (alias, target, provider, reasoning, enabled, create, ownedBy) {

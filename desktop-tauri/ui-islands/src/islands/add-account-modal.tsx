@@ -47,6 +47,7 @@ import {
   AddAccountForwardingPane, AddAccountLimiterPane, AddAccountNetworkPane, AddAccountQueryPane,
   AddAccountSettingsProvider, useAddAccountSettings, type AddPaneId,
 } from './add-account-settings'
+import { AddAccountModelsPane } from './add-account-models-pane'
 import { AccountSettingsIcon } from './accounts-settings-fields'
 import { providerFeatures } from './accounts-features'
 import { isOpencodeZenProvider } from './accounts-domain'
@@ -198,8 +199,8 @@ function AddAccountFormContent({
   const effectiveProvider = state.providerHint || state.provider
 
   const panes: AddPaneId[] = supportsUsage
-    ? ['basic', 'forwarding', 'query', 'limiter', 'network']
-    : ['basic', 'forwarding', 'limiter', 'network']
+    ? ['basic', 'models', 'forwarding', 'query', 'limiter', 'network']
+    : ['basic', 'models', 'forwarding', 'limiter', 'network']
 
   const paneInfo: Record<AddPaneId, { title: string; description: string; icon: string }> = {
     basic: {
@@ -208,6 +209,15 @@ function AddAccountFormContent({
         ? (customMode === 'create' ? t('按分组填写连接参数与账号凭证，右侧可实时预览完整请求地址。') : t('查看所属站点信息，填写当前账号的 API Key 与备注名。'))
         : t('选择登录方式并填写对应凭证。'),
       icon: 'key',
+    },
+    models: {
+      title: t('模型列表'),
+      description: isCustom
+        ? (customMode === 'create'
+          ? t('使用当前连接参数拉取或手动添加模型，创建时会一并保存。')
+          : t('查看该提供商已有模型，也可拉取上游新模型并选择导入。'))
+        : t('管理该提供商的模型启用状态；新发现模型默认不自动启用，可按需勾选。'),
+      icon: 'gateway',
     },
     forwarding: {
       title: t('转发行为'),
@@ -293,7 +303,15 @@ function AddAccountFormContent({
                 <AccountSettingsIcon name={isCustom ? 'agent' : 'accounts'} size={14} />
                 {isCustom ? (customLabel || t('自定义 API')) : providerLabel}
               </strong>
-              <p>{isCustom && customMode === 'create' ? t('创建后会继续提示获取模型') : t('所有设置会在保存时一并生效')}</p>
+              <p>
+                {isCustom && customMode === 'create'
+                  ? (settings.customModelIds.length > 0
+                    ? t('已预选 {n} 个模型，创建时一并保存', { n: settings.customModelIds.length })
+                    : t('可在「模型列表」中预先拉取或添加模型'))
+                  : (settings.modelsConfigured
+                    ? t('模型与账号设置会在保存时一并生效')
+                    : t('所有设置会在保存时一并生效'))}
+              </p>
             </div>
           </Sidebar>
           <div className='acct-dlg-main'>
@@ -304,7 +322,11 @@ function AddAccountFormContent({
               </div>
               <span className='acct-dlg-scope'>
                 <AccountSettingsIcon name='sliders' size={13} />
-                {activePane === 'basic' ? t('必填项与凭证') : t('账号初始设置')}
+                {activePane === 'basic'
+                  ? t('必填项与凭证')
+                  : activePane === 'models'
+                    ? t('提供商级模型列表')
+                    : t('账号初始设置')}
               </span>
             </div>
             <div ref={paneScroll} className='acct-dlg-scroll' aria-busy={proxy.busy}>
@@ -320,6 +342,15 @@ function AddAccountFormContent({
                     footerHost={formFootHost}
                   />
                 </div>
+                {activePane === 'models' ? (
+                  <AddAccountModelsPane
+                    isCustom={isCustom}
+                    customMode={customMode}
+                    provider={effectiveProvider}
+                    providerLabel={isCustom ? (customLabel || t('自定义提供商')) : providerLabel}
+                    busy={proxy.busy}
+                  />
+                ) : null}
                 {activePane === 'forwarding' ? (
                   <AddAccountForwardingPane concDefault={concDefault} uaEditable={uaEditable} busy={proxy.busy} />
                 ) : null}

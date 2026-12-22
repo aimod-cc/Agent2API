@@ -785,6 +785,7 @@ pub fn manage_view(store: &AccountStore) -> Value {
         "mappings": mappings,
         "providers": providers,
         "reasoningLevels": model_rules::REASONING_LEVELS,
+        "autoEnableNewModels": rules.auto_enable_new_models,
         // models.dev 元数据的当前状态（`builtin` / `cache` / `network` + 生成
         // 时刻 + 条数）。它服务的是「这份档位/能力是什么时候的数据」这个问题 ——
         // 界面上那些档位来自哪一份、新不新，只能由这里回答。
