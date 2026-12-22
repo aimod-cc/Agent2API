@@ -89,7 +89,8 @@ impl UsageSniffer {
 
     fn finish(&mut self, telemetry: &RequestTelemetry) {
         if self.line_bytes > 0 { self.consume_line(telemetry); }
-        if !self.skipping_event { self.consume_data(telemetry, false); }
+        // 流已到达 EOF，末尾缓冲事件即完整边界；避免上游 `[DONE]` 缺少尾部空行时被误判为未结束。
+        if !self.skipping_event { self.consume_data(telemetry, true); }
         self.line.clear();
         self.data.clear();
         self.line_bytes = 0;
@@ -564,7 +565,7 @@ impl Stream for RpcStream {
                             this.finish_with_error("辅助程序流缺少真实 [DONE]，未补成功终态");
                             continue;
                         }
-                        this.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+                        this.pending.push_back(Bytes::from_static(b"\n\ndata: [DONE]\n\n"));
                     }
                     this.ended = true;
                 }
@@ -707,5 +708,41 @@ mod tests {
         let parsed2 = frame_failure(&explicit);
         assert_eq!(parsed2.status_code, 403);
         assert_eq!(parsed2.code.as_deref(), Some("antigravity_verification_required"));
+    }
+
+    #[test]
+    fn usage_sniffer_marks_done_when_eof_lacks_trailing_blank_line() {
+        for payload in [
+            b"data: {\"choices\":[]}\n\ndata: [DONE]".as_slice(),
+            b"data: {\"choices\":[]}\n\ndata: [DONE]\n".as_slice(),
+            b"data: {\"choices\":[]}\n\ndata: [DONE]\r\n".as_slice(),
+            b"data: {\"choices\":[]}\n\ndata:[DONE]".as_slice(),
+        ] {
+            let telemetry = RequestTelemetry::new();
+            let mut sniffer = UsageSniffer::default();
+            sniffer.feed(payload, &telemetry);
+            sniffer.finish(&telemetry);
+            assert!(sniffer.done, "EOF 处应识别无尾空行的 [DONE]: {:?}", String::from_utf8_lossy(payload));
+        }
+
+        // 跨分片且无尾部换行同样应识别为已完成
+        let telemetry = RequestTelemetry::new();
+        let mut chunked = UsageSniffer::default();
+        chunked.feed(b"data: {\"choices\":[]}\n\ndata: [DO", &telemetry);
+        chunked.feed(b"NE]", &telemetry);
+        chunked.finish(&telemetry);
+        assert!(chunked.done, "跨分片的无尾换行 [DONE] 在 EOF 应标记 done");
+
+        // 未发送 [DONE] 或仅在 JSON 正文中包含字面量时，不应误判为已完成
+        for payload in [
+            b"data: {\"choices\":[]}\n\n".as_slice(),
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"data: [DONE]\"}}]}\n\n".as_slice(),
+        ] {
+            let telemetry = RequestTelemetry::new();
+            let mut sniffer = UsageSniffer::default();
+            sniffer.feed(payload, &telemetry);
+            sniffer.finish(&telemetry);
+            assert!(!sniffer.done, "缺少真实 [DONE] 时不应标记 done: {:?}", String::from_utf8_lossy(payload));
+        }
     }
 }
