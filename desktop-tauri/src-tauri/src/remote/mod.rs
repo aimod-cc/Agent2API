@@ -70,6 +70,7 @@ where
                     | "update_install_preflight"
                     | "open_update_download_dir"
                     | "pick_desktop_client"
+                    | "read_local_desktop_credentials"
                     | "pick_agent_config_file"
                     | "pick_folder"
                     | "sync_branding_title"

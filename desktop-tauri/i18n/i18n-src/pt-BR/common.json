@@ -1700,5 +1700,10 @@
   "当前版本服务端暂不支持修改管理员账号": "Esta versão do servidor ainda não oferece suporte à alteração do usuário administrador",
   "✅ 管理员账号已修改为「{name}」，其他设备的登录已失效": "✅ Usuário administrador alterado para \"{name}\"; sessões em outros dispositivos foram revogadas",
   "查看或修改管理员账号名、修改登录密码，或查看忘记密码后的重置说明": "Veja ou altere o usuário administrador, atualize a senha de login ou consulte as instruções de redefinição de senha",
-  "连续登录失败自动封禁来源 IP（支持递增封禁、拦截范围与手动封禁/解封）": "Bloqueia automaticamente IPs de origem após falhas repetidas de login (suporta bloqueio progressivo, escopo e bloqueio/desbloqueio manual)"
+  "连续登录失败自动封禁来源 IP（支持递增封禁、拦截范围与手动封禁/解封）": "Bloqueia automaticamente IPs de origem após falhas repetidas de login (suporta bloqueio progressivo, escopo e bloqueio/desbloqueio manual)",
+  "当前客户端不支持读取本机客户端登录态": "Este cliente não suporta a leitura do estado de login do cliente local",
+  "未读取到有效的本机客户端登录态": "Nenhum estado de login válido do cliente local foi encontrado",
+  "读取当前电脑上已登录的客户端账号快照，并导入到远端网关保存。请先在这台电脑的客户端完成登录。": "Lê um snapshot único da conta conectada no cliente deste computador e importa para o gateway remoto. Faça login primeiro no cliente deste computador.",
+  "将读取当前电脑的客户端登录态": "Lerá o estado de login do cliente deste computador",
+  "当前处于远端模式，将直接从这台电脑读取已登录客户端的一次性登录快照，并上传到远端网关保存。": "No modo remoto, um snapshot único de login é lido diretamente do cliente conectado neste computador e enviado para ser salvo no gateway remoto."
 }

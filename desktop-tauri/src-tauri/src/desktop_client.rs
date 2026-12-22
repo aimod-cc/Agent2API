@@ -80,3 +80,30 @@ pub async fn pick_bun_executable(
     .await
     .map_err(|_| "选择 Bun 文件未完成".to_string())?
 }
+
+
+/// 在桌面端本机读取一次性客户端登录态快照（供远端模式上传给远端网关导入）。
+#[tauri::command]
+pub async fn read_local_desktop_credentials(
+    app: AppHandle,
+    provider: String,
+) -> Result<Value, String> {
+    if app.get_webview_window(crate::MAIN_WINDOW_LABEL).is_none() {
+        return Err("本机登录态读取仅用于桌面主窗口".into());
+    }
+    let provider = provider.trim().to_string();
+    if provider.is_empty() {
+        return Err("缺少提供商标识".into());
+    }
+    let (content, file_name) = tauri::async_runtime::spawn_blocking(move || {
+        agent2api_server::server::core::plugin_host::read_remote_desktop_credentials_snapshot(
+            &provider,
+        )
+    })
+    .await
+    .map_err(|_| "读取本机客户端登录态未完成".to_string())??;
+    Ok(json!({
+        "content": content,
+        "fileName": file_name,
+    }))
+}

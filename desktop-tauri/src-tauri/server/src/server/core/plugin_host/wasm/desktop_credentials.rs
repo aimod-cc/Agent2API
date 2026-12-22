@@ -486,3 +486,95 @@ pub(super) fn text<'a>(
 pub(super) fn invalid() -> proto::WireError {
     proto::WireError::with_code("本机客户端登录态不可读、未登录或格式不支持，请先在官方客户端登录，或改用网页登录和手工凭据", "desktop_credentials_unavailable")
 }
+
+
+/// 支持在远端模式下由桌面客户端直接读取本机快照、再通过文件文本通道上传到远端网关的提供商。
+/// 仅纳入导入后不依赖本机实时文件的快照型提供商（如 WorkBuddy、Command Code、豆包工作、百度搭子、QuWork）。
+pub(crate) const REMOTE_SNAPSHOT_PROVIDERS: &[&str] = &[
+    "workbuddy",
+    "workbuddy-intl",
+    "commandcode",
+    "doubaowork",
+    "dumate",
+    "quwork",
+];
+
+pub(crate) fn supports_remote_snapshot(provider: &str) -> bool {
+    REMOTE_SNAPSHOT_PROVIDERS.contains(&provider)
+}
+
+fn remote_snapshot_file_name(provider: &str) -> Option<&'static str> {
+    match provider {
+        "workbuddy" => Some("workbuddy-desktop.info"),
+        "workbuddy-intl" => Some("workbuddy-desktop-ai.info"),
+        "commandcode" => Some("commandcode-auth.json"),
+        "doubaowork" => Some("doubaowork-desktop.json"),
+        "dumate" => Some("dumate-auth.json"),
+        "quwork" => Some("quwork-desktop.json"),
+        _ => None,
+    }
+}
+
+fn remote_snapshot_unavailable(provider: &str, error: proto::WireError) -> proto::WireError {
+    if error.code.as_deref() != Some("desktop_credentials_unavailable") {
+        return error;
+    }
+    let message = match provider {
+        "workbuddy" => "WorkBuddy 本机登录态不可读，请先在官方客户端登录，或改用网页登录和 JSON 导入",
+        "workbuddy-intl" => "WorkBuddy 国际版本机登录态不可读，请先在官方国际版客户端登录，或改用官方授权和 JSON 导入",
+        _ => return error,
+    };
+    proto::WireError::with_code(message, "desktop_credentials_unavailable")
+}
+
+/// 在桌面端本机读取一次性登录态快照文本，供远端模式上传给远端网关的 `account.normalize`（FileText）。
+pub(crate) fn read_remote_snapshot(provider: &str) -> Result<(String, &'static str), proto::WireError> {
+    let file_name = remote_snapshot_file_name(provider).ok_or_else(|| {
+        proto::WireError::with_code(
+            "当前提供商不支持在远端模式下导入本机客户端登录态",
+            "desktop_remote_import_unsupported",
+        )
+    })?;
+    let value = read(provider).map_err(|error| remote_snapshot_unavailable(provider, error))?;
+    let content = if provider == "doubaowork" {
+        serde_json::to_string(&value).map_err(|_| invalid())?
+    } else {
+        value["content"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(invalid)?
+    };
+    if content.trim().is_empty() || content.len() > 256 * 1024 {
+        return Err(invalid());
+    }
+    Ok((content, file_name))
+}
+
+#[cfg(test)]
+mod remote_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn remote_snapshot_allowlist_covers_snapshot_providers_only() {
+        for provider in ["workbuddy", "workbuddy-intl", "commandcode", "doubaowork", "dumate", "quwork"] {
+            assert!(supports_remote_snapshot(provider), "{provider} should be supported");
+            assert!(remote_snapshot_file_name(provider).is_some());
+        }
+        for provider in ["catpaw", "autoclaw", "autoclaw-intl", "raccoon", "kiro", "astudio", "cline-free", "unknown"] {
+            assert!(!supports_remote_snapshot(provider), "{provider} should not be supported");
+            let err = read_remote_snapshot(provider).unwrap_err();
+            assert_eq!(err.code.as_deref(), Some("desktop_remote_import_unsupported"));
+        }
+    }
+
+    #[test]
+    fn remote_snapshot_unavailable_preserves_workbuddy_guidance() {
+        let err = remote_snapshot_unavailable("workbuddy", invalid());
+        assert!(err.message.contains("WorkBuddy"));
+        let err_intl = remote_snapshot_unavailable("workbuddy-intl", invalid());
+        assert!(err_intl.message.contains("WorkBuddy 国际版"));
+        let specific = proto::WireError::with_code("custom reason", "desktop_credentials_v20_unsupported");
+        let kept = remote_snapshot_unavailable("doubaowork", specific);
+        assert_eq!(kept.message, "custom reason");
+    }
+}
