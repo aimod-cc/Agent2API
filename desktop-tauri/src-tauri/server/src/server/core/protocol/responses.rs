@@ -588,6 +588,28 @@ fn push_input_item(
             // reasoning 项里；其它出口随 strip 剥离（严格上游会拒）
             pending.stash_encrypted(item.get("encrypted_content").unwrap_or(&Value::Null));
         }
+        // Codex 多智能体使用 `agent_message` 传递子智能体上下文。
+        // 保留可读文本与图片等内容块，丢弃 `encrypted_content` 等不透明载荷；
+        // 仅在真正产出消息时结束本轮，避免纯加密项误清同一轮尚未挂载的思考上下文。
+        "agent_message" => {
+            let content = item
+                .get("content")
+                .or_else(|| item.get("message"))
+                .or_else(|| item.get("text"))
+                .unwrap_or(&Value::Null);
+            let chat_content = agent_message_to_chat(content);
+            if !content_text(&chat_content).is_empty() || content_is_structured(&chat_content) {
+                messages.push(json!({ "role": "user", "content": chat_content }));
+                pending.end_turn();
+            } else if item.get("encrypted_content").is_some()
+                || content_contains_encrypted(content)
+            {
+                logging::verbose(
+                    "[Responses]",
+                    "agent_message 仅包含加密上下文，转 Chat 上游时已跳过",
+                );
+            }
+        }
         "input_text" | "text" => {
             messages.push(json!({ "role": "user", "content": string_field(item, "text") }));
             pending.end_turn();
@@ -747,6 +769,24 @@ fn text_blocks_of(blocks: Option<&Value>) -> Option<String> {
         .collect::<Vec<_>>()
         .join("\n");
     if text.is_empty() { None } else { Some(text) }
+}
+
+fn agent_message_to_chat(content: &Value) -> Value {
+    if content.is_object() {
+        return content_to_chat(&Value::Array(vec![content.clone()]), "user");
+    }
+    content_to_chat(content, "user")
+}
+
+fn content_contains_encrypted(content: &Value) -> bool {
+    match content {
+        Value::Array(parts) => parts.iter().any(content_contains_encrypted),
+        Value::Object(object) => {
+            string_field(content, "type").eq_ignore_ascii_case("encrypted_content")
+                || object.get("content").is_some_and(content_contains_encrypted)
+        }
+        _ => false,
+    }
 }
 
 /// 工具输出拆出来的两部分（见 [`tool_output_parts`]）
@@ -2865,5 +2905,112 @@ mod tests {
         assert_eq!(messages[0]["role"], "assistant");
         assert_eq!(messages[1]["role"], "tool");
         assert_eq!(messages[1]["tool_call_id"], "call-1");
+    }
+
+    #[test]
+    fn agent_message_keeps_plaintext_and_drops_encrypted_block() {
+        let chat = chat_from_responses(&json!({
+            "model": "m",
+            "input": [{
+                "type": "agent_message",
+                "content": [
+                    { "type": "input_text", "text": "delegate this task" },
+                    { "type": "encrypted_content", "encrypted_content": "opaque" }
+                ]
+            }]
+        }))
+        .expect("conversion should succeed");
+
+        let messages = chat["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "delegate this task");
+    }
+
+    #[test]
+    fn encrypted_only_agent_message_is_not_emitted_as_empty_user() {
+        let chat = chat_from_responses(&json!({
+            "model": "m",
+            "input": [
+                {
+                    "type": "agent_message",
+                    "content": [{ "type": "encrypted_content", "encrypted_content": "opaque" }]
+                },
+                {
+                    "type": "agent_message",
+                    "encrypted_content": "opaque-top-level"
+                }
+            ]
+        }))
+        .expect("conversion should succeed");
+
+        assert!(chat["messages"].as_array().is_some_and(Vec::is_empty));
+    }
+
+    #[test]
+    fn agent_message_preserves_images_and_alternate_shapes() {
+        let chat = chat_from_responses(&json!({
+            "model": "m",
+            "input": [
+                {
+                    "type": "agent_message",
+                    "message": "from child agent"
+                },
+                {
+                    "type": "agent_message",
+                    "content": { "type": "input_text", "text": "single block" }
+                },
+                {
+                    "type": "agent_message",
+                    "content": [
+                        { "type": "encrypted_content", "encrypted_content": "opaque" },
+                        { "type": "input_image", "image_url": "https://example.com/agent.png" }
+                    ]
+                }
+            ]
+        }))
+        .expect("conversion should succeed");
+
+        let messages = chat["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "from child agent");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"], "single block");
+        assert_eq!(messages[2]["role"], "user");
+        let content = &messages[2]["content"];
+        assert_eq!(content.as_array().map(Vec::len), Some(1));
+        assert_eq!(content[0]["type"], "image_url");
+        assert_eq!(content[0]["image_url"]["url"], "https://example.com/agent.png");
+    }
+
+    #[test]
+    fn encrypted_only_agent_message_does_not_clear_pending_reasoning() {
+        let chat = chat_from_responses(&json!({
+            "model": "m",
+            "input": [
+                {
+                    "type": "reasoning",
+                    "summary": [{ "type": "summary_text", "text": "thinking" }],
+                    "encrypted_content": "opaque-reasoning"
+                },
+                {
+                    "type": "agent_message",
+                    "content": [{ "type": "encrypted_content", "encrypted_content": "opaque" }]
+                },
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{ "type": "output_text", "text": "answer" }]
+                }
+            ]
+        }))
+        .expect("conversion should succeed");
+
+        let messages = chat["messages"].as_array().expect("messages array");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[0]["reasoning_content"], "thinking");
+        assert_eq!(messages[0]["_wb_encrypted_content"], "opaque-reasoning");
     }
 }
