@@ -1636,5 +1636,6 @@
   "，已使用直连启动": "",
   "，已注入代理 {address}": "",
   "导出 ZIP": "Exportar ZIP",
-  "已导出插件包「{name}」": "Pacote de plugin \"{name}\" exportado"
+  "已导出插件包「{name}」": "Pacote de plugin \"{name}\" exportado",
+  "新版本新增了权限，请单独点击更新确认": "A nova versão solicita permissões adicionais; atualize individualmente para confirmar"
 }
