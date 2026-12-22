@@ -194,6 +194,7 @@ export type SharedWindow = {
     onLoginState?: (callback: (progress: LoginProgress) => void) => (() => void) | void
     onLoginProgress?: (callback: (progress: LoginProgress) => void) => (() => void) | void
     cancelLogin?(state?: string): Promise<unknown>
+    readLocalDesktopCredentials?: (provider: string) => Promise<{ content?: string; fileName?: string }>
   }
   wbApp?: {
     toast?: (message: string, kind?: 'err' | 'ok' | 'warn') => void

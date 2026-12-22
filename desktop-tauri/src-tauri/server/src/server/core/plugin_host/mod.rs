@@ -968,3 +968,16 @@ impl HostStatus {
         }
     }
 }
+
+
+/// 判断提供商是否支持桌面端在远端模式下读取本机登录快照并上传到远端网关。
+pub fn supports_remote_desktop_credentials_snapshot(provider: &str) -> bool {
+    wasm::desktop_credentials::supports_remote_snapshot(provider)
+}
+
+/// 读取当前桌面端机器上指定提供商的一次性客户端登录快照文本，供远端模式提交给远端网关。
+pub fn read_remote_desktop_credentials_snapshot(
+    provider: &str,
+) -> Result<(String, &'static str), String> {
+    wasm::desktop_credentials::read_remote_snapshot(provider).map_err(|error| error.message)
+}

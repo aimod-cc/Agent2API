@@ -628,6 +628,7 @@ const BRIDGE_JS: &str = r#"
     pickAgentConfigFile: defaultPath => invoke('pick_agent_config_file', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
     pickDesktopClient: defaultPath => invoke('pick_desktop_client', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
     pickBunExecutable: defaultPath => invoke('pick_bun_executable', { defaultPath: defaultPath == null ? null : String(defaultPath) }),
+    readLocalDesktopCredentials: provider => invoke('read_local_desktop_credentials', { provider: String(provider || '') }),
 
     // ── 积分 / 签到 ──
     getUsage: () => call('GET', '/api/usage'),

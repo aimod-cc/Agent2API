@@ -31,6 +31,7 @@ import {
   type CredentialUploadItem,
 } from '../../../ui-shared/plugin-credential-file'
 import { ZcodeSwitchImportPanel } from './add-zcode-switch-import'
+import { buildRemoteLocalDesktopPayload, canImportRemoteLocalDesktop, filterDynamicLoginMethods } from './remote-desktop-import'
 import {
   buildCredentialAccountPayload, finalizeBatchImport, isProviderFirstAccount,
   resolveBatchImportItems, runCredentialBatchImport,
@@ -273,8 +274,13 @@ export function DynamicProviderBlock({
         const locale = window.wbI18n?.locale() || 'zh-CN'
         const result = await accountRequest('GET', `/api/session/login/methods?provider=${encodeURIComponent(provider)}&locale=${encodeURIComponent(locale)}`)
         const parsed = parseMethods(result, provider)
-        if (isRemoteServer) parsed.methods = parsed.methods.filter(method => !method.localOnly)
-        if (!isDesktop) parsed.methods = parsed.methods.filter(method => !method.desktopOnly)
+        parsed.methods = filterDynamicLoginMethods(parsed.methods, {
+          isRemoteServer,
+          isDesktop,
+          provider,
+          platform: shared().workbuddyDesktop?.platform,
+          hasRemoteLocalDesktopReader: typeof shared().workbuddyDesktop?.readLocalDesktopCredentials === 'function',
+        })
         accept(parsed)
       } catch (failure) {
         if (!current) return
@@ -630,21 +636,45 @@ export function DynamicProviderBlock({
           }
         }
       } else if (method.type === 'desktop') {
-        payload = {
-          provider,
-          proxy: proxyPayload,
-          ...(remark ? { name: remark } : {}),
-          ...settingsResult.payload,
-          importDesktop: true,
+        if (isRemoteServer) {
+          const reader = shared().workbuddyDesktop?.readLocalDesktopCredentials
+          if (typeof reader !== 'function') {
+            throw new Error(t('当前客户端不支持读取本机客户端登录态'))
+          }
+          savingRef.current = true
+          setSaving(true)
+          proxy.setBusy(true)
+          setError('')
+          setBatchFailures([])
+          const localSnapshot = await reader(provider)
+          if (!alive.current) return
+          payload = buildRemoteLocalDesktopPayload({
+            provider,
+            snapshot: localSnapshot,
+            proxyPayload,
+            remark: remark || undefined,
+            settingsPayload: settingsResult.payload,
+            emptyErrorMessage: t('未读取到有效的本机客户端登录态'),
+          })
+        } else {
+          payload = {
+            provider,
+            proxy: proxyPayload,
+            ...(remark ? { name: remark } : {}),
+            ...settingsResult.payload,
+            importDesktop: true,
+          }
         }
       } else {
         throw new Error(t('此登录方式需要由共享登录桥发起'))
       }
-      savingRef.current = true
-      setSaving(true)
-      proxy.setBusy(true)
-      setError('')
-      setBatchFailures([])
+      if (!savingRef.current) {
+        savingRef.current = true
+        setSaving(true)
+        proxy.setBusy(true)
+        setError('')
+        setBatchFailures([])
+      }
       // API 方法必须进入 account.normalize，不能把 Key/Token 交给 OAuth start。
       const rawResult = await postAccount(payload)
       const normalized = normalizeLoginResult(rawResult)
@@ -835,7 +865,19 @@ export function DynamicProviderBlock({
       : plannedAccountCount > 1
         ? t('批量导入 {count} 个账号', { count: plannedAccountCount })
         : t('添加账号')
-  const instructions = mergeLoginInstructions(methodsState.instructions, progress.managedLogin ? '' : method?.instructions,
+  const isRemoteLocalDesktop = Boolean(
+    isRemoteServer
+    && method?.type === 'desktop'
+    && canImportRemoteLocalDesktop(
+      provider,
+      shared().workbuddyDesktop?.platform,
+      typeof shared().workbuddyDesktop?.readLocalDesktopCredentials === 'function',
+    ),
+  )
+  const methodInstructions = isRemoteLocalDesktop
+    ? t('读取当前电脑上已登录的客户端账号快照，并导入到远端网关保存。请先在这台电脑的客户端完成登录。')
+    : method?.instructions
+  const instructions = mergeLoginInstructions(methodsState.instructions, progress.managedLogin ? '' : methodInstructions,
     method?.browserMode === 'plugin' && !method.embeddedOnly ? pluginBrowserInstructions(provider) : '',
     loginText(progress.instructions), loginText(progress.hint), loginText(loginView.hint))
   const proxyLocked = locked || loginView.waiting
@@ -916,10 +958,15 @@ export function DynamicProviderBlock({
     {progress.userCode ? <p className='plugin-login-local-scope'>{t('设备授权码：{code}', { code: progress.userCode })}</p> : null}
 
     {method && methodsState.phase !== 'loading' ? <section className='plugin-login-content'>
-      {method.localOnly && !method.desktopOnly && !method.embeddedOnly ? <Alert variant='warning'>
-        <AlertTitle>{t('需要网关本机环境')}</AlertTitle>
-        <AlertDescription>{t('“本机”指运行网关的机器，不是打开面板的电脑。远程浏览器也可以发起，但网关本机可能需要安装客户端并已登录；是否可用由网关返回结果决定。')}</AlertDescription>
-      </Alert> : null}
+      {method.localOnly && !method.desktopOnly && !method.embeddedOnly ? (
+        isRemoteLocalDesktop ? <Alert>
+          <AlertTitle>{t('将读取当前电脑的客户端登录态')}</AlertTitle>
+          <AlertDescription>{t('当前处于远端模式，将直接从这台电脑读取已登录客户端的一次性登录快照，并上传到远端网关保存。')}</AlertDescription>
+        </Alert> : <Alert variant='warning'>
+          <AlertTitle>{t('需要网关本机环境')}</AlertTitle>
+          <AlertDescription>{t('“本机”指运行网关的机器，不是打开面板的电脑。远程浏览器也可以发起，但网关本机可能需要安装客户端并已登录；是否可用由网关返回结果决定。')}</AlertDescription>
+        </Alert>
+      ) : null}
       {resolvedPrompts.error ? <Alert variant='destructive'><AlertDescription>{resolvedPrompts.error}</AlertDescription></Alert> : null}
       {method.reason ? <Alert variant='warning'><AlertDescription>{method.reason}</AlertDescription></Alert> : null}
       <PluginLoginBrowser method={method} provider={provider} desktop={isDesktop}
