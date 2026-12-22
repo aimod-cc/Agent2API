@@ -2429,7 +2429,7 @@ impl RpcAdapter {
         let bounded = strict || self.host.options.wasm.is_some() || tool_context.is_some();
         let failure = bounded.then(|| Arc::new(std::sync::Mutex::new(None)));
         let private_failure = strict.then(|| Arc::new(std::sync::Mutex::new(None)));
-        let source = super::RpcStream::with_pending(
+        let mut source = super::RpcStream::with_pending(
             self.id,
             self.host.clone(),
             id,
@@ -2441,6 +2441,15 @@ impl RpcAdapter {
             lease,
         ).with_conversation(if stream { conversation.take() } else { None })
             .with_workbuddy(workbuddy_failure);
+        if stream && !strict && !workbuddy && tool_context.is_none() && (200..300).contains(&status) {
+            if let Err(error) = source.peek_initial_inband_error().await {
+                drop(source);
+                if telemetry.is_cancelled() {
+                    return Err(crate::server::core::upstream::cancellation::cancelled_error());
+                }
+                return Err(self.classify_inband_stream_error(error).await);
+            }
+        }
         let source: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>> = Box::pin(source);
         let has_tool_emulation = tool_context.is_some();
         let source = match tool_context {
@@ -2499,31 +2508,9 @@ impl RpcAdapter {
                     return Err(super::errors::workbuddy_stream::started(error));
                 }
                 if !strict {
-                    let status = u16::try_from(error.status_code).unwrap_or(502);
-                    let mut detail = serde_json::json!({
-                        "message": error.message,
-                        "code": error.code,
-                        "providerCode": error.code,
-                        "upstreamCode": error.upstream_code,
-                    });
-                    if let Some(meta) = &error.plugin_metadata {
-                        if let Some(reset_at) = meta.reset_at { detail["resetAt"] = Value::from(reset_at); }
-                        if let Some(scope) = &meta.credential_scope { detail["credentialScope"] = Value::String(scope.clone()); }
-                        if let Some(code) = &meta.provider_code { detail["providerCode"] = Value::String(code.clone()); }
-                    }
-                    if let Some(reset_at) = error.code.as_deref().and_then(|code| code.strip_prefix("provider_http:"))
-                        .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
-                        .and_then(|metadata| metadata["resetAt"].as_i64()) {
-                        detail["resetAt"] = Value::from(reset_at);
-                    }
-                    if let Some(secs) = error.retry_after_secs { detail["retryAfterSecs"] = Value::from(secs); }
-                    let class = self.classify_error_async(status, &detail).await;
-                    let mut classified = conversation_error(status, class, &detail);
-                    classified = classified.with_optional_code(error.upstream_code);
-                    if classified.plugin_metadata.is_none() { classified.plugin_metadata = error.plugin_metadata; }
-                    if classified.retry_after_secs.is_none() { classified.retry_after_secs = error.retry_after_secs; }
-                    classified.code = Some("plugin_response_started".into());
-                    return Err(classified);
+                    // 标记响应已开始以禁止同请求重放/换号，但保留真实错误码以便编排层执行账号冷却/降级结算。
+                    telemetry.note_transport_frame();
+                    return Err(self.classify_inband_stream_error(error).await);
                 }
                 let private = private_failure.and_then(|slot| {
                     let mut guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2551,6 +2538,52 @@ impl RpcAdapter {
         }
 
         Ok(ForwardOutcome::Stream { status, stream: Box::new(source) })
+    }
+
+    async fn classify_inband_stream_error(&self, error: GatewayError) -> GatewayError {
+        let status = u16::try_from(error.status_code).unwrap_or(502);
+        let mut detail = serde_json::json!({
+            "message": error.message,
+            "code": error.code,
+            "providerCode": error.code,
+            "upstreamCode": error.upstream_code,
+        });
+        if let Some(meta) = &error.plugin_metadata {
+            if let Some(reset_at) = meta.reset_at {
+                detail["resetAt"] = Value::from(reset_at);
+            }
+            if let Some(scope) = &meta.credential_scope {
+                detail["credentialScope"] = Value::String(scope.clone());
+            }
+            if let Some(code) = &meta.provider_code {
+                detail["providerCode"] = Value::String(code.clone());
+            }
+        }
+        if let Some(reset_at) = error
+            .code
+            .as_deref()
+            .and_then(|code| code.strip_prefix("provider_http:"))
+            .and_then(|metadata| serde_json::from_str::<Value>(metadata).ok())
+            .and_then(|metadata| metadata["resetAt"].as_i64())
+        {
+            detail["resetAt"] = Value::from(reset_at);
+        }
+        if let Some(secs) = error.retry_after_secs {
+            detail["retryAfterSecs"] = Value::from(secs);
+        }
+        let class = self.classify_error_async(status, &detail).await;
+        let mut classified = conversation_error(status, class, &detail);
+        classified = classified.with_optional_code(error.upstream_code);
+        if classified.code.is_none() {
+            classified.code = error.code;
+        }
+        if classified.plugin_metadata.is_none() {
+            classified.plugin_metadata = error.plugin_metadata;
+        }
+        if classified.retry_after_secs.is_none() {
+            classified.retry_after_secs = error.retry_after_secs;
+        }
+        classified
     }
 }
 
