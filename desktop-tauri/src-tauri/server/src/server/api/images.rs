@@ -381,14 +381,6 @@ pub async fn generations(
 ) -> Response {
     let started_at = logging::now_ms();
     let source = pipeline::request_source(&headers, key_identity, client_ip);
-    if crate::server::config::current().privacy_settings().settings.enabled {
-        let error = GatewayError::bad_request(
-            "隐私脱敏已开启，图片生成接口不支持本地脱敏，未转发",
-        )
-        .with_code("privacy_unsupported_endpoint");
-        pipeline::record_early_failure(&state, started_at, "", "", "images_generations", &source, &error);
-        return error.payload_response();
-    }
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(payload) => payload,
         Err(_) => {
@@ -426,14 +418,6 @@ pub async fn edits(
 ) -> Response {
     let started_at = logging::now_ms();
     let source = pipeline::request_source(&headers, key_identity, client_ip);
-    if crate::server::config::current().privacy_settings().settings.enabled {
-        let error = GatewayError::bad_request(
-            "隐私脱敏已开启，图片编辑接口不支持本地脱敏，未转发",
-        )
-        .with_code("privacy_unsupported_endpoint");
-        pipeline::record_early_failure(&state, started_at, "", "", "images_edits", &source, &error);
-        return error.payload_response();
-    }
     let payload = match super::image_input::parse(request, &state).await {
         Ok(payload) => payload,
         Err(error) => {

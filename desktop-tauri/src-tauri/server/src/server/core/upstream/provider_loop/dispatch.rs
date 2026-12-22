@@ -146,6 +146,7 @@ pub(in super::super) async fn forward_with_providers(
         ctx.routing.group.is_some(),
     )?;
     let candidates = upstream::native_payload::filter_candidates(&ctx, candidates)?;
+    let candidates = filter_by_privacy_unsupported_endpoint(&ctx, candidates)?;
     // 候选链已是 id 空间（`route_for_forward` 的返回值，见 router 的模块头）：
     // 内置家与自定义家的 id 同列，自定义 id 直接透传给选路与分派。
     let provider_ids: Vec<&str> = candidates.iter().map(String::as_str).collect();
@@ -281,4 +282,158 @@ pub(super) fn filter_by_key_scope(
         }
     }
     Ok(kept)
+}
+
+fn privacy_unsupported_endpoint_message(ctx: &ProviderContext<'_>) -> Option<&'static str> {
+    match ctx.images {
+        Some(crate::server::core::providers::images::ImageOperation::Generate) => {
+            Some("隐私脱敏已开启，图片生成接口不支持本地脱敏，未转发")
+        }
+        Some(crate::server::core::providers::images::ImageOperation::Edit) => {
+            Some("隐私脱敏已开启，图片编辑接口不支持本地脱敏，未转发")
+        }
+        None if ctx.embeddings => {
+            Some("隐私脱敏已开启，嵌入（Embeddings）接口不支持本地脱敏，未转发")
+        }
+        None if ctx.rerank => {
+            Some("隐私脱敏已开启，重排（Rerank）接口不支持本地脱敏，未转发")
+        }
+        None if ctx.decision.is_some() => {
+            Some("隐私脱敏已开启，决策评估（Decisions / System One）接口不支持本地脱敏，未转发")
+        }
+        None => None,
+    }
+}
+
+fn filter_non_chat_privacy_candidates(
+    privacy: &crate::server::core::privacy::CompiledPrivacySettings,
+    unsupported_message: Option<&'static str>,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, GatewayError> {
+    let Some(message) = unsupported_message else {
+        return Ok(candidates);
+    };
+    if !privacy.settings.enabled {
+        return Ok(candidates);
+    }
+    let allowed: Vec<String> = candidates
+        .into_iter()
+        .filter(|provider| !privacy.applies_to(provider))
+        .collect();
+    if allowed.is_empty() {
+        return Err(GatewayError::bad_request(message).with_code("privacy_unsupported_endpoint"));
+    }
+    Ok(allowed)
+}
+
+fn filter_by_privacy_unsupported_endpoint(
+    ctx: &ProviderContext<'_>,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, GatewayError> {
+    filter_non_chat_privacy_candidates(
+        &ctx.privacy,
+        privacy_unsupported_endpoint_message(ctx),
+        candidates,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_non_chat_privacy_candidates;
+    use crate::server::core::privacy::{
+        CompiledPrivacySettings, PrivacyProviderMode, PrivacySettings,
+    };
+
+    const DECISION_MSG: &str =
+        "隐私脱敏已开启，决策评估（Decisions / System One）接口不支持本地脱敏，未转发";
+
+    fn compile_privacy(
+        enabled: bool,
+        provider_mode: PrivacyProviderMode,
+        providers: &[&str],
+    ) -> CompiledPrivacySettings {
+        CompiledPrivacySettings::compile(PrivacySettings {
+            enabled,
+            provider_mode,
+            providers: providers.iter().map(|id| (*id).to_string()).collect(),
+            ..PrivacySettings::default()
+        })
+        .expect("测试隐私配置应有效")
+    }
+
+    #[test]
+    fn exclude_mode_filters_to_excluded_providers() {
+        let privacy = compile_privacy(true, PrivacyProviderMode::Exclude, &["typesafe"]);
+
+        let allowed = filter_non_chat_privacy_candidates(
+            &privacy,
+            Some(DECISION_MSG),
+            vec!["typesafe".to_string()],
+        )
+        .expect("排除脱敏的提供商应放行");
+        assert_eq!(allowed, vec!["typesafe"]);
+
+        let mixed = filter_non_chat_privacy_candidates(
+            &privacy,
+            Some(DECISION_MSG),
+            vec!["openai".to_string(), "typesafe".to_string()],
+        )
+        .expect("混合候选应只保留排除脱敏的提供商");
+        assert_eq!(mixed, vec!["typesafe"]);
+
+        let err = filter_non_chat_privacy_candidates(
+            &privacy,
+            Some(DECISION_MSG),
+            vec!["openai".to_string()],
+        )
+        .expect_err("全部启用脱敏的候选应被拒绝");
+        assert_eq!(err.status_code, 400);
+        assert_eq!(err.code.as_deref(), Some("privacy_unsupported_endpoint"));
+    }
+
+    #[test]
+    fn include_mode_filters_to_unlisted_providers() {
+        let privacy = compile_privacy(true, PrivacyProviderMode::Include, &["openai"]);
+
+        let allowed = filter_non_chat_privacy_candidates(
+            &privacy,
+            Some(DECISION_MSG),
+            vec!["typesafe".to_string()],
+        )
+        .expect("未纳入脱敏名单的提供商应放行");
+        assert_eq!(allowed, vec!["typesafe"]);
+
+        let err = filter_non_chat_privacy_candidates(
+            &privacy,
+            Some(DECISION_MSG),
+            vec!["openai".to_string()],
+        )
+        .expect_err("纳入脱敏名单的提供商应被拒绝");
+        assert_eq!(err.status_code, 400);
+        assert_eq!(err.code.as_deref(), Some("privacy_unsupported_endpoint"));
+    }
+
+    #[test]
+    fn disabled_privacy_keeps_all_candidates() {
+        let privacy = compile_privacy(false, PrivacyProviderMode::Exclude, &[]);
+        let kept = filter_non_chat_privacy_candidates(
+            &privacy,
+            Some(DECISION_MSG),
+            vec!["openai".to_string(), "typesafe".to_string()],
+        )
+        .expect("关闭脱敏时应原样放行");
+        assert_eq!(kept, vec!["openai", "typesafe"]);
+    }
+
+    #[test]
+    fn chat_endpoint_keeps_all_candidates_when_privacy_enabled() {
+        let privacy = compile_privacy(true, PrivacyProviderMode::Exclude, &[]);
+        let kept = filter_non_chat_privacy_candidates(
+            &privacy,
+            None,
+            vec!["openai".to_string(), "typesafe".to_string()],
+        )
+        .expect("对话类接口应原样放行");
+        assert_eq!(kept, vec!["openai", "typesafe"]);
+    }
 }

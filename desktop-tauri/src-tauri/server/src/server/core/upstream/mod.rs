@@ -606,30 +606,6 @@ impl UpstreamService {
         let config = crate::server::config::current();
         let sanitize = config.sanitize_settings();
         let privacy = config.privacy_settings();
-        if images.is_some() && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，图片生成与编辑接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
-        if embeddings && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，嵌入（Embeddings）接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
-        if rerank && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，重排（Rerank）接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
-        if decision.is_some() && privacy.settings.enabled {
-            return Err(GatewayError::bad_request(
-                "隐私脱敏已开启，决策评估（Decisions / System One）接口不支持本地脱敏，未转发",
-            )
-            .with_code("privacy_unsupported_endpoint"));
-        }
         if privacy.settings.enabled
             && privacy.settings.ephemeral_placeholders
             && native.as_ref().is_some_and(|n| {
