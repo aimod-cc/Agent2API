@@ -1,0 +1,216 @@
+// @vitest-environment happy-dom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { bindColumnGrips, tableLayoutStyle, tableMinWidth } from './accounts-columns'
+
+const REPO_ROOT = resolve(import.meta.dirname, '../../..')
+const TABLE_COLUMNS_JS = readFileSync(resolve(REPO_ROOT, 'ui/table-columns.js'), 'utf-8')
+const PAGE_ACCOUNTS_CSS = readFileSync(resolve(REPO_ROOT, 'ui/css/page-accounts-table.css'), 'utf-8')
+
+function loadTableColumnsScript(): void {
+  window.eval(TABLE_COLUMNS_JS)
+}
+
+describe('models table resize minWidth enforcement (#1091)', () => {
+  beforeEach(() => {
+    document.body.innerHTML = ''
+    localStorage.clear()
+    delete (window as unknown as Record<string, unknown>).wbTableColumns
+    delete (window as unknown as Record<string, unknown>).wbModelsPanel
+    ;(window as unknown as Record<string, unknown>).wbI18n = { t: (s: string) => s }
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    localStorage.clear()
+  })
+
+  it('never compresses non-dragged columns below minWidth and grows table width when overflowing', () => {
+    const visibleKeys = ['check', 'model', 'rate', 'pricing', 'spec', 'alias', 'act']
+    const minByKey: Record<string, number> = {
+      check: 38,
+      model: 168,
+      rate: 64,
+      pricing: 110,
+      spec: 126,
+      alias: 260,
+      act: 168,
+    }
+
+    document.body.innerHTML = `
+      <div class="page" data-page="gateway">
+        <div class="models-table-wrap">
+          <table class="models-table">
+            <colgroup>
+              ${visibleKeys.map(key => `<col data-col="${key}" />`).join('')}
+            </colgroup>
+            <thead>
+              <tr>
+                ${visibleKeys.map(key => `<th data-col="${key}">${key}</th>`).join('')}
+              </tr>
+            </thead>
+          </table>
+        </div>
+      </div>
+    `
+    const wrap = document.querySelector<HTMLElement>('.models-table-wrap')!
+    Object.defineProperty(wrap, 'clientWidth', { configurable: true, value: 1100 })
+
+    ;(window as unknown as Record<string, unknown>).wbModelsPanel = {
+      visibleColumns: () => visibleKeys.map(key => ({ key })),
+    }
+
+    // Drag alias to 621px: floor sum = 38+168+64+110+126+621+168 = 1295px > 1100px
+    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ alias: 621 }))
+    loadTableColumnsScript()
+    const api = (window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns
+    api?.repaint?.('models')
+
+    const table = document.querySelector<HTMLTableElement>('table.models-table')!
+    for (const key of visibleKeys) {
+      const col = table.querySelector<HTMLTableColElement>(`col[data-col="${key}"]`)!
+      const px = parseInt(col.style.width, 10)
+      expect(px).toBeGreaterThanOrEqual(minByKey[key])
+    }
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="alias"]')!.style.width).toBe('621px')
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="act"]')!.style.width).toBe('168px')
+    expect(table.style.minWidth).toBe('1295px')
+    expect(table.style.width).toBe('1295px')
+  })
+
+  it('distributes surplus only to non-overridden non-fixed columns and keeps dragged & fixed columns exact', () => {
+    const visibleKeys = ['check', 'model', 'rate', 'pricing', 'spec', 'alias', 'act']
+    document.body.innerHTML = `
+      <div class="page" data-page="gateway">
+        <div class="models-table-wrap">
+          <table class="models-table">
+            <colgroup>
+              ${visibleKeys.map(key => `<col data-col="${key}" />`).join('')}
+            </colgroup>
+            <thead>
+              <tr>
+                ${visibleKeys.map(key => `<th data-col="${key}">${key}</th>`).join('')}
+              </tr>
+            </thead>
+          </table>
+        </div>
+      </div>
+    `
+    const wrap = document.querySelector<HTMLElement>('.models-table-wrap')!
+    Object.defineProperty(wrap, 'clientWidth', { configurable: true, value: 1349 })
+
+    ;(window as unknown as Record<string, unknown>).wbModelsPanel = {
+      visibleColumns: () => visibleKeys.map(key => ({ key })),
+    }
+
+    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ alias: 260 }))
+    loadTableColumnsScript()
+    const api = (window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns
+    api?.repaint?.('models')
+
+    const table = document.querySelector<HTMLTableElement>('table.models-table')!
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="alias"]')!.style.width).toBe('260px')
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="act"]')!.style.width).toBe('168px')
+    expect(table.style.width).toBe('1349px')
+
+    const sum = visibleKeys.reduce((acc, key) => {
+      const col = table.querySelector<HTMLTableColElement>(`col[data-col="${key}"]`)!
+      return acc + parseInt(col.style.width, 10)
+    }, 0)
+    expect(sum).toBe(1349)
+  })
+})
+
+describe('accounts table live resize & sticky actions (#1092)', () => {
+  const defaultKeys = ['pick', 'order', 'account', 'proxy', 'connections', 'status', 'limits', 'expiry', 'usage', 'actions']
+
+  function mountAccountsTable(): { host: HTMLElement; table: HTMLTableElement } {
+    document.body.innerHTML = `
+      <div class="acct-table-wrap">
+        <table class="acct-table">
+          <colgroup>
+            ${defaultKeys.map(key => `<col data-col="${key}" />`).join('')}
+          </colgroup>
+          <thead>
+            <tr>
+              ${defaultKeys.map(key => `<th data-col="${key}" class="cell-${key}">${key}<span class="col-grip"></span></th>`).join('')}
+            </tr>
+          </thead>
+        </table>
+      </div>
+    `
+    const host = document.querySelector<HTMLElement>('.acct-table-wrap')!
+    const table = document.querySelector<HTMLTableElement>('table.acct-table')!
+    const initial = tableLayoutStyle(defaultKeys)
+    table.style.minWidth = initial.minWidth
+    if (initial.width) table.style.width = initial.width
+    return { host, table }
+  }
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    localStorage.clear()
+  })
+
+  it('updates table minWidth live during fixed-column drag with zero jump on mouseup', () => {
+    const { host, table } = mountAccountsTable()
+    bindColumnGrips(host, () => {})
+
+    const usageCol = table.querySelector<HTMLTableColElement>('col[data-col="usage"]')!
+    usageCol.getBoundingClientRect = () => ({ width: 308 } as DOMRect)
+    const usageGrip = table.querySelector<HTMLElement>('th[data-col="usage"] .col-grip')!
+
+    const baseMin = tableMinWidth(defaultKeys) // 1541
+    expect(table.style.minWidth).toBe(`${baseMin}px`)
+
+    usageGrip.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 500, pointerId: 1, bubbles: true }))
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 650, pointerId: 1 }))
+
+    // Immediately updated DURING drag (before pointerup!)
+    expect(usageCol.style.width).toBe('458px')
+    expect(table.style.minWidth).toBe(`${baseMin + 150}px`)
+    expect(table.style.width).toBe('')
+
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1 }))
+    const afterStyle = tableLayoutStyle(defaultKeys)
+    expect(afterStyle.minWidth).toBe(table.style.minWidth)
+    expect(afterStyle.width).toBeUndefined()
+
+    // Reset usage column back to default so subsequent tests start clean
+    usageGrip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    expect(table.style.minWidth).toBe(`${baseMin}px`)
+  })
+
+  it('locks table width to exact sum when dragging the sole flex account column to prevent proportional scaling', () => {
+    const { host, table } = mountAccountsTable()
+    bindColumnGrips(host, () => {})
+
+    const accountCol = table.querySelector<HTMLTableColElement>('col[data-col="account"]')!
+    accountCol.getBoundingClientRect = () => ({ width: 300 } as DOMRect)
+    const accountGrip = table.querySelector<HTMLElement>('th[data-col="account"] .col-grip')!
+
+    accountGrip.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 500, pointerId: 2, bubbles: true }))
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 200, pointerId: 2 }))
+
+    // Clamped to MIN_WIDTH = 56 -> total = 1241 + 56 = 1297px
+    expect(accountCol.style.width).toBe('56px')
+    expect(table.style.minWidth).toBe('1297px')
+    expect(table.style.width).toBe('1297px')
+
+    window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2 }))
+    expect(tableLayoutStyle(defaultKeys)).toEqual({ minWidth: '1297px', width: '1297px' })
+
+    // Double-click restores account to flexible column
+    accountGrip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
+    expect(table.style.width).toBe('')
+    expect(table.style.minWidth).toBe('1541px')
+  })
+
+  it('pins the accounts actions column sticky to the right edge on desktop', () => {
+    expect(PAGE_ACCOUNTS_CSS).toContain('.acct-table thead th[data-col="actions"]')
+    expect(PAGE_ACCOUNTS_CSS).toContain('.acct-table tbody td.cell-actions')
+    expect(PAGE_ACCOUNTS_CSS).toContain('position: sticky;')
+    expect(PAGE_ACCOUNTS_CSS).toContain('right: 0;')
+  })
+})
