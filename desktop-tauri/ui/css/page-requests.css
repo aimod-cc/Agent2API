@@ -918,6 +918,8 @@
   .req-head .req-process { grid-row: 1; grid-column: 4 / 5; }
   .req-head .req-status,
   .req-head .req-source,
+  .req-head .req-client-ip,
+  .req-head .req-id,
   .req-head .req-protocol,
   .req-head .req-target,
   .req-head .req-speed,
@@ -938,6 +940,8 @@
   .req-row .req-speed { grid-row: 3; grid-column: 3 / 4; align-items: flex-end; text-align: right; }
   .req-row .req-billing { grid-row: 3; grid-column: 4 / 5; }
   .req-row .req-detail { grid-row: 4; grid-column: 4 / 5; justify-self: end; }
+  .req-row .req-client-ip,
+  .req-row .req-id,
   .req-row .req-error-cell { display: none; }
 }
 
