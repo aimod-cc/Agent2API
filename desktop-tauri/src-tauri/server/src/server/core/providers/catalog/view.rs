@@ -158,7 +158,13 @@ fn provider_prefixed_items(
             return;
         }
         let suffixed_id = format!("{raw_id}/{suffix}");
-        if !key_scope::allows_model(scope, &suffixed_id) && !key_scope::allows_model(scope, &raw_id) {
+        let legacy_prefixed_id = format!("{suffix}/{raw_id}");
+        let id_suffixed = format!("{raw_id}/{provider}");
+        let id_prefixed = format!("{provider}/{raw_id}");
+        if !key_scope::allows_model_equivalents(
+            scope,
+            &[&suffixed_id, &legacy_prefixed_id, &id_suffixed, &id_prefixed, &raw_id],
+        ) {
             return;
         }
         if !claimed.insert(suffixed_id.to_lowercase()) {

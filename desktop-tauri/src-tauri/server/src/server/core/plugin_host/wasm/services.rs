@@ -514,7 +514,7 @@ impl Context {
                     None => Err(super::error("当前调用的 HTTP 连接已结束")),
                 };
                 self.observe_http_rejection(&id, &result);
-                self.note_http_submission_read_failure(&result);
+                self.note_http_submission_read_failure(&id, &result);
                 if let (Some(turn),Ok(value)) = (&mut self.doubao_turn,&result) {
                     if let Err(error) = super::doubao_turn::observe(turn,&id,value) { self.forget_http(&id); return Err(error); }
                 }

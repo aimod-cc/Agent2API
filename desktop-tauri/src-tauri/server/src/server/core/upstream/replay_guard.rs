@@ -40,6 +40,7 @@ pub(crate) fn stage_label(stage: &str) -> &'static str {
         "upstream_response" => "已收到上游响应",
         "response_read" => "读取上游响应",
         "stream_started" => "流式输出已开始",
+        "lock_poisoned" => "重放保护异常",
         _ => "提交阶段",
     }
 }
@@ -87,7 +88,13 @@ impl ReplayGuard {
     }
 
     pub(crate) fn block_detail(&self) -> Option<ReplayBlockDetail> {
-        self.lock().ok().and_then(|state| state.block_detail.clone())
+        match self.lock() {
+            Ok(state) => state.block_detail.clone(),
+            Err(_) => Some(ReplayBlockDetail {
+                stage: "lock_poisoned",
+                basis: "请求重放保护锁异常，已永久关闭重试与换号".to_string(),
+            }),
+        }
     }
 
     pub(crate) fn last_unsubmitted_stage(&self) -> Option<&'static str> {
@@ -126,6 +133,7 @@ impl ReplayGuard {
         state.active_generation = Some(generation);
         state.frozen_generation = None;
         state.rejection_verified_generation = None;
+        state.last_unsubmitted_stage = None;
         Ok(CallLease { request: Arc::clone(self), generation })
     }
 
@@ -271,14 +279,22 @@ impl PreparationRef {
             state.blocked = true;
             state.permanent_block = true;
             state.rejection_verified_generation = None;
-            state.block_detail = Some(ReplayBlockDetail { stage, basis: basis.into() });
+            state.last_unsubmitted_stage = None;
+            if state.block_detail.is_none() {
+                state.block_detail = Some(ReplayBlockDetail { stage, basis: basis.into() });
+            }
         }
     }
 
     /// 仅在已永久禁止重放的前提下，补充记录读取响应阶段中断的诊断依据，不改变放行/拦截决策。
     pub(crate) fn note_response_read_failure(&self) {
         if let Ok(mut state) = self.request.lock() {
-            if state.permanent_block {
+            if state.permanent_block
+                && matches!(
+                    state.block_detail.as_ref().map(|d| d.stage),
+                    None | Some("upstream_response")
+                )
+            {
                 state.block_detail = Some(ReplayBlockDetail {
                     stage: "response_read",
                     basis: "请求已提交给上游，读取响应阶段连接中断".to_string(),
@@ -371,5 +387,29 @@ mod tests {
         assert_eq!(detail.stage, "response_read");
         assert!(detail.basis.contains("读取响应阶段"));
         assert!(guard.blocked_reason().contains("读取上游响应"));
+    }
+
+    #[test]
+    fn open_call_clears_previous_unsubmitted_stage_and_preserves_first_block_detail() {
+        let guard = Arc::new(ReplayGuard::new());
+        let first = guard.open_call().expect("首次开启调用应成功");
+        let first_prep = first.preparation();
+        assert_eq!(first_prep.freeze(), Ok(()));
+        first_prep.confirm_unsubmitted_http_rejection_with_stage("connect_failed");
+        first.close();
+        assert_eq!(guard.last_unsubmitted_stage(), Some("connect_failed"));
+
+        let second = guard.open_call().expect("未提交失败后应允许开启第二轮");
+        assert_eq!(guard.last_unsubmitted_stage(), None, "新尝试开启后不得残留上轮阶段");
+        let second_prep = second.preparation();
+        assert_eq!(second_prep.freeze(), Ok(()));
+        second_prep.lock_permanent_replay_block_with_detail("stream_started", "已输出流");
+        second_prep.note_response_read_failure();
+        second_prep.lock_permanent_replay_block_with_detail("response_read", "不应覆盖首因");
+        second.close();
+
+        let detail = guard.block_detail().expect("应保留首个永久锁死依据");
+        assert_eq!(detail.stage, "stream_started");
+        assert_eq!(detail.basis, "已输出流");
     }
 }

@@ -41,6 +41,7 @@ struct EndState {
     task_issued: bool,
     source_issued: bool,
     http_submission: bool,
+    http_submission_handle: Option<String>,
     workbuddy_retry_allowed: bool,
     workbuddy_retries_used: u8,
     // Some 即已绑定过，Weak回收不能把一次调用还原成可绑定的新调用。

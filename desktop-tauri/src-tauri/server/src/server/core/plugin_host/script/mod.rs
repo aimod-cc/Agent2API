@@ -55,7 +55,7 @@ pub(super) use trace::{
     register as register_trace,
 };
 pub(super) use transport::{
-    clear as clear_transport, close as close_http, convert as convert_request, open, open_body_with_policy, open_frozen_once, open_pinned, open_pinned_body,
+    clear as clear_transport, close as close_http, convert as convert_request, open, open_body_with_policy, open_frozen_once, open_pinned,
     open_tracked_body_with_policy, open_tracked_pinned_body, HttpOpenError, HttpOpenFailureStage, RequestBody,
     read as read_http, resolve_proxy, HttpDeadline, HttpHandle,
 };

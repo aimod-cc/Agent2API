@@ -393,7 +393,23 @@ fn resolve_model_for(
             return Err(GatewayError::with_status(404, message).with_code("model_not_found"));
         }
     }
-    if !requested_model.is_empty() && !key_scope::allows_model(scope, &requested_model) {
+    let model_allowed = if let Some((target_provider, inner_model)) =
+        crate::server::core::providers::catalog::split_provider_prefixed_model(&requested_model)
+    {
+        let label = crate::server::core::providers::label_of(&target_provider);
+        let suffix = label.trim();
+        let canonical_suffix = format!("{inner_model}/{suffix}");
+        let legacy_prefix = format!("{suffix}/{inner_model}");
+        let id_suffix = format!("{inner_model}/{target_provider}");
+        let id_prefix = format!("{target_provider}/{inner_model}");
+        key_scope::allows_model_equivalents(
+            scope,
+            &[&requested_model, &canonical_suffix, &legacy_prefix, &id_suffix, &id_prefix],
+        )
+    } else {
+        key_scope::allows_model(scope, &requested_model)
+    };
+    if !requested_model.is_empty() && !model_allowed {
         let message = if scope.is_some_and(KeyScope::restricts_routing_groups) {
             format!("模型 '{requested_model}' 不可用：不在这把网关 Key 的允许访问范围内")
         } else {

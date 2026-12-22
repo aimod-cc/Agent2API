@@ -423,14 +423,21 @@ pub(super) fn mark_anchored_countdowns(
             continue;
         }
         let Some(key) = obj.get("key").and_then(Value::as_str) else { continue };
+        let curr_window_seconds = number(obj.get("windowSeconds"));
         let prev_reset = prev_windows.iter().find_map(|row| {
-            (row.get("key").and_then(Value::as_str) == Some(key))
+            let same_key = row.get("key").and_then(Value::as_str) == Some(key);
+            let same_cycle = match (number(row.get("windowSeconds")), curr_window_seconds) {
+                (Some(a), Some(b)) => (a - b).abs() < 1.0,
+                _ => true,
+            };
+            (same_key && same_cycle)
                 .then(|| row.get("resetsAt").and_then(Value::as_i64))
                 .flatten()
         });
         let Some(prev_reset) = prev_reset else { continue };
-        let shift = curr_reset - prev_reset;
-        // 滑动未激活窗口的 resetsAt 会随时间向前移动 ~elapsed；已锁死窗口基本保持不变（或略早）。
+        let shift = (curr_reset - prev_reset).abs();
+        // 滑动未激活窗口的 resetsAt 会随时间向前移动 ~elapsed；已锁死窗口应基本保持不变。
+        // 使用绝对偏移避免本机时钟回拨或网络抖动把负偏移误判为已激活。
         if shift <= ANCHOR_JITTER_MS && shift <= elapsed / 3 {
             obj.insert("countdownActive".to_string(), json!(true));
         }
@@ -509,6 +516,30 @@ mod tests {
         mark_anchored_countdowns(&mut sliding, Some(&prev), t0, t0 + 10_000);
         assert_ne!(
             sliding["windows"][0].get("countdownActive").and_then(Value::as_bool),
+            Some(true)
+        );
+
+        // 时钟回拨导致负偏移（curr_reset < prev_reset - 2s）不得误判为已激活
+        let mut backward = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 604800.0, "resetsAt": t0 + 604_800_000 - 15_000 }
+            ]
+        });
+        mark_anchored_countdowns(&mut backward, Some(&prev), t0, t0 + 10_000);
+        assert_ne!(
+            backward["windows"][0].get("countdownActive").and_then(Value::as_bool),
+            Some(true)
+        );
+
+        // 周期长度变化时不得误判为锚定
+        let mut diff_cycle = json!({
+            "windows": [
+                { "key": "secondary", "window": "weekly", "remainingPercent": 100.0, "windowSeconds": 86400.0, "resetsAt": t0 + 604_800_000 }
+            ]
+        });
+        mark_anchored_countdowns(&mut diff_cycle, Some(&prev), t0, t0 + 10_000);
+        assert_ne!(
+            diff_cycle["windows"][0].get("countdownActive").and_then(Value::as_bool),
             Some(true)
         );
     }

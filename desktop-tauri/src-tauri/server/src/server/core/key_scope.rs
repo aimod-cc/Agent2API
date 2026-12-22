@@ -274,6 +274,23 @@ impl KeyScope {
         }
     }
 
+    /// 等价模型名集合校验（用于供应商后缀/旧前缀双向兼容）：
+    /// - 白名单模式：命中任一等价名即放行；
+    /// - 黑名单模式：命中任一等价名即拦截。
+    pub fn allows_model_equivalents(&self, candidates: &[&str]) -> bool {
+        if self.allowed_models.is_empty() {
+            return self.allowed_routing_groups.is_empty() || self.list_modes.routing_groups.is_deny();
+        }
+        let matched = candidates
+            .iter()
+            .filter(|name| !name.trim().is_empty())
+            .any(|name| self.allowed_models.contains(&normalize_one(name)));
+        match self.list_modes.models {
+            ListMode::Allow => matched,
+            ListMode::Deny => !matched,
+        }
+    }
+
     /// 允许在「模型测试」里测试指定 `(provider, model)`？
     ///
     /// - 先按普通模型权限判定（`allows_model` 放行则直接通过）；
@@ -513,6 +530,11 @@ pub fn allows_model(scope: Option<&KeyScope>, model: &str) -> bool {
     scope.map_or(true, |scope| scope.allows_model(model))
 }
 
+/// 等价模型名集合校验（用于供应商后缀/旧前缀双向兼容）
+pub fn allows_model_equivalents(scope: Option<&KeyScope>, candidates: &[&str]) -> bool {
+    scope.map_or(true, |scope| scope.allows_model_equivalents(candidates))
+}
+
 /// 同上，提供商维度
 pub fn allows_provider(scope: Option<&KeyScope>, provider: &str) -> bool {
     scope.map_or(true, |scope| scope.allows_provider(provider))
@@ -662,5 +684,34 @@ mod tests {
             },
         );
         assert!(!scope.allows_test_model_with_profiles("raccoon", "sn-deepseek-v4-1-flash-1214", &profiles));
+    }
+
+    #[test]
+    fn allows_model_equivalents_supports_bidirectional_allow_and_deny() {
+        let allow_legacy = KeyScope::from_lists_with_modes(
+            &[],
+            &[],
+            &[],
+            &["小浣熊/glm-4.6".to_string()],
+            KeyListModes {
+                models: ListMode::Allow,
+                ..KeyListModes::default()
+            },
+        );
+        assert!(allow_legacy.allows_model_equivalents(&["glm-4.6/小浣熊", "小浣熊/glm-4.6"]));
+        assert!(!allow_legacy.allows_model_equivalents(&["glm-4.6/其他", "其他/glm-4.6"]));
+
+        let deny_legacy = KeyScope::from_lists_with_modes(
+            &[],
+            &[],
+            &[],
+            &["小浣熊/glm-4.6".to_string()],
+            KeyListModes {
+                models: ListMode::Deny,
+                ..KeyListModes::default()
+            },
+        );
+        assert!(!deny_legacy.allows_model_equivalents(&["glm-4.6/小浣熊", "小浣熊/glm-4.6"]));
+        assert!(deny_legacy.allows_model_equivalents(&["glm-4.6/其他", "其他/glm-4.6"]));
     }
 }

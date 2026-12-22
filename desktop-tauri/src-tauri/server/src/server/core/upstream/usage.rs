@@ -763,6 +763,9 @@ impl RequestTelemetry {
                     if let Some(picked_cand) = winner_route.get("pickedCandidate") {
                         obj.insert("pickedCandidate".into(), picked_cand.clone());
                     }
+                    if let Some(service_tier) = winner_route.get("serviceTier") {
+                        obj.insert("serviceTier".into(), service_tier.clone());
+                    }
                 }
             }
             guard.route = Some(route);

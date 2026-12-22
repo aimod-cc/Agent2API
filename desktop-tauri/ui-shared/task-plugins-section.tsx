@@ -1041,9 +1041,9 @@ export function TaskPluginsSection({
                   'GET',
                   `/api/task-plugins/${encodeURIComponent(exportData.id)}/export-zip`,
                 )
-                  .then(data => {
-                    downloadZipBase64(data.filename, data.zipBase64)
-                    notify?.(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+                  .then(async data => {
+                    const saved = await downloadZipBase64(data.filename, data.zipBase64)
+                    if (saved) notify?.(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
                   })
                   .catch(cause => {
                     notify?.(cause instanceof Error ? cause.message : String(cause), 'err')

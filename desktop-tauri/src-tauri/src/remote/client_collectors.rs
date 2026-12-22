@@ -384,10 +384,12 @@ pub async fn handle(
         }
         ("GET", p) if p.starts_with("/api/client-collectors/") && p.ends_with("/export") => {
             let raw_id = p
-                .trim_start_matches("/api/client-collectors/")
-                .trim_end_matches("/export")
-                .trim_end_matches('/');
-            let pack_id = raw_id.to_string();
+                .strip_prefix("/api/client-collectors/")
+                .and_then(|rest| rest.strip_suffix("/export"))
+                .map(|rest| rest.trim_end_matches('/'))
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| "缺少插件标识 id".to_string())?;
+            let pack_id = percent_decode_segment(raw_id)?;
             let (filename, bytes) = tokio::task::spawn_blocking(move || {
                 agent2api_server::server::core::local_direct::manifest::export_pack_zip(&pack_id)
             })
@@ -1004,4 +1006,33 @@ async fn third_party_confirm(connection: Option<&str>, payload: &Value) -> Resul
         sync::wake();
     }
     Ok(json!({ "kind": "local_collector", "collectorPack": saved }))
+}
+
+fn percent_decode_segment(input: &str) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = bytes.get(i + 1).ok_or_else(|| "插件标识编码无效".to_string())?;
+            let lo = bytes.get(i + 2).ok_or_else(|| "插件标识编码无效".to_string())?;
+            let hex = |b: u8| match b {
+                b'0'..=b'9' => Some(b - b'0'),
+                b'a'..=b'f' => Some(b - b'a' + 10),
+                b'A'..=b'F' => Some(b - b'A' + 10),
+                _ => None,
+            };
+            let decoded = hex(*hi).ok_or_else(|| "插件标识编码无效".to_string())? * 16
+                + hex(*lo).ok_or_else(|| "插件标识编码无效".to_string())?;
+            if decoded == 0 || decoded == b'/' || decoded == b'\\' {
+                return Err("插件标识包含非法路径字符".to_string());
+            }
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "插件标识编码无效".to_string())
 }

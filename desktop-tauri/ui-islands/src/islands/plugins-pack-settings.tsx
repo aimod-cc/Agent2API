@@ -47,8 +47,8 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
     setExporting(true)
     try {
       const data = await api<ExportedPluginZip>('GET', `/api/plugins/${encodeURIComponent(pack.id)}/export`)
-      downloadZipBase64(data.filename, data.zipBase64)
-      toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+      const saved = await downloadZipBase64(data.filename, data.zipBase64)
+      if (saved) toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
     } catch (cause) {
       toast(errorMessage(cause), 'err')
     } finally {

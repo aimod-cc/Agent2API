@@ -858,6 +858,10 @@ struct TestOutcome {
     images: Vec<Value>,
 }
 
+fn allows_restricted_model_test(panel_auth_enabled: bool, has_admin_session: bool, key_restricted: bool) -> bool {
+    !panel_auth_enabled || has_admin_session || !key_restricted
+}
+
 /// POST /api/models/test
 pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
     let access = match super::model_access::authenticate_call(&headers, super::model_access::MODEL_TEST) {
@@ -935,6 +939,21 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
             .unwrap_or("chat_completions")
     };
     let key_scope = access.scope.clone().unwrap_or_default();
+    let has_admin_session = crate::server::access::session_valid(&headers)
+        || crate::server::access::local_session_valid(&headers);
+    if !allows_restricted_model_test(
+        crate::server::access::panel_auth_enabled(),
+        has_admin_session,
+        key_scope.is_restricted(),
+    ) {
+        let error = errors::GatewayError::with_status(
+            403,
+            "受限 API Key 需使用管理员会话登录面板后才能测试模型",
+        )
+        .with_code("management_access_denied");
+        pipeline::record_early_failure(&state, logging::now_ms(), &model, "", early_protocol, &access.source, &error);
+        return error.payload_response();
+    }
     if !key_scope.allows_test_model(&provider, &model) {
         let error = errors::GatewayError::with_status(404, format!("模型 '{model}' 不在这把网关 Key 的可用模型列表里"))
             .with_code("model_not_found");
@@ -1481,5 +1500,18 @@ async fn run_forward(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::allows_restricted_model_test;
+
+    #[test]
+    fn restricted_key_requires_admin_session_for_model_test_when_panel_auth_enabled() {
+        assert!(!allows_restricted_model_test(true, false, true));
+        assert!(allows_restricted_model_test(true, true, true));
+        assert!(allows_restricted_model_test(true, false, false));
+        assert!(allows_restricted_model_test(false, false, true));
     }
 }

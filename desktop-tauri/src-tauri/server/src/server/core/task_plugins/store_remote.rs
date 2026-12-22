@@ -466,21 +466,6 @@ pub fn export_plugin_zip(plugin: &TaskPlugin) -> Result<(String, Vec<u8>), Strin
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
 
-    let script = super::types::serialize_single_file(plugin);
-    let mut manifest = json!({
-        "id": plugin.id,
-        "name": plugin.name,
-        "version": plugin.version,
-        "description": plugin.description,
-        "target": TASK_SCRIPT_TARGET,
-        "category": "scheduled_task",
-    });
-    if let Some(PackInstallSource::GithubRepo { repository, .. }) = plugin.source_info.as_ref() {
-        manifest["homepage"] = json!(format!("https://github.com/{repository}"));
-    }
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| format!("序列化 pack.json 失败：{error}"))?;
-
     let mut icon_entry: Option<(&'static str, Vec<u8>)> = None;
     let icon_raw = plugin.icon.trim();
     if let Some((prefix, b64)) = icon_raw.split_once(";base64,") {
@@ -498,6 +483,28 @@ pub fn export_plugin_zip(plugin: &TaskPlugin) -> Result<(String, Vec<u8>), Strin
             }
         }
     }
+    // 图标已作为独立 icon.<ext> 写入 ZIP 时，清空脚本头部里的重复 base64 图标，
+    // 防止带较大图标的任务插件导出后 script.js 超过 320 KiB 导致再导入被静默截断。
+    let script = if icon_entry.is_some() {
+        let mut stripped = plugin.clone();
+        stripped.icon.clear();
+        super::types::serialize_single_file(&stripped)
+    } else {
+        super::types::serialize_single_file(plugin)
+    };
+    let mut manifest = json!({
+        "id": plugin.id,
+        "name": plugin.name,
+        "version": plugin.version,
+        "description": plugin.description,
+        "target": TASK_SCRIPT_TARGET,
+        "category": "scheduled_task",
+    });
+    if let Some(PackInstallSource::GithubRepo { repository, .. }) = plugin.source_info.as_ref() {
+        manifest["homepage"] = json!(format!("https://github.com/{repository}"));
+    }
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("序列化 pack.json 失败：{error}"))?;
 
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
@@ -938,5 +945,39 @@ export async function run(ctx) {
         assert_eq!(imported.name, "Demo Export");
         assert!(imported.icon.starts_with("data:image/png;base64,"));
         assert!(!imported.signed);
+    }
+
+    #[test]
+    fn export_and_reimport_large_icon_task_plugin_without_truncating_script() {
+        use base64::Engine;
+        let mut plugin = super::super::types::parse_single_file(
+            r#"/* @agent2api-task-plugin
+{
+  "id": "demo-large-icon",
+  "name": "Demo Large Icon",
+  "version": "1.0.0",
+  "description": "large icon roundtrip test",
+  "fields": [],
+  "actions": [{ "id": "checkin", "label": "签到", "defaultCron": "0 8 * * *" }]
+}
+*/
+export async function run(ctx) {
+  return { ok: true, message: "large-icon-ok" };
+}
+"#,
+            "local",
+        )
+        .unwrap();
+        let big_png = vec![0x42u8; 220 * 1024];
+        plugin.icon = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&big_png)
+        );
+
+        let (_filename, zip_bytes) = export_plugin_zip(&plugin).unwrap();
+        let imported = import_zip_bytes(&zip_bytes, false).unwrap();
+        assert_eq!(imported.id, "demo-large-icon");
+        assert!(imported.script_body.contains("large-icon-ok"));
+        assert_eq!(imported.icon, plugin.icon);
     }
 }

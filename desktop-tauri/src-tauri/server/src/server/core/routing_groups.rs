@@ -378,6 +378,19 @@ pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accoun
     Ok(())
 }
 
+fn match_public_group<'a>(
+    profiles: &'a config::RoutingProfiles,
+    item: &Value,
+    model: &str,
+    directed: bool,
+) -> Option<&'a config::RoutingGroup> {
+    if is_chat_model(item) && !directed {
+        profiles.group_for_model(model)
+    } else {
+        profiles.group_for_exact_model(model)
+    }
+}
+
 pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut Vec<Value>) {
     let accounts = store.routing_snapshot();
     let profiles = config::routing_profiles();
@@ -425,13 +438,12 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
         entries.insert(group.id.clone(), item);
     }
     // 已有目录名称被重定向后，能力声明也必须来自实际路由组。
+    // 与 pipeline.rs 对齐：定向「模型名/供应商名」（或旧前缀）条目只匹配精确路由组，
+    // 防止宽泛的前缀/包含规则（如 glm-*）把后缀模型误劫持或从 /v1/models 删除。
     data.retain_mut(|item| {
         let model = model_id(item);
-        let group = if is_chat_model(item) {
-            profiles.group_for_model(&model)
-        } else {
-            profiles.group_for_exact_model(&model)
-        };
+        let directed = crate::server::core::providers::catalog::split_provider_prefixed_model(&model).is_some();
+        let group = match_public_group(&profiles, item, &model, directed);
         let Some(group) = group else { return true; };
         let Some(entry) = entries.get(&group.id) else { return false; };
         if !key_scope::allows_routing_group(scope, &group.id, &model) { return false; }
@@ -657,5 +669,31 @@ mod tests {
         };
         assert_eq!(legacy.account_scope(), config::MemberAccountScope::Selected);
         assert_eq!(resolve_member_account_ids(&legacy, &accounts, &sorting), vec!["a1"]);
+    }
+
+    #[test]
+    fn directed_suffixed_model_ignores_prefix_routing_group_in_public_listing() {
+        let mut profiles = config::RoutingProfiles::default();
+        profiles.groups.insert(
+            "glm-prefix".into(),
+            config::RoutingGroup {
+                id: "glm-prefix".into(),
+                name: "GLM Prefix Group".into(),
+                model: "glm-group".into(),
+                description: String::new(),
+                owned_by: None,
+                matchers: vec![config::routing_groups::ModelMatcher {
+                    mode: config::routing_groups::ModelMatchMode::Prefix,
+                    pattern: "glm-".into(),
+                }],
+                strategy: "order".into(),
+                sticky: "off".into(),
+                priority: None,
+                members: Vec::new(),
+            },
+        );
+        let item = json!({ "id": "glm-4.6/小浣熊", "object": "model" });
+        assert!(match_public_group(&profiles, &item, "glm-4.6/小浣熊", true).is_none());
+        assert!(match_public_group(&profiles, &item, "glm-4.6", false).is_some());
     }
 }

@@ -93,7 +93,7 @@ impl RequestTelemetry {
     /// 与特殊请求路由的改写记录（`compactRoute` / `titleRoute`）。它们在选路
     /// 之前就已确定，而选路会在每轮重试时整份覆盖 —— 不在这里搬过去，
     /// 回放页就只剩最后一次的选路结果，看不到「这条请求被改写过模型」。
-    const PRESERVED: &'static [&'static str] = &["visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig", "parallel"];
+    const PRESERVED: &'static [&'static str] = &["visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig", "parallel", "serviceTier"];
 
     pub fn set_route_decision(&self, mut decision: Value) {
         let mut guard = self.lock();

@@ -554,8 +554,17 @@ export type ExportedPluginZip = {
   size?: number
 }
 
-/** 将后端返回的 base64 ZIP 内容解码并通过浏览器下载。 */
-export function downloadZipBase64(filename: string, zipBase64: string): void {
+/** 将后端返回的 base64 ZIP 内容保存落盘：桌面端优先走系统保存对话框，网页端挂 DOM 并在延迟后释放 Blob URL。返回 false 表示用户取消。 */
+export async function downloadZipBase64(filename: string, zipBase64: string): Promise<boolean> {
+  const bridge = (window as unknown as {
+    workbuddyDesktop?: {
+      saveBase64File?: (name: string, contentBase64: string) => Promise<{ saved?: boolean; canceled?: boolean } | null | undefined>
+    }
+  }).workbuddyDesktop
+  if (typeof bridge?.saveBase64File === 'function') {
+    const result = await bridge.saveBase64File(filename, zipBase64)
+    return result?.canceled !== true
+  }
   const binary = atob(zipBase64)
   const bytes = new Uint8Array(binary.length)
   for (let i = 0; i < binary.length; i += 1) {
@@ -566,6 +575,10 @@ export function downloadZipBase64(filename: string, zipBase64: string): void {
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = filename
+  anchor.style.display = 'none'
+  document.body.appendChild(anchor)
   anchor.click()
-  URL.revokeObjectURL(url)
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  return true
 }

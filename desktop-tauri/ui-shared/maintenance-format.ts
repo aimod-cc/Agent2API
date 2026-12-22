@@ -124,6 +124,8 @@ export function itemChange(item: MaintenanceItem, taskId: MaintenanceTaskId): st
   if (!label) return item.status === 'refreshed' ? t('已完成') : t('未变更')
   switch (label) {
     case '已启动倒计时': return t('已启动倒计时')
+    case '请求成功，暂未见倒计时': return t('请求成功，暂未见倒计时')
+    case '预热请求成功': return t('预热请求成功')
     case '已跳过': return t('已跳过')
     case '冷却中': return t('冷却中')
     case '预热失败': return t('预热失败')

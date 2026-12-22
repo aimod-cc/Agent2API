@@ -21,6 +21,7 @@ type CheckinJobStatus = {
 
 type VerificationWindow = {
   wbZcodeClaimVerification?: { cancel(): void; status(): Verification | null }
+  wbApp?: { toast?: (message: string, tone?: string) => void }
   workbuddyDesktop?: {
     getCheckinStatus?: () => Promise<CheckinJobStatus | null | undefined>
     stopCheckinAll?: () => Promise<{ cancelled?: boolean } | null | undefined>
@@ -35,12 +36,14 @@ export function CheckinVerificationNotice() {
   const [state, setState] = React.useState<Verification | null>(() => api()?.status() || null)
   const [batchJob, setBatchJob] = React.useState<CheckinJobStatus | null>(null)
   const [stoppingBatch, setStoppingBatch] = React.useState(false)
+  const [batchStopRequested, setBatchStopRequested] = React.useState(false)
 
   React.useEffect(() => {
     const update = () => setState(api()?.status() || null)
     const onJob = (event: Event) => {
       const detail = (event as CustomEvent<CheckinJobStatus | null>).detail ?? null
       setBatchJob(detail?.running ? detail : null)
+      if (!detail?.running) setBatchStopRequested(false)
     }
     window.addEventListener('zcode-claim-verification', update)
     window.addEventListener('wb:checkin-job', onJob)
@@ -54,6 +57,7 @@ export function CheckinVerificationNotice() {
   React.useEffect(() => {
     if (!state) {
       setStoppingBatch(false)
+      setBatchStopRequested(false)
       return
     }
     let active = true
@@ -62,7 +66,9 @@ export function CheckinVerificationNotice() {
       if (!getStatus) return
       void Promise.resolve(getStatus())
         .then(status => {
-          if (active) setBatchJob(status?.running ? status : null)
+          if (!active) return
+          setBatchJob(status?.running ? status : null)
+          if (!status?.running) setBatchStopRequested(false)
         })
         .catch(() => {})
     }
@@ -82,12 +88,17 @@ export function CheckinVerificationNotice() {
   const remaining = Math.max(0, total - done)
   const showBatch = batchJob?.running === true && total > 0
 
+  const stopDisabled = stoppingBatch || batchStopRequested
   const stopBatch = async () => {
-    if (stoppingBatch) return
+    if (stopDisabled) return
     setStoppingBatch(true)
     try {
       await bridge()?.stopCheckinAll?.()
+      setBatchStopRequested(true)
       api()?.cancel()
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      host().wbApp?.toast?.(`${t('停止失败')}：${msg}`, 'err')
     } finally {
       setStoppingBatch(false)
     }
@@ -117,8 +128,8 @@ export function CheckinVerificationNotice() {
     <div className='flex flex-wrap items-center gap-2'>
       <Button variant='outline' size='xs' disabled={submitting} onClick={() => api()?.cancel()}>{t('取消验证')}</Button>
       {showBatch && bridge()?.stopCheckinAll ? (
-        <Button variant='ghost' size='xs' disabled={stoppingBatch} onClick={() => void stopBatch()}>
-          {stoppingBatch ? t('停止中…') : t('停止批量')}
+        <Button variant='ghost' size='xs' disabled={stopDisabled} onClick={() => void stopBatch()}>
+          {stopDisabled ? t('停止中…') : t('停止批量')}
         </Button>
       ) : null}
     </div>

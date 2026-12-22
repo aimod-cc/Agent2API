@@ -421,7 +421,13 @@ fn resolve_sticky_candidates(
         .collect();
     let cooldown_keys = routing::CooldownKeys::new(&entry.model);
 
-    if let Some(group) = config::routing_profiles().group_for_model(&entry.model).cloned() {
+    let directed = crate::server::core::providers::catalog::split_provider_prefixed_model(&entry.model).is_some();
+    let matched_group = if directed {
+        config::routing_profiles().group_for_exact_model(&entry.model).cloned()
+    } else {
+        config::routing_profiles().group_for_model(&entry.model).cloned()
+    };
+    if let Some(group) = matched_group {
         if !key_scope::allows_routing_group(scope.as_ref(), &group.id, &group.model) {
             return StickyCandidatesResult {
                 api_key_id: entry.api_key_id.clone(),

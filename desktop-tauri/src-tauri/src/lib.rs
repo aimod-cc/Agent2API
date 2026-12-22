@@ -732,6 +732,7 @@ pub fn run() {
             assistant_image::save_assistant_image,
             assistant_image::save_tool_image,
             assistant_image::save_model_test_image,
+            commands::save_base64_file,
             commands::import_accounts,
             commands::export_database,
             commands::import_database,

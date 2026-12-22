@@ -895,6 +895,7 @@ fn stored_route(route: Value, keep_full: bool) -> Value {
         "scope", "strategy", "sticky", "priority", "stickyHit", "picked", "pickedCandidate",
         "sessionId", "stickyId", "sessionSource",
         "orderedTotal", "blockedTotal", "queuedTotal", "blockedByReason",
+        "localQueueWaitMs", "localQueueReason",
         "visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig", "parallel",
         "serviceTier",
     ] {

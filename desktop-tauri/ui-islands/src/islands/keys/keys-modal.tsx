@@ -818,7 +818,7 @@ export function KeyModal({
             </div>
 
             <p className='keys-hint-line'>
-              {routingGroupsAllowlistActive
+              {routingGroupsAllowlistActive && modelListMode !== 'deny'
                 ? t('已设路由组白名单：模型留空时仅放行所选路由组及其成员模型测试；如需额外放行普通模型，请在「模型」中补充。')
                 : t('留空表示不限制；白名单仅允许所选项，黑名单排除所选项，每个维度二选一。')}
             </p>

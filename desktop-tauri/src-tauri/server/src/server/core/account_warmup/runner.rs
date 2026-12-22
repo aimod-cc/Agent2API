@@ -28,6 +28,7 @@ use super::targets::{
 
 const WARMUP_TIMEOUT: Duration = Duration::from_secs(45);
 const POST_WARMUP_REFRESH_DELAY: Duration = Duration::from_secs(2);
+const POST_WARMUP_ANCHOR_RECHECK_DELAY: Duration = Duration::from_secs(6);
 const POST_WARMUP_REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
 const STAGGER_DELAY: Duration = Duration::from_millis(1200);
 const TICK_INTERVAL: Duration = Duration::from_secs(15);
@@ -484,22 +485,43 @@ async fn execute_steps(
                 let base_msg = format!("{} · {} · 提示词「{}」", step.group_name, step.model, step.prompt);
                 let (change_label, message) = if usage_query::supports_usage(&account) {
                     tokio::time::sleep(POST_WARMUP_REFRESH_DELAY).await;
-                    let refreshed_ok = matches!(
-                        tokio::time::timeout(
+                    let first_reply = tokio::time::timeout(
+                        POST_WARMUP_REFRESH_TIMEOUT,
+                        usage_query::refresh_account_now(&store, &step.account_id),
+                    )
+                    .await;
+                    let first_ok = refresh_reply_succeeded(&first_reply);
+                    let first_after = usage_records::load(&step.account_id);
+                    let mut outcome = verify_warmup_activation(
+                        first_ok,
+                        &rec,
+                        &first_after,
+                        &step.group_id,
+                        &step.window_target,
+                    );
+                    // 刚被本次预热激活的满额窗口通常 used_percent 仍为 0，且 resetsAt 与预热前旧滑动时间不同，
+                    // 单次 2s 刷新无法完成锚定比对；再等待 ≥5s（ANCHOR_MIN_ELAPSED_MS）做一次对照刷新。
+                    if outcome == WarmupVerification::NotYetActivated && first_ok {
+                        tokio::time::sleep(POST_WARMUP_ANCHOR_RECHECK_DELAY).await;
+                        let second_reply = tokio::time::timeout(
                             POST_WARMUP_REFRESH_TIMEOUT,
                             usage_query::refresh_account_now(&store, &step.account_id),
                         )
-                        .await,
-                        Ok(Ok(_))
-                    );
-                    let after_rec = usage_records::load(&step.account_id);
-                    match verify_warmup_activation(
-                        refreshed_ok,
-                        &rec,
-                        &after_rec,
-                        &step.group_id,
-                        &step.window_target,
-                    ) {
+                        .await;
+                        let second_ok = refresh_reply_succeeded(&second_reply);
+                        let second_after = usage_records::load(&step.account_id);
+                        let second_outcome = verify_warmup_activation(
+                            second_ok,
+                            &first_after,
+                            &second_after,
+                            &step.group_id,
+                            &step.window_target,
+                        );
+                        if second_outcome != WarmupVerification::Unverified {
+                            outcome = second_outcome;
+                        }
+                    }
+                    match outcome {
                         WarmupVerification::Activated => ("已启动倒计时", base_msg),
                         WarmupVerification::NotYetActivated => (
                             "请求成功，暂未见倒计时",
@@ -792,6 +814,15 @@ fn has_any_ready_on_reset(
 }
 
 
+fn refresh_reply_succeeded(
+    reply: &Result<Result<Value, usage_query::TargetError>, tokio::time::error::Elapsed>,
+) -> bool {
+    matches!(
+        reply,
+        Ok(Ok(value)) if value.get("queryStatus").and_then(Value::as_str) == Some("success")
+    )
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WarmupVerification {
     Activated,
@@ -809,7 +840,7 @@ fn verify_warmup_activation(
     if !refreshed_ok || after.error.is_some() || after.last_success_at <= 0 {
         return WarmupVerification::Unverified;
     }
-    if before.last_success_at > 0 && after.last_success_at < before.last_success_at {
+    if before.last_success_at > 0 && after.last_success_at <= before.last_success_at {
         return WarmupVerification::Unverified;
     }
     match inspect_group_fullness(after.usage.as_ref(), after.last_success_at, group_id, target) {
@@ -910,6 +941,16 @@ mod tests {
         // 3. 刷新失败 -> Unverified
         assert_eq!(
             verify_warmup_activation(false, &before, &active_at_full, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
+            WarmupVerification::Unverified
+        );
+
+        // 4. 被并发刷新取消/顶替，queryStatus != success 或 last_success_at 未推进 -> Unverified
+        assert!(!refresh_reply_succeeded(&Ok(Ok(json!({ "queryStatus": "superseded" })))));
+        assert!(refresh_reply_succeeded(&Ok(Ok(json!({ "queryStatus": "success" })))));
+        let mut same_ts_before = empty_usage_record();
+        same_ts_before.last_success_at = now;
+        assert_eq!(
+            verify_warmup_activation(true, &same_ts_before, &still_sliding, DEFAULT_GROUP_ID, &WarmupWindowTarget::Weekly),
             WarmupVerification::Unverified
         );
     }

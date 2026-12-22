@@ -29,8 +29,11 @@ impl Context {
         >,
     ) {
         let Some(call) = self.conversation.as_ref() else { return };
-        let Ok(state) = call.signal.state.lock() else { return };
+        let Ok(mut state) = call.signal.state.lock() else { return };
         if !state.http_submission { return; }
+        if let Ok((_, handle)) = result {
+            state.http_submission_handle = Some(handle.id().to_string());
+        }
         drop(state);
         match result.as_ref() {
             Ok((value, handle)) => {
@@ -75,6 +78,7 @@ impl Context {
 
     pub(in crate::server::core::plugin_host::wasm) fn note_http_submission_read_failure(
         &self,
+        handle_id: &str,
         result: &Result<Value, proto::WireError>,
     ) {
         if result.is_ok() {
@@ -83,6 +87,13 @@ impl Context {
         let Some(call) = self.conversation.as_ref() else { return };
         let Ok(state) = call.signal.state.lock() else { return };
         if !state.http_submission {
+            return;
+        }
+        if state
+            .http_submission_handle
+            .as_deref()
+            .is_some_and(|expected| expected != handle_id)
+        {
             return;
         }
         drop(state);

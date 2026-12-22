@@ -235,6 +235,7 @@ const BRIDGE_JS: &str = r#"
     saveAssistantImage: id => invoke('save_assistant_image', { id: String(id || '') }),
     saveToolImage: id => invoke('save_tool_image', { id: String(id || '') }),
     saveModelTestImage: id => invoke('save_model_test_image', { id: String(id || '') }),
+    saveBase64File: (filename, contentBase64) => invoke('save_base64_file', { filename: String(filename || ''), contentBase64: String(contentBase64 || '') }),
 
     // ── 会话 ──
     getState: query => call('GET', '/api/session' + toQuery({

@@ -52,6 +52,16 @@ pub(super) fn forget_sticky(
     }
 }
 
+pub(super) fn blocked_reason(telemetry: &super::usage::RequestTelemetry) -> Option<String> {
+    if telemetry.response_started() {
+        Some("响应已开始，未重放；只记录原账号的恢复时间".to_string())
+    } else if telemetry.replay_guard().blocked() {
+        Some(telemetry.replay_guard().blocked_reason())
+    } else {
+        None
+    }
+}
+
 pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_>, providers: &[&str], keys: &rotate::CooldownKeys<'_>,
     target: &RouteTarget, error: &mut GatewayError, tried: &mut Vec<String>, switches_left: &mut usize, switch_total: usize,
     sticky: StickyContext<'_>) -> bool {
@@ -63,13 +73,7 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
     let decision = error.routing_error.clone().unwrap_or_else(|| error_policy::for_error_with(&ctx.error_policy, &target.provider, &model, error, false));
     error_policy::attach(error, &decision);
     let replay_or_started = ctx.telemetry.replay_guard().blocked() || ctx.telemetry.response_started();
-    let blocked_reason = if ctx.telemetry.response_started() {
-        Some("响应已开始，未重放；只记录原账号的恢复时间".to_string())
-    } else if ctx.telemetry.replay_guard().blocked() {
-        Some(ctx.telemetry.replay_guard().blocked_reason())
-    } else {
-        None
-    };
+    let blocked_reason = blocked_reason(ctx.telemetry);
     error_policy::note(ctx.telemetry, &decision, blocked_reason.as_deref());
     if decision.hard_stop || ctx.telemetry.is_cancelled() { return false; }
     if let Some(account) = target.account_id.as_deref() {
@@ -120,11 +124,16 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
     if ctx.pinned_account.is_some() || ctx.routing.requires_account() {
         ctx.telemetry.note_error_policy(json!({ "reason": "本次请求明确指定账号，未更换指定对象" })); return false;
     }
-    if decision.skips_provider() {
+    if decision.context_length_exceeded {
+        error_policy::exclude_context_exceeded_target(service, providers, keys, target, tried, ctx.pinned_account, &ctx.routing);
+    } else if decision.skips_provider() {
         error_policy::exclude_provider(service, providers, keys.request_model(), &target.provider, tried, ctx.pinned_account, &ctx.routing);
     }
     if let Some(id) = target.attempt_key() { tried.retain(|other| other != &id); tried.push(id); }
-    let Some(next) = rotate::pick_next_account(service, providers, keys, tried, ctx.pinned_account, &ctx.routing) else {
+    let preview_floor = decision
+        .context_length_exceeded
+        .then(|| rotate::declared_max_input_tokens_for_target(target, keys).unwrap_or(0));
+    let Some(next) = rotate::pick_next_account_with_floor(service, providers, keys, tried, ctx.pinned_account, &ctx.routing, preview_floor) else {
         ctx.telemetry.note_error_policy(json!({ "reason": "当前路由没有其他可用对象" })); return false;
     };
     if !super::provider_loop::take_switch(switches_left, switch_total) {
@@ -257,7 +266,18 @@ pub(super) fn record_parallel_failure(
             }
         }
     }
-    let exclude_provider = if decision.skips_provider() {
+    let exclude_provider = if decision.context_length_exceeded {
+        error_policy::exclude_context_exceeded_target(
+            service,
+            providers,
+            keys,
+            target,
+            &mut exclude_keys,
+            ctx.pinned_account,
+            &ctx.routing,
+        );
+        None
+    } else if decision.skips_provider() {
         error_policy::exclude_provider(
             service,
             providers,

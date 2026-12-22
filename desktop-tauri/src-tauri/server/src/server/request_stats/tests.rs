@@ -1596,3 +1596,63 @@ fn successful_request_preserves_service_tier_in_list_and_detail() {
     assert_eq!(failed_detail["route"]["ordered"].as_array().unwrap().len(), 4);
     assert_eq!(failed_detail["route"]["serviceTier"]["outbound"], "priority");
 }
+
+#[test]
+fn reprice_narrow_columns_preserve_service_tier_and_vision_compatibility_combinations() {
+    let (_dir, stats) = temp_stats();
+    let now = crate::server::logging::now_ms();
+
+    let mut both = entry("reprice-both", now);
+    both.status = 200;
+    both.route = serde_json::json!({
+        "serviceTier": { "requested": "priority", "outbound": "priority", "response": "priority" },
+        "visionCompatibility": { "mode": "assist_call" }
+    });
+    stats.record(both);
+
+    let mut tier_only = entry("reprice-tier", now + 1);
+    tier_only.status = 200;
+    tier_only.route = serde_json::json!({
+        "serviceTier": { "requested": "priority", "outbound": "priority" }
+    });
+    stats.record(tier_only);
+
+    let mut vision_only = entry("reprice-vision", now + 2);
+    vision_only.status = 200;
+    vision_only.route = serde_json::json!({
+        "visionCompatibility": { "mode": "assist_call" }
+    });
+    stats.record(vision_only);
+
+    let mut neither = entry("reprice-none", now + 3);
+    neither.status = 200;
+    neither.route = serde_json::json!({ "strategy": "order" });
+    stats.record(neither);
+
+    let rows = stats
+        .db
+        .as_ref()
+        .unwrap()
+        .with(|conn| super::sql::select_between_with_row_id(conn, now - 1000, now + 1000, false))
+        .expect("db handle should be available")
+        .expect("narrow reprice query should succeed");
+    let find = |id: &str| {
+        rows.iter()
+            .find(|(_, item)| item.id == id)
+            .map(|(_, item)| item.route.clone())
+            .expect(id)
+    };
+    let r_both = find("reprice-both");
+    assert_eq!(r_both["serviceTier"]["outbound"], "priority");
+    assert_eq!(r_both["visionCompatibility"]["mode"], "assist_call");
+
+    let r_tier = find("reprice-tier");
+    assert_eq!(r_tier["serviceTier"]["outbound"], "priority");
+    assert!(r_tier.get("visionCompatibility").is_none());
+
+    let r_vision = find("reprice-vision");
+    assert_eq!(r_vision["visionCompatibility"]["mode"], "assist_call");
+    assert!(r_vision.get("serviceTier").is_none());
+
+    assert!(find("reprice-none").is_null());
+}

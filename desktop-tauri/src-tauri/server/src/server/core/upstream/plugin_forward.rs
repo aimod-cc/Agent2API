@@ -44,13 +44,7 @@ pub(super) async fn forward(
             }
         }
         error_policy::attach(&mut error, &decision);
-        let blocked_reason = if telemetry.response_started() {
-            Some("响应已开始，未重放；只记录原账号的恢复时间".to_string())
-        } else if telemetry.replay_guard().blocked() {
-            Some(telemetry.replay_guard().blocked_reason())
-        } else {
-            None
-        };
+        let blocked_reason = super::error_policy_finish::blocked_reason(telemetry);
         error_policy::note(telemetry, &decision, blocked_reason.as_deref());
         if policy.suspend_account && !account.is_empty() {
             super::error_policy_finish::persist_account_action(store, account, true, None, &policy.reason);

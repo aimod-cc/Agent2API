@@ -441,6 +441,58 @@ pub async fn cloud_sync_import_key(password: String) -> Result<Value, String> {
     gateway::call("POST", "/api/cloud-sync/import-key", Some(&payload)).await
 }
 
+/// 将前端已拿到的 base64 ZIP 文件经系统保存对话框落盘（避免 WebKit / Firefox 同步 revoke 下载失效）。
+#[tauri::command]
+pub async fn save_base64_file(
+    app: AppHandle,
+    filename: String,
+    #[allow(non_snake_case)] contentBase64: String,
+) -> Result<Value, String> {
+    use base64::Engine;
+    const MAX_SAVE_BYTES: usize = 32 * 1024 * 1024;
+    let raw_name = filename
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("plugin.zip");
+    let safe_name: String = raw_name
+        .chars()
+        .filter(|ch| !ch.is_control() && !matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        .collect();
+    let safe_name = if safe_name.is_empty() {
+        "plugin.zip".to_string()
+    } else {
+        safe_name
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(contentBase64.trim())
+        .map_err(|_| "文件内容编码无效".to_string())?;
+    if bytes.is_empty() || bytes.len() > MAX_SAVE_BYTES {
+        return Err("导出文件为空或超过 32 MiB 上限".to_string());
+    }
+    let is_zip = safe_name.to_ascii_lowercase().ends_with(".zip");
+    let saved_path = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+        let mut dialog = app.dialog().file().set_file_name(&safe_name);
+        if is_zip {
+            dialog = dialog.add_filter("ZIP", &["zip"]);
+        }
+        let Some(target) = dialog.blocking_save_file() else {
+            return Ok(None);
+        };
+        let path = target
+            .into_path()
+            .map_err(|error| format!("保存路径无效: {error}"))?;
+        std::fs::write(&path, &bytes).map_err(|error| format!("写入文件失败: {error}"))?;
+        Ok(Some(path.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|error| format!("保存文件任务中断: {error}"))??;
+    match saved_path {
+        Some(path) => Ok(json!({ "saved": true, "file": path })),
+        None => Ok(json!({ "canceled": true })),
+    }
+}
+
 /// 本地时间戳（yyyy-MM-dd-HH-mm-ss），避免引入时间格式化依赖
 fn timestamp_for_filename() -> String {
     let now = std::time::SystemTime::now()

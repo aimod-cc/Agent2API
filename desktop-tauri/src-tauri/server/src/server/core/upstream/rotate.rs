@@ -1086,6 +1086,18 @@ pub(super) fn pick_next_account(
     pinned: Option<&str>,
     request_routing: &super::route_context::RequestRouting,
 ) -> Option<Value> {
+    pick_next_account_with_floor(service, providers, keys, tried_ids, pinned, request_routing, None)
+}
+
+pub(super) fn pick_next_account_with_floor(
+    service: &UpstreamService,
+    providers: &[&str],
+    keys: &routing::CooldownKeys<'_>,
+    tried_ids: &[String],
+    pinned: Option<&str>,
+    request_routing: &super::route_context::RequestRouting,
+    context_failover_floor: Option<u64>,
+) -> Option<Value> {
     if tried_ids.last().is_some_and(|last| !allows_route_skip(service, last)) {
         return None;
     }
@@ -1116,7 +1128,10 @@ pub(super) fn pick_next_account(
         sticky_beats_order: settings.priority.sticky_beats_order(),
         rpm_used: Some(&rpm_used),
     };
-    let plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
+    let mut plan = routing::plan_route(&candidates, keys, &counts, tried_ids, now, &meta);
+    if let Some(floor) = context_failover_floor {
+        rerank_for_context_failover(&mut plan.ordered, keys, floor);
+    }
     plan.ordered.into_iter().next().map(|entry| entry.account)
 }
 

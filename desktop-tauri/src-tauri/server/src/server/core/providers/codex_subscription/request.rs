@@ -401,28 +401,29 @@ fn normalize_reasoning(
         if let Some(value) = fields.get("effort").and_then(Value::as_str) {
             // Codex 客户端选择 Persistent 时底层实际发送 reasoning.effort="disabled"
             //（上游目录列出的是 "persistent" 而非 "disabled"，且上游不接受 wire 值 "persistent"），
-            // 因此将 "persistent" 归一为 "disabled" 并直接透传给上游判定，避免本地白名单误拒。
+            // 因此将 "persistent" 归一为 "disabled"，并在本地目录校验中将两者视为等价：
+            // 目录支持 "persistent"/"disabled" 的账号放行并发送 "disabled"，
+            // 明确不支持的低配账号仍在本地拒绝以保留混合账号池自动切号能力。
             let value = match value {
                 "ultra" => "max",
                 "persistent" => "disabled",
                 other => other,
             }
             .to_string();
-            if value != "disabled" {
-                if let Some(levels) = catalog
-                    .and_then(|catalog| catalog.get("supported_reasoning_levels"))
-                    .and_then(Value::as_array)
+            if let Some(levels) = catalog
+                .and_then(|catalog| catalog.get("supported_reasoning_levels"))
+                .and_then(Value::as_array)
+            {
+                if !levels.is_empty()
+                    && !levels.iter().any(|entry| {
+                        let effort = account::text(entry, &["effort"]);
+                        effort == value || (value == "disabled" && effort == "persistent")
+                    })
                 {
-                    if !levels.is_empty()
-                        && !levels
-                            .iter()
-                            .any(|entry| account::text(entry, &["effort"]) == value)
-                    {
-                        return Err(GatewayError::bad_request(
-                            "这个 Codex 账号不支持所选思考等级，请换用相应套餐或调整等级",
-                        )
-                        .with_code("account_model_unavailable"));
-                    }
+                    return Err(GatewayError::bad_request(
+                        "这个 Codex 账号不支持所选思考等级，请换用相应套餐或调整等级",
+                    )
+                    .with_code("account_model_unavailable"));
                 }
             }
             fields.insert("effort".into(), json!(value));
@@ -909,7 +910,7 @@ mod tests {
 
         models::clear_for_test(&identity);
 
-        // 即便账号目录只有 low/medium/high，disabled 仍交给上游判定，其它不支持档位仍由本地拒绝
+        // 账号目录只有 low/medium/high（无 persistent/disabled）时，必须在本地拒绝以保留混合账号池自动切号
         let limited_account = sample_account("acct_codex_issue_1068_limited");
         let limited_identity = seed_test_model(&limited_account, "gpt-5.6-luna");
         let limited_disabled = json!({
@@ -917,9 +918,10 @@ mod tests {
             "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }],
             "reasoning": { "effort": "disabled" }
         });
-        let limited_plan = build_native_request(&limited_account, &limited_disabled, &HeaderMap::new())
-            .expect("disabled 应透传给上游由上游返回明确错误");
-        assert_eq!(limited_plan.body["reasoning"]["effort"], json!("disabled"));
+        let rejected_disabled = build_native_request(&limited_account, &limited_disabled, &HeaderMap::new())
+            .err()
+            .expect("不含 persistent/disabled 的账号应在本地拒绝以允许自动切号");
+        assert_eq!(rejected_disabled.code.as_deref(), Some("account_model_unavailable"));
 
         let unsupported_body = json!({
             "model": "gpt-5.6-luna",
@@ -931,5 +933,29 @@ mod tests {
             .expect("其它不在目录中的思考等级仍应被本地拦截");
         assert_eq!(rejected.code.as_deref(), Some("account_model_unavailable"));
         models::clear_for_test(&limited_identity);
+
+        // 目录未声明 supported_reasoning_levels 的模型不应拦截 disabled，继续透传上游判定
+        let manual_account = sample_account("acct_codex_issue_1068_manual");
+        let manual_identity = authorized_tokens(&manual_account)
+            .expect("测试凭据应可解析")
+            .identity();
+        models::seed_for_test(
+            &manual_identity,
+            vec![json!({
+                "slug": "gpt-custom-unlisted",
+                "display_name": "gpt-custom-unlisted",
+                "visibility": "list",
+                "base_instructions": "base codex instructions"
+            })],
+        );
+        let manual_disabled = json!({
+            "model": "gpt-custom-unlisted",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }],
+            "reasoning": { "effort": "disabled" }
+        });
+        let manual_plan = build_native_request(&manual_account, &manual_disabled, &HeaderMap::new())
+            .expect("未声明思考等级白名单的模型应继续透传 disabled");
+        assert_eq!(manual_plan.body["reasoning"]["effort"], json!("disabled"));
+        models::clear_for_test(&manual_identity);
     }
 }

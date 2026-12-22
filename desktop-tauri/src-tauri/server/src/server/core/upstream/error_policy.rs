@@ -279,3 +279,31 @@ pub(super) fn exclude_provider(service: &super::UpstreamService, providers: &[&s
         }
     }
 }
+
+/// 上下文超限顺延专用排除：只排除与失败目标「同提供商且同上游模型」的候选账号，
+/// 避免在路由组中同家提供商同时挂了小窗口与大窗口模型时把大窗口成员一并误杀。
+pub(super) fn exclude_context_exceeded_target(
+    service: &super::UpstreamService,
+    providers: &[&str],
+    keys: &super::rotate::CooldownKeys<'_>,
+    target: &super::RouteTarget,
+    tried: &mut Vec<String>,
+    pinned: Option<&str>,
+    routing: &super::route_context::RequestRouting,
+) {
+    let failed_model = target
+        .account
+        .as_ref()
+        .map(|account| keys.for_account(account))
+        .unwrap_or_else(|| keys.for_provider(&target.provider));
+    for account in super::rotate::scoped_accounts(service, providers, keys.request_model(), pinned, Some(routing)) {
+        if crate::server::core::routing::provider_of(&account) == target.provider
+            && keys.for_account(&account).eq_ignore_ascii_case(&failed_model)
+        {
+            let id = crate::server::core::routing_groups::attempt_key(&account);
+            if !tried.contains(&id) {
+                tried.push(id);
+            }
+        }
+    }
+}

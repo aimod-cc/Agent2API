@@ -882,8 +882,18 @@ pub(super) const REQUEST_REPRICE_COLUMNS: &str = "id, ts, model, account_id, acc
      first_response_ms, attempts, error, prompt_tokens, completion_tokens, total_tokens, \
      cache_read_tokens, provider, client_model, upstream_model, '[]' AS attempt_details, '[]' AS sensitive_hits, \
      client_reasoning, upstream_reasoning, phase, phase_started_at, is_test, \
-     CASE WHEN route IS NOT NULL AND instr(route, 'visionCompatibility') > 0 AND json_valid(route) \
-          THEN json_object('visionCompatibility', json_object('mode', json_extract(route, '$.visionCompatibility.mode'))) \
+     CASE WHEN route IS NOT NULL \
+               AND (instr(route, 'visionCompatibility') > 0 OR instr(route, 'serviceTier') > 0) \
+               AND json_valid(route) \
+          THEN CASE \
+               WHEN json_extract(route, '$.visionCompatibility.mode') IS NOT NULL \
+                    AND json_type(route, '$.serviceTier') = 'object' \
+               THEN json_object('visionCompatibility', json_object('mode', json_extract(route, '$.visionCompatibility.mode')), 'serviceTier', json(json_extract(route, '$.serviceTier'))) \
+               WHEN json_extract(route, '$.visionCompatibility.mode') IS NOT NULL \
+               THEN json_object('visionCompatibility', json_object('mode', json_extract(route, '$.visionCompatibility.mode'))) \
+               WHEN json_type(route, '$.serviceTier') = 'object' \
+               THEN json_object('serviceTier', json(json_extract(route, '$.serviceTier'))) \
+               ELSE NULL END \
           ELSE NULL END AS route, \
      client, api_key_id, api_key_name, api_key_source, credit, client_evidence, \
      cache_creation_tokens, cache_creation_1h_tokens, cost_usd, '[]' AS privacy_hits, origin, \

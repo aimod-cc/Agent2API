@@ -135,7 +135,10 @@ impl HttpRejectionObserver {
         self.state = State::Locked;
         self.buffer.clear();
         if self.kind == ObserverKind::Http200Rejection {
-            self.preparation.lock_permanent_replay_block();
+            self.preparation.lock_permanent_replay_block_with_detail(
+                "response_read",
+                "上游响应未能确认为未受理拒单，无法确认是否已扣费",
+            );
         }
     }
 

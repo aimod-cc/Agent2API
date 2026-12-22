@@ -136,11 +136,6 @@ pub(in crate::server::core::plugin_host) async fn open_pinned(params: &Value, cl
     open_with_client(params, None, Some(client), false, deadline).await
 }
 
-pub(in crate::server::core::plugin_host) async fn open_pinned_body(params: &Value, body: Option<RequestBody>,
-    client: reqwest::Client, deadline: HttpDeadline) -> Result<(Value, HttpHandle), proto::WireError> {
-    open_with_client(params, body, Some(client), false, deadline).await
-}
-
 pub(in crate::server::core::plugin_host) async fn open_tracked_pinned_body(params: &Value, body: Option<RequestBody>,
     client: reqwest::Client, deadline: HttpDeadline) -> Result<(Value, HttpHandle), HttpOpenError> {
     open_with_client_tracked(params, body, Some(client), false, deadline).await

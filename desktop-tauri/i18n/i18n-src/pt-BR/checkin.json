@@ -171,6 +171,7 @@
   "保活模型链（逗号分隔）": "Cadeia de modelos keep-alive (separados por vírgula)",
   "保活配置已保存": "Configurações de keep-alive salvas",
   "停止中…": "Parando...",
+  "停止失败": "Falha ao parar",
   "停止批量": "Parar lote",
   "先创建签到计划，再为它设置定时补签。": "Crie um agendamento de check-in e depois configure a reposição.",
   "先查询活动，再选择要领取的奖励；不会购买或订阅套餐": "Consulte as campanhas e escolha uma recompensa para resgatar. Nenhum plano será comprado ou assinado.",

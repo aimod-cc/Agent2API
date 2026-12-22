@@ -182,7 +182,7 @@ export const CHECKIN_JOB_POLL_MS = 1000
 
 type SharedWindow = {
   workbuddyDesktop?: CheckinBridge
-  wbZcodeClaimVerification?: { watch?: (accountId?: string) => () => void }
+  wbZcodeClaimVerification?: { watch?: (accountId?: string) => () => void; cancel?: () => void }
   wbApp?: {
     /** 切页 / 刷新时由壳调用；本页只在自己可见时轮询 */
     readonly currentPage?: string
@@ -520,8 +520,9 @@ async function watchCheckinJob(
 export async function cancelAllCheckin(): Promise<void> {
   try {
     await bridge().stopCheckinAll?.()
+    ;(window as unknown as SharedWindow).wbZcodeClaimVerification?.cancel?.()
   } catch (error) {
-    toast(`停止失败：${errorMessage(error)}`, 'err')
+    toast(`${t('停止失败')}：${errorMessage(error)}`, 'err')
   }
 }
 
