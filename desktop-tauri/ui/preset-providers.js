@@ -87,7 +87,7 @@
 
   const PRESET_PROVIDERS = [
     {
-      key: 'beichen', name: wbI18n.t('北辰 API 中转站'), icon: 'beichen.png',
+      key: 'beichen', name: wbI18n.t('北辰 API'), icon: 'beichen.png',
       sponsored: true,
       protocol: P.openai, baseUrl: 'https://api.beichenapi.com/v1',
       hint: wbI18n.t('使用北辰控制台生成的 API Key；可用模型与价格以平台实时信息为准。'),

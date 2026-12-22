@@ -35,8 +35,8 @@ fn default_items() -> Vec<Advertisement> {
             image_dark_url: String::new(),
             tone: "gold".into(),
             translations: translations([
-                ("zh-Hans", copy("北辰 API 中转站", "聚合多家主流模型，兼容 OpenAI 协议，提供流式响应与长思考模型连接支持。", "注册 / 获取 API Key", &["OpenAI", "流式响应", "长连接支持"])),
-                ("zh-Hant", copy("北辰 API 中轉站", "整合多家主流模型，相容 OpenAI 協定，提供串流回應與長思考模型連線支援。", "註冊 / 取得 API Key", &["OpenAI", "串流回應", "長連線支援"])),
+                ("zh-Hans", copy("北辰 API", "聚合多家主流模型，兼容 OpenAI 协议，提供流式响应与长思考模型连接支持。", "注册 / 获取 API Key", &["OpenAI", "流式响应", "长连接支持"])),
+                ("zh-Hant", copy("北辰 API", "整合多家主流模型，相容 OpenAI 協定，提供串流回應與長思考模型連線支援。", "註冊 / 取得 API Key", &["OpenAI", "串流回應", "長連線支援"])),
                 ("en", copy("Beichen API", "Access multiple leading model providers through an OpenAI-compatible API, with streaming responses and connection support for long-reasoning models.", "Register / Get API Key", &["OpenAI", "Streaming responses", "Long-lived connections"])),
                 ("ja", copy("北辰 API", "複数の主要モデルを OpenAI 互換 API で利用でき、ストリーミング応答と長時間推論モデルの接続に対応しています。", "登録 / API Key を取得", &["OpenAI", "ストリーミング応答", "長時間接続に対応"])),
                 ("ko", copy("Beichen API", "여러 주요 모델을 OpenAI 호환 API로 제공하며, 스트리밍 응답과 장시간 추론 모델의 연결을 지원합니다.", "가입 / API Key 받기", &["OpenAI", "스트리밍 응답", "장시간 연결 지원"])),

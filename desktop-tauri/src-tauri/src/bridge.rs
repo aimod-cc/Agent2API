@@ -875,6 +875,8 @@ const BRIDGE_JS: &str = r#"
     // 最近一次「检查更新」的结果（定时任务写入；app.js 轮询它亮侧栏徽标）
     getUpdateStatus: () => call('GET', '/api/update/status'),
     getAdvertisements: () => call('GET', '/api/advertisements'),
+    getActiveVoucher: () => call('GET', '/api/vouchers/active'),
+    claimVoucher: (campaignId) => call('POST', '/api/vouchers/claim', { campaignId: campaignId || '' }),
     // 「软件更新」的出网线路：null = 直连。更新面板「检查更新」左侧的下拉读写
     // （检查与下载安装包都走它，后端出口候选的第一优先级）
     getUpdateProxy: () => call('GET', '/api/update/proxy'),

@@ -60,7 +60,7 @@
   "按已验证邮箱只读引用 cursor-agent 当前登录态；每次操作重读 keychain/auth.json，不复制 token、不主动运行 CLI 续期，退出或失效后需在原客户端重登。": "Referencia o login atual do cursor-agent em modo somente leitura, fixado no e-mail verificado. Cada operação relê keychain/auth.json sem copiar tokens nem executar renovação pela CLI. Após sair ou expirar, entre novamente no cliente original.",
   "保存未确认": "Salvamento não confirmado",
   "保存未确认；请主动查询本次状态，不要再次确认导入。": "O resultado do salvamento não foi confirmado; verifique manualmente o status desta operação e não confirme a importação novamente.",
-  "北辰 API 中转站": "Beichen API Relay",
+  "北辰 API": "Beichen API",
   "备注名": "Rótulo",
   "备注与代理": "Nome e proxy",
   "本次插件包": "Este pacote de plugin",

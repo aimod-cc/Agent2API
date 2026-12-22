@@ -44,7 +44,7 @@ const ANTHROPIC_BETA_HEADERS = {
 export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = [
   {
     key: 'beichen',
-    name: '北辰 API 中转站',
+    name: '北辰 API',
     protocol: 'chat_completions',
     baseUrl: 'https://api.beichenapi.com/v1',
     hint: '使用北辰控制台生成的 API Key；可用模型与价格以平台实时信息为准。',

@@ -2467,6 +2467,8 @@ pub fn shim_js() -> &'static str {
     checkUpdate: function () { return invokeShell('check_update'); },
     getUpdateStatus: function () { return call('GET', '/api/update/status'); },
     getAdvertisements: function () { return call('GET', '/api/advertisements'); },
+    getActiveVoucher: function () { return call('GET', '/api/vouchers/active'); },
+    claimVoucher: function (campaignId) { return call('POST', '/api/vouchers/claim', { campaignId: campaignId || '' }); },
     // 设置页「版本信息」：与桌面 bridge 的同名方法成对存在（两边必须一起加，
     // 少一边时那一半形态会报「桥接方法缺失」）。网页端没有壳侧的
     // package_info / WebView 版本，这里补的是**浏览器**那份：

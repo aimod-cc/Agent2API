@@ -721,3 +721,171 @@ body.ck-chain-dragging { cursor: grabbing; user-select: none; }
 @media (max-width: 420px) {
   .ck-stats { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* ── 签到中心右下角合作福利浮卡（仅联网有库存时显示）── */
+.ck-voucher-card {
+  --ck-voucher-gold: #986719;
+  --ck-voucher-gold-soft: rgba(214, 161, 62, 0.1);
+  --ck-voucher-gold-line: rgba(206, 152, 46, 0.56);
+  position: fixed;
+  right: 22px;
+  bottom: 20px;
+  z-index: 40;
+  width: min(344px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 14px 15px;
+  border-radius: var(--r-lg, 12px);
+  border: 1px solid var(--ck-voucher-gold-line);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+[data-theme='dark'] .ck-voucher-card {
+  --ck-voucher-gold: #f1c86d;
+  --ck-voucher-gold-soft: rgba(232, 191, 101, 0.12);
+  --ck-voucher-gold-line: rgba(232, 191, 101, 0.45);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme='system'] .ck-voucher-card {
+    --ck-voucher-gold: #f1c86d;
+    --ck-voucher-gold-soft: rgba(232, 191, 101, 0.12);
+    --ck-voucher-gold-line: rgba(232, 191, 101, 0.45);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  }
+}
+.ck-voucher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ck-voucher-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ck-voucher-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.ck-voucher-logo-img {
+  width: 22px;
+  height: 22px;
+  object-fit: cover;
+  display: block;
+}
+.ck-voucher-logo-dark { display: none; }
+[data-theme='dark'] .ck-voucher-logo-light { display: none; }
+[data-theme='dark'] .ck-voucher-logo-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  [data-theme='system'] .ck-voucher-logo-light { display: none; }
+  [data-theme='system'] .ck-voucher-logo-dark { display: block; }
+}
+.ck-voucher-logo-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--ck-voucher-gold-soft);
+  color: var(--ck-voucher-gold);
+  flex-shrink: 0;
+}
+.ck-voucher-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ck-voucher-tag {
+  color: var(--ck-voucher-gold);
+  border-color: var(--ck-voucher-gold-line);
+  background: var(--ck-voucher-gold-soft);
+  flex-shrink: 0;
+}
+.ck-voucher-close {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.ck-voucher-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--ck-voucher-gold);
+  line-height: 1.4;
+}
+.ck-voucher-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.ck-voucher-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--r-sm, 8px);
+  border: 1px dashed var(--ck-voucher-gold-line);
+  background: var(--surface-2);
+}
+.ck-voucher-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-3);
+}
+.ck-voucher-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ck-voucher-gold);
+  cursor: pointer;
+}
+.ck-voucher-copy:hover { text-decoration: underline; }
+.ck-voucher-code {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: center;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text);
+  cursor: pointer;
+  user-select: all;
+  word-break: break-all;
+}
+.ck-voucher-code:hover { border-color: var(--ck-voucher-gold-line); }
+.ck-voucher-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+@media (max-width: 640px) {
+  .ck-voucher-card {
+    right: 12px;
+    bottom: 12px;
+    width: calc(100vw - 24px);
+  }
+}

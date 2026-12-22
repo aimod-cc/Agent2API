@@ -36,6 +36,7 @@
 // 「Agent」页：本机 AI 客户端配置接管（列表 / 保存 / 写入 / 预览 / 还原 / 导入）
 pub mod agents;
 pub mod advertisements;
+pub mod vouchers;
 pub mod docs;
 pub mod agent_resources;
 pub(crate) mod capacity_admission;

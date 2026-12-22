@@ -12,6 +12,7 @@ import { ScheduleTab } from './checkin-schedule-tab'
 import { MakeupTab } from './checkin-makeup-tab'
 import { t } from '../i18n'
 import { RecordsTab } from './checkin-records-tab'
+import { CheckinVoucherCard } from './checkin-voucher-card'
 import { pluginTaskRunning } from '../../../ui-shared/plugin-task-types'
 
 /**

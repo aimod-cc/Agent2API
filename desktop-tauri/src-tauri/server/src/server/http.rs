@@ -1140,6 +1140,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 注意：`/api/update`（没有尾斜杠）在 Node 里不命中前缀判定 → 全局 404，
         // 这里同样只注册 `{*rest}`（它要求至少一个非空段），行为一致。
         .route("/api/advertisements", get(api::advertisements::get))
+        .route("/api/vouchers/active", get(api::vouchers::active))
+        .route("/api/vouchers/claim", post(api::vouchers::claim))
         .route("/api/docs", get(api::docs::get))
         .route("/api/docs/refresh", post(api::docs::refresh))
         .route("/api/update/{*rest}", any(api::update::entry))
