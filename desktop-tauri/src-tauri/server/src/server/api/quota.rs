@@ -384,8 +384,21 @@ mod tests {
 
     #[test]
     fn public_snapshot_retains_is_guest_field_for_quota_filtering() {
-        let (_db, store, id) = crate::server::db::test_temp::store_with_account("quota-guest-check");
-        store.update_account_fields(&id, &json!({ "isGuest": true })).unwrap();
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("quota-guest-check");
+        let store = crate::server::core::account_store::AccountStore::with_db(Some(db));
+        let id = store
+            .plugin_upsert_account(
+                "quota-guest-1",
+                "chatglm",
+                "guest",
+                &json!({ "token": "guest-tok" }),
+                &json!({ "isGuest": true }),
+                false,
+            )
+            .expect("插件访客账号应能落库")["id"]
+            .as_str()
+            .expect("公开形态应带 id")
+            .to_string();
         let snapshot = store.routing_snapshot();
         let public = snapshot
             .public_accounts
