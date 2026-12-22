@@ -79,16 +79,17 @@ pub(super) fn prepare(
     if ctx.compact_routed || ctx.title_routed {
         crate::server::core::compact_routing::parameters::clear_source_reasoning(&mut body);
     }
-    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
+    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("").trim();
     let candidate = account.and_then(crate::server::core::routing_groups::candidate_model);
     let wire_model = resolve_wire_model(
         requested,
         ctx.direct_model.as_deref(),
         candidate,
         |model| {
-            crate::server::core::providers::catalog::effective_upstream_model(
+            crate::server::core::providers::catalog::wire_target_for_provider(
                 model, provider, account,
             )
+            .model
         },
         |model| {
             crate::server::core::providers::catalog::direct_wire_target_for_provider(
@@ -97,7 +98,15 @@ pub(super) fn prepare(
             .model
         },
     );
-    let prompt_upstream_model = &wire_model;
+    let prompt_upstream_model = if ctx.direct_model.is_some() || candidate.is_some() {
+        wire_model.clone()
+    } else if crate::server::core::custom_providers::is_custom_provider_id(provider) {
+        crate::server::core::providers::catalog::effective_upstream_model(
+            requested, provider, account,
+        )
+    } else {
+        wire_model.clone()
+    };
     let preserve_content = native.protocol == WireProtocol::Anthropic;
     if preserve_content || native.requires_native() {
         // 第一轮的内容同样会被后续签名绑定，不能等出现签名才停止改写。
@@ -290,6 +299,38 @@ mod tests {
             |model| format!("{model}-catalog-id"),
         );
         assert_eq!(candidate, "routed-model-catalog-id");
+    }
+
+    #[test]
+    fn native_requests_trim_requested_and_prefer_direct_over_candidate() {
+        let direct = resolve_wire_model(
+            "  alias  ",
+            Some("direct-model"),
+            Some("routed-model"),
+            |_| panic!("direct model should bypass alias resolution"),
+            |_| panic!("direct model should bypass candidate resolution"),
+        );
+        assert_eq!(direct, "direct-model");
+
+        let trimmed = crate::server::core::providers::catalog::wire_target_for_provider(
+            "  my-alias  ",
+            "custom-native-test",
+            None,
+        )
+        .model;
+        assert_eq!(trimmed, "my-alias");
+
+        let empty = resolve_wire_model(
+            "   ".trim(),
+            None,
+            None,
+            |alias| {
+                assert_eq!(alias, "");
+                String::new()
+            },
+            |_| panic!("unexpected routed candidate"),
+        );
+        assert_eq!(empty, "");
     }
 }
 
