@@ -662,6 +662,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/models/compact-routes", get(api::compact_routes::get_routes).put(api::compact_routes::put_routes))
         .route("/api/models/title-routes", get(api::title_routes::get_routes).put(api::title_routes::put_routes))
         .route("/api/models/state", post(api::model_manage::set_state))
+        .route("/api/models/state/batch", post(api::model_manage::set_state_batch))
+        .route("/api/models/auto-enable", post(api::model_manage::set_auto_enable))
         .route("/api/models/mappings", post(api::model_manage::add_mapping))
         .route("/api/models/mappings/remove", post(api::model_manage::remove_mapping))
         // 自定义模型（手动登记上游目录里没有的模型）

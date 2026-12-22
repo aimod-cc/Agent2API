@@ -19,6 +19,8 @@ type Props = {
   busy: boolean
   busyRow: string
   onFetchRow: (row: Row) => void
+  onManageRow?: (row: Row) => void
+  modelCountOf?: (provider: string) => { total: number; enabled: number }
   sourceCell: (provider: string, reported?: unknown) => React.ReactNode
   refreshedAt: (provider: string) => number
   formatTime: (value: number) => string
@@ -52,7 +54,7 @@ function nameCell(text: string) {
 
 export function ModelsFetchTable({
   status, rows, keyword, busy, busyRow,
-  onFetchRow, sourceCell, refreshedAt, formatTime,
+  onFetchRow, onManageRow, modelCountOf, sourceCell, refreshedAt, formatTime,
 }: Props) {
   const isEmptyState = status === 'loading' || !rows.length
 
@@ -61,13 +63,44 @@ export function ModelsFetchTable({
     bridge.wbTableColumns?.repaint?.(TABLE_COL_ID)
   }, [isEmptyState])
 
+  function rowCountCell(provider: string, reportedCount?: number) {
+    const stats = modelCountOf?.(provider)
+    if (stats && stats.total > 0) {
+      return (
+        <span
+          className='font-mono text-[11.5px] tabular-nums text-muted-foreground'
+          title={t('已启用 {enabled} / 共 {total} 个模型', { enabled: stats.enabled, total: stats.total })}
+        >
+          {stats.enabled}/{stats.total}
+        </span>
+      )
+    }
+    return rateCell(reportedCount ? t('{n} 个', { n: reportedCount }) : '—')
+  }
+
   function rowFetchButton(row: Row) {
     const fetching = busy && busyRow === row.provider
+    const stats = modelCountOf?.(row.provider)
+    const canManage = Boolean(onManageRow && stats && stats.total > 0)
+    if (!canManage) {
+      return (
+        <Button variant='outline' size='sm' className='w-full' disabled={busy}
+          title={t('只刷新这一家的模型清单')} onClick={() => onFetchRow(row)}>
+          {fetching ? t('获取中…') : row.item ? t('重新获取') : t('获取')}
+        </Button>
+      )
+    }
     return (
-      <Button variant='outline' size='sm' className='w-full' disabled={busy}
-        title={t('只刷新这一家的模型清单')} onClick={() => onFetchRow(row)}>
-        {fetching ? t('获取中…') : row.item ? t('重新获取') : t('获取')}
-      </Button>
+      <div className='flex items-center gap-1'>
+        <Button variant='outline' size='sm' className='min-w-0 flex-1 px-2' disabled={busy}
+          title={t('只刷新这一家的模型清单')} onClick={() => onFetchRow(row)}>
+          {fetching ? t('获取中…') : row.item ? t('重刷') : t('获取')}
+        </Button>
+        <Button variant='secondary' size='sm' className='shrink-0 px-2' disabled={busy}
+          title={t('选择要启用的模型')} onClick={() => onManageRow?.(row)}>
+          {t('选模型')}
+        </Button>
+      </div>
     )
   }
 
@@ -131,7 +164,7 @@ export function ModelsFetchTable({
                         <Badge variant='warning'>{t('未获取')}</Badge>
                       )}
                     </TableCell>
-                    <TableCell>{rateCell('—')}</TableCell>
+                    <TableCell>{rowCountCell(row.provider)}</TableCell>
                     <TableCell>{rateCell('—')}</TableCell>
                     <TableCell>{rateCell(at || '—')}</TableCell>
                     <TableCell className='sticky right-0 z-[1] bg-surface shadow-[-1px_0_0_var(--hairline)]'>{rowFetchButton(row)}</TableCell>
@@ -150,7 +183,7 @@ export function ModelsFetchTable({
                   <TableCell>{nameCell(row.label)}</TableCell>
                   <TableCell>{sourceCell(row.provider, item.accountId)}</TableCell>
                   <TableCell><Badge variant={kind.variant}>{kind.label}</Badge></TableCell>
-                  <TableCell>{rateCell(count ? t('{n} 个', { n: count }) : '—')}</TableCell>
+                  <TableCell>{rowCountCell(row.provider, count)}</TableCell>
                   <TableCell>
                     <span className='text-[11.5px] leading-[1.5] text-muted-foreground [overflow-wrap:anywhere]'>{t(note)}</span>
                   </TableCell>

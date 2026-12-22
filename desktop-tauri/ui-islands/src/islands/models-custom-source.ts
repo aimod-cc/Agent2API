@@ -149,6 +149,8 @@ export type ManageView = {
   /** 候选思考等级（只有内置家那份响应带；缺了走 models-reasoning.ts 的兜底表） */
   reasoningLevels?: string[]
   pricingSettings?: import('./model-pricing').ModelPricingSettings | null
+  /** 刷新远程目录发现新模型时是否自动启用（默认 false） */
+  autoEnableNewModels?: boolean
 }
 
 /** 目录缓存里的一条自定义提供商记录（providers.js 的 customList()） */

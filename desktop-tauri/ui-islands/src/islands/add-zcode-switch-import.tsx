@@ -2,6 +2,7 @@ import * as React from 'react'
 import { Alert, AlertDescription, AlertTitle, Badge, Button, Checkbox, Empty, Spinner } from '@ui'
 import { t } from '../i18n'
 import { AddFoot } from './add-account-kit'
+import type { AddPaneId } from './add-account-settings'
 import { accountRequest, closeAddModals, describeError, shared, toast } from './add-account-bridge'
 import { readProxyDraft, type ProxyDraft } from './accounts-proxy-form'
 import {
@@ -55,8 +56,8 @@ export function ZcodeSwitchImportPanel({
   disabled?: boolean
   footerHost: HTMLElement | null
   proxyDraft: ProxyDraft
-  readSettingsPayload: () => { payload: Record<string, unknown> } | { error: string; pane: 'basic' | 'forwarding' | 'query' | 'limiter' | 'network' }
-  onSelectPane: (pane: 'basic' | 'forwarding' | 'query' | 'limiter' | 'network') => void
+  readSettingsPayload: () => { payload: Record<string, unknown> } | { error: string; pane: AddPaneId }
+  onSelectPane: (pane: AddPaneId) => void
   onBusyChange: (busy: boolean) => void
   onResetSettings: () => void
 }): React.ReactElement | null {

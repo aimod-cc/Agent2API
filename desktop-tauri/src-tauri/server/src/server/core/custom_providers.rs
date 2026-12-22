@@ -1143,6 +1143,22 @@ pub fn create(payload: &Value) -> Result<Value, String> {
             resolve_balance_scheme(&scheme, &base_url).to_string()
         }
     };
+    let initial_models = match object.get("models") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(raw)) => {
+            let entries = validate_model_entries(raw)?;
+            let groups = config::routing_profiles();
+            if entries
+                .iter()
+                .filter_map(|item| item.get("id").and_then(Value::as_str))
+                .any(|model| groups.group_for_id(model).is_some())
+            {
+                return Err("模型的对外 ID 已被自定义路由组占用".to_string());
+            }
+            entries
+        }
+        Some(_) => return Err("models 必须是数组".to_string()),
+    };
     let mut item = json!({
         "id": id,
         "name": name,
@@ -1150,7 +1166,7 @@ pub fn create(payload: &Value) -> Result<Value, String> {
         "baseUrl": base_url,
         "enabled": true,
         "createdAt": logging::now_ms(),
-        "models": [],
+        "models": initial_models,
         "mappings": [],
         // per-provider 特判字段（预置目录带来的上游修正），见 validate_* 的说明
         "urlSuffix": validate_url_suffix(object.get("urlSuffix"))?,
@@ -1510,14 +1526,6 @@ pub async fn fetch_upstream_models(
     if base_url.is_empty() {
         return Err("该提供商没有配置 baseUrl，无法拉取模型清单".to_string());
     }
-    let base = base_url.trim_end_matches('/');
-    let url = if protocol == PROTOCOL_GEMINI {
-        crate::server::core::protocol::gemini::models_list_url(&base_url)
-    } else if protocol == PROTOCOL_ANTHROPIC && !base.ends_with("/v1") {
-        format!("{base}/v1/models")
-    } else {
-        format!("{base}/models")
-    };
     let credential = store
         .first_custom_credential(provider_id)
         .ok_or_else(|| {
@@ -1527,14 +1535,114 @@ pub async fn fetch_upstream_models(
     if let Some(message) = &credential.proxy_error {
         return Err(message.clone());
     }
-    let client = egress::client_for_policy(credential.proxy.as_ref(), !credential.proxy_direct);
+    let extra_headers = provider
+        .get("headers")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let ua = crate::server::core::user_agent::override_value(provider_id, &credential.user_agent);
+    fetch_upstream_models_with_params(
+        &protocol,
+        &base_url,
+        credential.api_key.trim(),
+        &extra_headers,
+        ua,
+        credential.proxy.as_ref(),
+        !credential.proxy_direct,
+    )
+    .await
+}
+
+/// 草稿态拉取上游模型清单（新增自定义提供商时，尚未创建 providerId 即可预览并勾选模型）。
+pub async fn fetch_upstream_models_draft(payload: &Value) -> Result<Vec<String>, String> {
+    let object = payload
+        .as_object()
+        .ok_or_else(|| "请求体必须是 JSON 对象".to_string())?;
+    let protocol = normalize_protocol(object.get("protocol"))?;
+    let base_url = normalize_base_url(
+        object
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+    )?;
+    let no_auth = object
+        .get("noAuth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let api_key = if no_auth {
+        ""
+    } else {
+        object
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+    };
+    if !no_auth && api_key.is_empty() {
+        return Err("请先填写 API Key，或勾选「该上游无需鉴权」后再获取模型".to_string());
+    }
+    let extra_headers_val = validate_headers(object.get("headers"))?;
+    let extra_headers = extra_headers_val.as_object().cloned().unwrap_or_default();
+    let raw_proxy = object.get("proxy");
+    let proxy_direct = crate::server::core::proxies::is_direct_config(raw_proxy);
+    let (proxy, proxy_error) = match crate::server::core::proxies::resolve_account_proxy(raw_proxy) {
+        Some(crate::server::core::proxies::ProxyResolution::Resolved(proxy))
+            if !proxy.host.trim().is_empty() && proxy.port.is_some_and(|port| port > 0) =>
+        {
+            (Some(proxy), None)
+        }
+        Some(_) => (
+            None,
+            Some("所选代理不可用，请检查网络代理配置后重试".to_string()),
+        ),
+        None => (None, None),
+    };
+    if let Some(message) = proxy_error {
+        return Err(message);
+    }
+    let raw_ua = object
+        .get("userAgent")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let ua = crate::server::core::user_agent::override_value("custom-draft", raw_ua);
+    fetch_upstream_models_with_params(
+        &protocol,
+        &base_url,
+        api_key,
+        &extra_headers,
+        ua,
+        proxy.as_ref(),
+        !proxy_direct,
+    )
+    .await
+}
+
+async fn fetch_upstream_models_with_params(
+    protocol: &str,
+    base_url: &str,
+    api_key: &str,
+    extra_headers: &Map<String, Value>,
+    user_agent_override: Option<String>,
+    proxy: Option<&crate::server::core::egress::ResolvedProxy>,
+    system_proxy_when_unset: bool,
+) -> Result<Vec<String>, String> {
+    let base = base_url.trim_end_matches('/');
+    let url = if protocol == PROTOCOL_GEMINI {
+        crate::server::core::protocol::gemini::models_list_url(base_url)
+    } else if protocol == PROTOCOL_ANTHROPIC && !base.ends_with("/v1") {
+        format!("{base}/v1/models")
+    } else {
+        format!("{base}/models")
+    };
+    let client = egress::client_for_policy(proxy, system_proxy_when_unset);
     let mut builder = client
         .get(&url)
         .timeout(Duration::from_millis(FETCH_MODELS_TIMEOUT_MS));
     // 凭证为空（无需鉴权的账号）时**一个鉴权头都不发**：空 Bearer 对严格的上游
     // 等同凭证错误，与「这家不要凭证」的语义正好相反（见函数头的说明）。
     // 顺序与转发路径保持一致：默认鉴权头 → 提供商静态自定义头（同名覆盖）→ 账号 UA 覆盖。
-    let api_key = credential.api_key.trim();
+    let api_key = api_key.trim();
     let mut headers: Vec<(String, String)> = Vec::new();
     if !api_key.is_empty() {
         if protocol == PROTOCOL_GEMINI {
@@ -1546,22 +1654,17 @@ pub async fn fetch_upstream_models(
             headers.push(("Authorization".to_string(), format!("Bearer {api_key}")));
         }
     }
-    if let Some(extra_headers) = provider.get("headers").and_then(Value::as_object) {
-        for (key, value) in extra_headers {
-            let Some(text) = value.as_str() else { continue };
-            match headers
-                .iter_mut()
-                .find(|(name, _)| name.eq_ignore_ascii_case(key))
-            {
-                Some(slot) => slot.1 = text.to_string(),
-                None => headers.push((key.clone(), text.to_string())),
-            }
+    for (key, value) in extra_headers {
+        let Some(text) = value.as_str() else { continue };
+        match headers
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        {
+            Some(slot) => slot.1 = text.to_string(),
+            None => headers.push((key.clone(), text.to_string())),
         }
     }
-    crate::server::core::user_agent::apply(
-        &mut headers,
-        crate::server::core::user_agent::override_value(provider_id, &credential.user_agent),
-    );
+    crate::server::core::user_agent::apply(&mut headers, user_agent_override);
     for (key, value) in headers {
         builder = builder.header(key, value);
     }

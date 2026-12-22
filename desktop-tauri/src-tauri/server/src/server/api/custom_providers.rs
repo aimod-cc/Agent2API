@@ -551,7 +551,24 @@ pub async fn fetch_custom_models(State(state): State<ServerState>, body: Bytes) 
         .unwrap_or("")
         .to_string();
     if provider_id.is_empty() {
-        return errors::management_error(400, "缺少提供商 id");
+        let has_base_url = object
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .map(|value| !value.trim().is_empty())
+            .unwrap_or(false);
+        if !has_base_url {
+            return errors::management_error(400, "缺少提供商 id 或 baseUrl");
+        }
+        return match custom_providers::fetch_upstream_models_draft(&Value::Object(object)).await {
+            Ok(models) => {
+                logging::log(
+                    "[CustomProvider]",
+                    &format!("✅ 预览拉取上游模型清单成功，共 {} 个模型（未保存，待确认）", models.len()),
+                );
+                ok_json(json!({ "models": models }))
+            }
+            Err(message) => errors::management_error(502, message),
+        };
     }
     if custom_providers::get(&provider_id).is_none() {
         return errors::management_error(404, format!("自定义提供商不存在: {provider_id}"));

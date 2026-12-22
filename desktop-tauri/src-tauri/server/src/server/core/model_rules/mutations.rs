@@ -69,6 +69,53 @@ pub fn set_state(provider: Option<&str>, id: &str, enabled: Option<bool>) -> Res
     })
 }
 
+/// 切换「新获取的模型默认自动启用」开关（默认 false：新发现的模型默认禁用，由用户按需启用）。
+pub fn set_auto_enable_new_models(enabled: bool) -> Result<ModelRules> {
+    mutate(|rules| {
+        rules.auto_enable_new_models = enabled;
+        Ok(rules.clone())
+    })
+}
+
+/// 原子批量启停同一提供商下的多个模型（添加账号 / 获取模型弹窗一次提交）。
+pub fn set_states_batch(provider: &str, items: &[(String, bool)]) -> Result<ModelRules> {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Err(GatewayError::bad_request("缺少提供商 id"));
+    }
+    let catalog = Catalog::current();
+    mutate(|rules| {
+        for (raw_id, enabled) in items {
+            let id = raw_id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let Some(target) = catalog.target(rules, provider, id) else {
+                return Err(GatewayError::with_status(
+                    404,
+                    format!("该提供商的清单里没有模型「{id}」"),
+                ));
+            };
+            let seen_key = format!("seen:{provider}:{target}");
+            if !rules
+                .seeded
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&seen_key))
+            {
+                rules.seeded.push(seen_key);
+            }
+            normalize_name(rules, &catalog, provider, &target);
+            if *enabled {
+                enable_exclusive(rules, &catalog, provider, &target, &target);
+            } else {
+                set_default(rules, &catalog, provider, &target, false);
+                normalize_name(rules, &catalog, provider, &target);
+            }
+        }
+        Ok(rules.clone())
+    })
+}
+
 pub fn add_mapping(
     alias: &str,
     target: &str,

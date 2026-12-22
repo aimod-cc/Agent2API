@@ -42,6 +42,12 @@ export type SharedWindow = {
     refreshModels(payload: {
       accounts: Record<string, string>; providers: string[]
     }): Promise<RefreshResponse | null | undefined>
+    getModelManage?: () => Promise<import('./models-custom-source').ManageView | null | undefined>
+    setModelStatesBatch?: (payload: {
+      provider: string
+      items: Array<{ id: string; enabled: boolean }>
+    }) => Promise<unknown>
+    setAutoEnableNewModels?: (enabled: boolean) => Promise<{ autoEnableNewModels?: boolean } | null | undefined>
   }
   wbApp?: {
     toast?: (message: string, kind?: 'err' | 'ok') => void
