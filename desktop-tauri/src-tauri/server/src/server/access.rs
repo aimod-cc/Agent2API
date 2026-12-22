@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::http::HeaderMap;
 
@@ -42,6 +42,7 @@ use crate::server::db::Db;
 use crate::server::logging;
 
 pub(crate) mod diagnostics;
+pub mod ip_blacklist;
 pub mod local_session;
 pub(crate) mod login_source;
 
@@ -102,10 +103,10 @@ const REFRESH_TTL: Duration = Duration::from_secs(30 * 24 * 3600);
 /// 窗外照旧判重放、整链作废。一分钟足够覆盖多标签页同时撞上 access 过期的
 /// 现场（客户端单飞只合并得了同一页面上下文内的并发）。
 const ROTATION_GRACE_MS: i64 = 60_000;
-/// 登录失败锁定：同一来源连续失败 5 次，锁 5 分钟（按 IP 不是全局 ——
-/// 全局锁会把「攻击者锁死管理员」变成一种攻击，Tinyauth 那个 CVE 的教训）
-const LOCKOUT_THRESHOLD: u32 = 5;
-const LOCKOUT_DURATION: Duration = Duration::from_secs(300);
+/// 启动或整库恢复时载入 IP 黑名单配置与封禁记录。
+pub fn load_ip_blacklist() {
+    ip_blacklist::load();
+}
 
 const KV_ADMIN_KEY: &str = "panelAdmin";
 const KV_TOKENS_KEY: &str = "panelTokens";
@@ -305,6 +306,39 @@ pub fn change_password(
     .and_then(|result| result.ok())
     .filter(|changed| *changed > 0)
     .ok_or_else(|| "写入新密码失败".to_string())?;
+
+    revoke_other_sessions(headers);
+    Ok(true)
+}
+
+/// 改管理员账号（用户名）：校验当前密码 → 更新 `kv.panelAdmin` 的 username → 撤销除当前会话外的所有会话链。
+///
+/// 返回 `Ok(true)` = 已改；`Ok(false)` = 当前密码不对；`Err` = 存储失败。
+pub fn change_username(
+    headers: &HeaderMap,
+    current_password: &str,
+    new_username: &str,
+) -> Result<bool, String> {
+    let Some((old_username, hash)) = store_admin() else {
+        return Err("尚未注册管理员账号".to_string());
+    };
+    if !verify_login(&old_username, current_password) {
+        return Ok(false);
+    }
+    let Some(db) = db() else {
+        return Err("数据库不可用，无法保存新管理员账号".to_string());
+    };
+    let payload = serde_json::json!({ "username": new_username, "hash": hash });
+    db.with_mut(|conn| {
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![KV_ADMIN_KEY, payload.to_string()],
+        )
+    })
+    .and_then(|result| result.ok())
+    .filter(|changed| *changed > 0)
+    .ok_or_else(|| "写入新管理员账号失败".to_string())?;
 
     revoke_other_sessions(headers);
     Ok(true)
@@ -1147,57 +1181,21 @@ fn cookie_values_from_str(header: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-// ── 登录失败锁定（按来源 IP）────────────────────────────────
+// ── 登录失败锁定（委托给 `ip_blacklist` 模块）────────────────
 
-struct Attempt {
-    failures: u32,
-    locked_until: Option<Instant>,
-}
-
-static ATTEMPTS: OnceLock<Mutex<HashMap<IpAddr, Attempt>>> = OnceLock::new();
-
-fn attempts() -> &'static Mutex<HashMap<IpAddr, Attempt>> {
-    ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 该来源当前是否处于登录锁定中。
+/// 该来源当前是否处于面板登录封禁中。
 pub fn login_locked(source: IpAddr) -> bool {
-    let table = match attempts().lock() {
-        Ok(table) => table,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    table
-        .get(&source)
-        .and_then(|attempt| attempt.locked_until)
-        .is_some_and(|until| Instant::now() < until)
+    ip_blacklist::check_blocked(source, false).is_some()
 }
 
-/// 登录失败：累计；达到阈值就锁定一段时间。
-pub fn record_login_failure(source: IpAddr) {
-    let mut table = match attempts().lock() {
-        Ok(table) => table,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    let attempt = table
-        .entry(source)
-        .or_insert(Attempt { failures: 0, locked_until: None });
-    attempt.failures += 1;
-    if attempt.failures >= LOCKOUT_THRESHOLD {
-        attempt.locked_until = Some(Instant::now() + LOCKOUT_DURATION);
-        attempt.failures = 0;
-    }
+/// 登录失败：按黑名单防爆破配置累计，达到阈值自动封禁（支持递增）。
+pub fn record_login_failure(source: IpAddr) -> ip_blacklist::FailureOutcome {
+    ip_blacklist::record_login_failure(source)
 }
 
-/// 登录成功：清空该来源的失败记录。
+/// 登录成功：清空该来源的失败记录与递增计数。
 pub fn clear_login_failures(source: IpAddr) {
-    match attempts().lock() {
-        Ok(mut table) => {
-            table.remove(&source);
-        }
-        Err(poisoned) => {
-            poisoned.into_inner().remove(&source);
-        }
-    };
+    ip_blacklist::clear_login_failures(source);
 }
 
 // ── /v1 fail-closed（headless 未配 Key 时拒绝转发，见 bin）────

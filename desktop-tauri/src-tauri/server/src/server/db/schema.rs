@@ -133,6 +133,8 @@ pub const RESERVED_KV_KEYS: &[&str] = &[
     // 只在内存，重启后浏览器带着还在的 cookie 撞 401，而 401 又不清 cookie，
     // 现场表现为「同一把对不上任何登录的指纹反复出现几十次」。
     "panelAccessSessions",
+    // 面板登录防爆破与 IP 黑名单（server::access::ip_blacklist）：配置、当前封禁列表与递增记录。
+    "panelIpBlacklist",
     // ALTCHA 机器人校验的 HMAC 密钥（server::altcha）：首次签发 challenge
     // 时生成并落库，只经 HMAC 使用、从不外发。属于「其它零散状态」，
     // 配置写入绝不能动它。

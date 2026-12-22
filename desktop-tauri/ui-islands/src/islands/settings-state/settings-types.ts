@@ -267,6 +267,8 @@ export type SettingsSnapshot = {
     username: string
     /** 改密码弹窗（非空 = 开着；busy 时按钮转圈，error 非空显示红字） */
     password: { busy: boolean; error: string } | null
+    /** 改管理员账号弹窗（非空 = 开着；busy 时按钮转圈，error 非空显示红字） */
+    usernameDialog: { busy: boolean; error: string } | null
   }
   /**
    * models.dev 模型元数据（能力位与逐模型思考档位）。
@@ -417,7 +419,7 @@ export const INITIAL: SettingsSnapshot = {
     downstreamRaw: null,
     upstreamRaw: null,
   },
-  account: { status: 'loading', registered: false, username: '', password: null },
+  account: { status: 'loading', registered: false, username: '', password: null, usernameDialog: null },
   modelsDev: { status: 'loading', enabled: true, source: '', updatedAt: 0, count: 0 },
   ioFailure: null,
   retentionConfirm: null,

@@ -1,0 +1,695 @@
+//! 面板登录防爆破与 IP 黑名单（Fail2ban 风格，支持递增封禁与落库持久化）。
+//!
+//! ── 设计要点 ──────────────────────────────────────────────────
+//!   · 默认开启：同一来源 IP 连续登录失败 5 次自动封禁 5 分钟；
+//!   · 递增封禁（默认开启）：24 小时窗口内反复触发自动封禁时按 3 倍递增
+//!     （5 分钟 → 15 分钟 → 45 分钟 → 135 分钟… 封顶 24 小时）；
+//!   · 封禁范围可配：默认仅拦截管理面板登录与管理接口（不影响 `/v1/*`
+//!     模型转发），也可按需切换为连同 `/v1/*` 一起拦截；
+//!   · 本机回环豁免（默认开启）：`127.0.0.1` / `::1` 不参与自动封禁，
+//!     避免反向代理未配置 `AGENT2API_TRUSTED_PROXIES` 时把管理员自己锁死；
+//!   · 落库持久化：配置、当前封禁列表与递增次数记录统一存进 `kv` 保留键
+//!     `panelIpBlacklist`（重启不丢失，过期条目自动清理）。
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::server::access::{kv_get, kv_put, now_ms};
+use crate::server::trusted_proxies::normalize_ip;
+
+pub const KV_IP_BLACKLIST_KEY: &str = "panelIpBlacklist";
+
+pub const DEFAULT_MAX_FAILURES: u32 = 5;
+pub const MIN_MAX_FAILURES: u32 = 1;
+pub const MAX_MAX_FAILURES: u32 = 100;
+
+pub const DEFAULT_BAN_MINUTES: u64 = 5;
+pub const MIN_BAN_MINUTES: u64 = 1;
+pub const MAX_BAN_MINUTES: u64 = 43_200; // 30 天
+
+/// 递增封禁的最高自动封禁时长（分钟；若用户将基础时长设得更高，则以基础时长为上限）。
+pub const PROGRESSIVE_CAP_MINUTES: u64 = 24 * 60;
+/// 递增计数的观察窗口（24 小时内再次触发才递增，否则从第 1 次重新计算）。
+const STRIKE_WINDOW_MS: i64 = 24 * 3600 * 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IpBanScope {
+    Panel,
+    All,
+}
+
+impl Default for IpBanScope {
+    fn default() -> Self {
+        Self::Panel
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IpBanSource {
+    Auto,
+    Manual,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpBlacklistSettings {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_max_failures")]
+    pub max_failures: u32,
+    #[serde(default = "default_ban_minutes")]
+    pub ban_minutes: u64,
+    #[serde(default = "default_true")]
+    pub progressive: bool,
+    #[serde(default)]
+    pub scope: IpBanScope,
+    #[serde(default = "default_true")]
+    pub exempt_loopback: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_max_failures() -> u32 {
+    DEFAULT_MAX_FAILURES
+}
+
+fn default_ban_minutes() -> u64 {
+    DEFAULT_BAN_MINUTES
+}
+
+impl Default for IpBlacklistSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_failures: DEFAULT_MAX_FAILURES,
+            ban_minutes: DEFAULT_BAN_MINUTES,
+            progressive: true,
+            scope: IpBanScope::Panel,
+            exempt_loopback: true,
+        }
+    }
+}
+
+impl IpBlacklistSettings {
+    pub fn normalized(mut self) -> Self {
+        self.max_failures = self.max_failures.clamp(MIN_MAX_FAILURES, MAX_MAX_FAILURES);
+        self.ban_minutes = self.ban_minutes.clamp(MIN_BAN_MINUTES, MAX_BAN_MINUTES);
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IpBlacklistEntry {
+    pub ip: String,
+    pub source: IpBanSource,
+    pub reason: String,
+    pub banned_at: i64,
+    /// `None` 表示永久封禁；`Some(ms)` 表示到期时间戳（毫秒）。
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub strikes: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StrikeRecord {
+    strikes: u32,
+    last_banned_at: i64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedState {
+    #[serde(default)]
+    settings: IpBlacklistSettings,
+    #[serde(default)]
+    entries: Vec<IpBlacklistEntry>,
+    #[serde(default)]
+    strikes: HashMap<String, StrikeRecord>,
+}
+
+#[derive(Default)]
+struct RuntimeState {
+    settings: IpBlacklistSettings,
+    entries: HashMap<IpAddr, IpBlacklistEntry>,
+    strikes: HashMap<IpAddr, StrikeRecord>,
+    /// 连续失败计数（纯内存，登录成功 / 触发封禁 / 手动解封后清零）。
+    failures: HashMap<IpAddr, u32>,
+}
+
+static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
+
+fn state() -> &'static Mutex<RuntimeState> {
+    STATE.get_or_init(|| Mutex::new(RuntimeState::default()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockedInfo {
+    pub ip: IpAddr,
+    pub source: IpBanSource,
+    pub reason: String,
+    pub expires_at: Option<i64>,
+    pub remaining_seconds: Option<u64>,
+    pub strikes: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailureOutcome {
+    Disabled,
+    ExemptLoopback,
+    Recorded { failures: u32, remaining: u32 },
+    Banned { duration_minutes: u64, strikes: u32 },
+}
+
+/// 按基础时长与触发次数计算本次封禁时长（分钟）。
+/// 递增模式按 3^(strikes - 1) 倍增长，上限 24 小时（或用户设定的更高基础时长）。
+pub fn compute_ban_minutes(base_minutes: u64, progressive: bool, strikes: u32) -> u64 {
+    let base = base_minutes.clamp(MIN_BAN_MINUTES, MAX_BAN_MINUTES);
+    if !progressive || strikes <= 1 {
+        return base;
+    }
+    let exp = strikes.saturating_sub(1).min(12);
+    let factor = 3u64.saturating_pow(exp);
+    let cap = base.max(PROGRESSIVE_CAP_MINUTES);
+    base.saturating_mul(factor).min(cap)
+}
+
+pub fn format_blocked_message(info: &BlockedInfo) -> String {
+    match info.remaining_seconds {
+        None => "当前 IP 已被管理员永久封禁".to_string(),
+        Some(secs) if secs < 60 => format!("当前 IP 已被封禁，请 {} 秒后再试", secs.max(1)),
+        Some(secs) => {
+            let mins = secs.div_ceil(60);
+            format!("当前 IP 已被封禁，请 {mins} 分钟后再试")
+        }
+    }
+}
+
+fn prune_expired(runtime: &mut RuntimeState, now: i64) -> bool {
+    let before_entries = runtime.entries.len();
+    runtime
+        .entries
+        .retain(|_, entry| entry.expires_at.is_none_or(|until| until > now));
+    let before_strikes = runtime.strikes.len();
+    runtime
+        .strikes
+        .retain(|_, record| now.saturating_sub(record.last_banned_at) <= STRIKE_WINDOW_MS);
+    runtime.entries.len() != before_entries || runtime.strikes.len() != before_strikes
+}
+
+fn persist(runtime: &RuntimeState) {
+    let mut entries: Vec<IpBlacklistEntry> = runtime.entries.values().cloned().collect();
+    entries.sort_by(|a, b| b.banned_at.cmp(&a.banned_at).then_with(|| a.ip.cmp(&b.ip)));
+    let strikes: HashMap<String, StrikeRecord> = runtime
+        .strikes
+        .iter()
+        .map(|(ip, rec)| (ip.to_string(), rec.clone()))
+        .collect();
+    let payload = PersistedState {
+        settings: runtime.settings.clone(),
+        entries,
+        strikes,
+    };
+    if let Ok(text) = serde_json::to_string(&payload) {
+        kv_put(KV_IP_BLACKLIST_KEY, &text);
+    }
+}
+
+/// 启动或整库恢复时从 `kv` 载入配置与封禁记录。
+pub fn load() {
+    let now = now_ms();
+    let parsed = kv_get(KV_IP_BLACKLIST_KEY)
+        .and_then(|text| serde_json::from_str::<PersistedState>(&text).ok());
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    runtime.failures.clear();
+    runtime.entries.clear();
+    runtime.strikes.clear();
+    if let Some(saved) = parsed {
+        runtime.settings = saved.settings.normalized();
+        for entry in saved.entries {
+            if let Ok(ip) = entry.ip.parse::<IpAddr>() {
+                let ip = normalize_ip(ip);
+                if entry.expires_at.is_none_or(|until| until > now) {
+                    runtime.entries.insert(
+                        ip,
+                        IpBlacklistEntry {
+                            ip: ip.to_string(),
+                            ..entry
+                        },
+                    );
+                }
+            }
+        }
+        for (ip_text, rec) in saved.strikes {
+            if let Ok(ip) = ip_text.parse::<IpAddr>() {
+                if now.saturating_sub(rec.last_banned_at) <= STRIKE_WINDOW_MS {
+                    runtime.strikes.insert(normalize_ip(ip), rec);
+                }
+            }
+        }
+    } else {
+        runtime.settings = IpBlacklistSettings::default();
+    }
+}
+
+pub fn get_settings() -> IpBlacklistSettings {
+    let runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    runtime.settings.clone()
+}
+
+pub fn update_settings(payload: &Value) -> Result<IpBlacklistSettings, String> {
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let mut next = runtime.settings.clone();
+    if let Some(enabled) = payload.get("enabled").and_then(Value::as_bool) {
+        next.enabled = enabled;
+    }
+    if let Some(max_failures) = payload.get("maxFailures").and_then(Value::as_u64) {
+        if !(MIN_MAX_FAILURES as u64..=MAX_MAX_FAILURES as u64).contains(&max_failures) {
+            return Err(format!(
+                "连续失败次数必须在 {MIN_MAX_FAILURES}–{MAX_MAX_FAILURES} 之间"
+            ));
+        }
+        next.max_failures = max_failures as u32;
+    }
+    if let Some(ban_minutes) = payload.get("banMinutes").and_then(Value::as_u64) {
+        if !(MIN_BAN_MINUTES..=MAX_BAN_MINUTES).contains(&ban_minutes) {
+            return Err(format!(
+                "基础封禁时长必须在 {MIN_BAN_MINUTES}–{MAX_BAN_MINUTES} 分钟之间"
+            ));
+        }
+        next.ban_minutes = ban_minutes;
+    }
+    if let Some(progressive) = payload.get("progressive").and_then(Value::as_bool) {
+        next.progressive = progressive;
+    }
+    if let Some(scope) = payload.get("scope").and_then(Value::as_str) {
+        next.scope = match scope.trim().to_ascii_lowercase().as_str() {
+            "panel" => IpBanScope::Panel,
+            "all" => IpBanScope::All,
+            _ => return Err("封禁范围只能选择 panel 或 all".to_string()),
+        };
+    }
+    if let Some(exempt) = payload.get("exemptLoopback").and_then(Value::as_bool) {
+        next.exempt_loopback = exempt;
+    }
+    runtime.settings = next.normalized();
+    persist(&runtime);
+    Ok(runtime.settings.clone())
+}
+
+/// 检查来源 IP 是否应被当前路由拦截。
+/// `is_gateway_route = true` 表示 `/v1/*` 等模型转发路由；`false` 表示管理面板路由。
+pub fn check_blocked(source: IpAddr, is_gateway_route: bool) -> Option<BlockedInfo> {
+    let ip = normalize_ip(source);
+    let now = now_ms();
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if prune_expired(&mut runtime, now) {
+        persist(&runtime);
+    }
+    let entry = runtime.entries.get(&ip)?;
+    if is_gateway_route && runtime.settings.scope == IpBanScope::Panel {
+        return None;
+    }
+    let remaining_seconds = entry
+        .expires_at
+        .map(|until| ((until - now).max(1) as u64).div_ceil(1000));
+    Some(BlockedInfo {
+        ip,
+        source: entry.source,
+        reason: entry.reason.clone(),
+        expires_at: entry.expires_at,
+        remaining_seconds,
+        strikes: entry.strikes,
+    })
+}
+
+/// 记录一次面板登录失败；达到阈值时按配置自动加入黑名单（支持递增封禁）。
+pub fn record_login_failure(source: IpAddr) -> FailureOutcome {
+    let ip = normalize_ip(source);
+    let now = now_ms();
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    prune_expired(&mut runtime, now);
+
+    if !runtime.settings.enabled {
+        return FailureOutcome::Disabled;
+    }
+    if runtime.settings.exempt_loopback && ip.is_loopback() {
+        return FailureOutcome::ExemptLoopback;
+    }
+
+    let threshold = runtime.settings.max_failures.max(MIN_MAX_FAILURES);
+    let failures = {
+        let count = runtime.failures.entry(ip).or_insert(0);
+        *count = count.saturating_add(1);
+        *count
+    };
+
+    if failures >= threshold {
+        runtime.failures.remove(&ip);
+        let strikes = if runtime.settings.progressive {
+            runtime
+                .strikes
+                .get(&ip)
+                .filter(|rec| now.saturating_sub(rec.last_banned_at) <= STRIKE_WINDOW_MS)
+                .map(|rec| rec.strikes.saturating_add(1))
+                .unwrap_or(1)
+        } else {
+            1
+        };
+        let duration_minutes = compute_ban_minutes(
+            runtime.settings.ban_minutes,
+            runtime.settings.progressive,
+            strikes,
+        );
+        let expires_at = now.saturating_add((duration_minutes as i64).saturating_mul(60_000));
+        let reason = if runtime.settings.progressive && strikes > 1 {
+            format!("连续登录失败 {threshold} 次（第 {strikes} 次递增封禁）")
+        } else {
+            format!("连续登录失败 {threshold} 次")
+        };
+        runtime.strikes.insert(
+            ip,
+            StrikeRecord {
+                strikes,
+                last_banned_at: now,
+            },
+        );
+        runtime.entries.insert(
+            ip,
+            IpBlacklistEntry {
+                ip: ip.to_string(),
+                source: IpBanSource::Auto,
+                reason,
+                banned_at: now,
+                expires_at: Some(expires_at),
+                strikes,
+            },
+        );
+        persist(&runtime);
+        FailureOutcome::Banned {
+            duration_minutes,
+            strikes,
+        }
+    } else {
+        FailureOutcome::Recorded {
+            failures,
+            remaining: threshold.saturating_sub(failures),
+        }
+    }
+}
+
+/// 登录成功：清空该来源的失败计数与递增封禁记录。
+pub fn clear_login_failures(source: IpAddr) {
+    let ip = normalize_ip(source);
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    runtime.failures.remove(&ip);
+    if runtime.strikes.remove(&ip).is_some() {
+        persist(&runtime);
+    }
+}
+
+/// 手动将指定 IP 加入黑名单。`duration_minutes` 为 `None` 或 `Some(0)` 表示永久封禁。
+pub fn ban_ip(
+    ip_text: &str,
+    duration_minutes: Option<u64>,
+    reason: Option<&str>,
+    requester_ip: Option<IpAddr>,
+) -> Result<IpBlacklistEntry, String> {
+    let parsed: IpAddr = ip_text
+        .trim()
+        .parse()
+        .map_err(|_| "请输入有效的 IPv4 或 IPv6 地址".to_string())?;
+    let ip = normalize_ip(parsed);
+    if let Some(self_ip) = requester_ip.map(normalize_ip) {
+        if self_ip == ip {
+            return Err("不能封禁当前正在使用的 IP 地址".to_string());
+        }
+    }
+    let now = now_ms();
+    let expires_at = match duration_minutes {
+        None | Some(0) => None,
+        Some(mins) => {
+            if mins > MAX_BAN_MINUTES {
+                return Err(format!("封禁时长不能超过 {MAX_BAN_MINUTES} 分钟"));
+            }
+            Some(now.saturating_add((mins as i64).saturating_mul(60_000)))
+        }
+    };
+    let clean_reason = reason
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.chars().take(120).collect::<String>())
+        .unwrap_or_else(|| "管理员手动封禁".to_string());
+
+    let entry = IpBlacklistEntry {
+        ip: ip.to_string(),
+        source: IpBanSource::Manual,
+        reason: clean_reason,
+        banned_at: now,
+        expires_at,
+        strikes: 0,
+    };
+
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    runtime.entries.insert(ip, entry.clone());
+    runtime.failures.remove(&ip);
+    persist(&runtime);
+    Ok(entry)
+}
+
+/// 解除指定 IP 的封禁，并清空其失败与递增计数。
+pub fn unban_ip(ip_text: &str) -> Result<bool, String> {
+    let parsed: IpAddr = ip_text
+        .trim()
+        .parse()
+        .map_err(|_| "请输入有效的 IPv4 或 IPv6 地址".to_string())?;
+    let ip = normalize_ip(parsed);
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let removed = runtime.entries.remove(&ip).is_some();
+    runtime.failures.remove(&ip);
+    let strike_removed = runtime.strikes.remove(&ip).is_some();
+    if removed || strike_removed {
+        persist(&runtime);
+    }
+    Ok(removed)
+}
+
+/// 清空全部封禁记录与递增计数。
+pub fn clear_all() -> usize {
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let count = runtime.entries.len();
+    runtime.entries.clear();
+    runtime.failures.clear();
+    runtime.strikes.clear();
+    persist(&runtime);
+    count
+}
+
+/// 生成供设置页展示的完整快照。
+pub fn snapshot(client_ip: Option<IpAddr>) -> Value {
+    let now = now_ms();
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if prune_expired(&mut runtime, now) {
+        persist(&runtime);
+    }
+    let mut entries: Vec<Value> = runtime
+        .entries
+        .values()
+        .map(|entry| {
+            let remaining_seconds = entry
+                .expires_at
+                .map(|until| ((until - now).max(1) as u64).div_ceil(1000));
+            json!({
+                "ip": entry.ip,
+                "source": entry.source,
+                "reason": entry.reason,
+                "bannedAt": entry.banned_at,
+                "expiresAt": entry.expires_at,
+                "remainingSeconds": remaining_seconds,
+                "strikes": entry.strikes,
+            })
+        })
+        .collect();
+    entries.sort_by(|a, b| {
+        let ta = a.get("bannedAt").and_then(Value::as_i64).unwrap_or(0);
+        let tb = b.get("bannedAt").and_then(Value::as_i64).unwrap_or(0);
+        tb.cmp(&ta)
+    });
+    json!({
+        "settings": runtime.settings,
+        "entries": entries,
+        "clientIp": client_ip.map(|ip| normalize_ip(ip).to_string()),
+        "progressiveCapMinutes": PROGRESSIVE_CAP_MINUTES,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset_state() {
+        let mut runtime = state().lock().unwrap_or_else(|e| e.into_inner());
+        *runtime = RuntimeState::default();
+    }
+
+    #[test]
+    fn progressive_duration_scales_and_caps_at_24h() {
+        assert_eq!(compute_ban_minutes(5, true, 1), 5);
+        assert_eq!(compute_ban_minutes(5, true, 2), 15);
+        assert_eq!(compute_ban_minutes(5, true, 3), 45);
+        assert_eq!(compute_ban_minutes(5, true, 4), 135);
+        assert_eq!(compute_ban_minutes(5, true, 5), 405);
+        assert_eq!(compute_ban_minutes(5, true, 6), 1215);
+        assert_eq!(compute_ban_minutes(5, true, 7), 1440);
+        // 关闭递增时恒定为基础时长
+        assert_eq!(compute_ban_minutes(5, false, 3), 5);
+    }
+
+    #[test]
+    fn loopback_is_exempt_by_default_and_can_be_toggled() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_state();
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        for _ in 0..10 {
+            assert_eq!(record_login_failure(lo), FailureOutcome::ExemptLoopback);
+        }
+        assert!(check_blocked(lo, false).is_none());
+
+        update_settings(&json!({ "exemptLoopback": false, "maxFailures": 2 })).unwrap();
+        assert_eq!(
+            record_login_failure(lo),
+            FailureOutcome::Recorded {
+                failures: 1,
+                remaining: 1
+            }
+        );
+        assert_eq!(
+            record_login_failure(lo),
+            FailureOutcome::Banned {
+                duration_minutes: 5,
+                strikes: 1
+            }
+        );
+        assert!(check_blocked(lo, false).is_some());
+    }
+
+    #[test]
+    fn auto_ban_progressive_strikes_and_scope_behavior() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_state();
+        update_settings(&json!({ "maxFailures": 2, "banMinutes": 5, "progressive": true }))
+            .unwrap();
+        let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+
+        assert_eq!(
+            record_login_failure(ip),
+            FailureOutcome::Recorded {
+                failures: 1,
+                remaining: 1
+            }
+        );
+        assert_eq!(
+            record_login_failure(ip),
+            FailureOutcome::Banned {
+                duration_minutes: 5,
+                strikes: 1
+            }
+        );
+        // 默认 scope = panel：拦截面板，放行网关 /v1/*
+        assert!(check_blocked(ip, false).is_some());
+        assert!(check_blocked(ip, true).is_none());
+
+        // 切换为 all：网关也一并拦截
+        update_settings(&json!({ "scope": "all" })).unwrap();
+        assert!(check_blocked(ip, true).is_some());
+
+        // 模拟第一次封禁到期，再次触发应递增为 15 分钟（第 2 次）
+        {
+            let mut runtime = state().lock().unwrap_or_else(|e| e.into_inner());
+            runtime.entries.remove(&ip);
+        }
+        record_login_failure(ip);
+        assert_eq!(
+            record_login_failure(ip),
+            FailureOutcome::Banned {
+                duration_minutes: 15,
+                strikes: 2
+            }
+        );
+
+        // 手动解封会同时清除封禁和递增计数
+        assert!(unban_ip("203.0.113.10").unwrap());
+        assert!(check_blocked(ip, false).is_none());
+        record_login_failure(ip);
+        assert_eq!(
+            record_login_failure(ip),
+            FailureOutcome::Banned {
+                duration_minutes: 5,
+                strikes: 1
+            }
+        );
+    }
+
+    #[test]
+    fn manual_ban_prevents_self_lockout_and_supports_permanent() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_state();
+        let me = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2));
+        assert!(ban_ip("198.51.100.2", None, None, Some(me)).is_err());
+
+        let entry = ban_ip("::ffff:198.51.100.9", None, Some("扫描器"), Some(me)).unwrap();
+        assert_eq!(entry.ip, "198.51.100.9");
+        assert!(entry.expires_at.is_none());
+        let blocked = check_blocked(
+            IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc633, 0x6409)),
+            false,
+        )
+        .unwrap();
+        assert!(blocked.remaining_seconds.is_none());
+        assert_eq!(format_blocked_message(&blocked), "当前 IP 已被管理员永久封禁");
+        assert_eq!(clear_all(), 1);
+        assert!(check_blocked(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 9)), false).is_none());
+    }
+}

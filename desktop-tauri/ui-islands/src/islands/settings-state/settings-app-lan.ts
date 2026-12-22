@@ -254,6 +254,7 @@ export async function loadAccount(): Promise<void> {
         registered: state?.registered === true,
         username: typeof state?.username === 'string' ? state.username : '',
         password: getSnapshot().account.password,
+        usernameDialog: getSnapshot().account.usernameDialog,
       },
     })
   } catch (error) {
@@ -304,6 +305,62 @@ export async function submitPasswordChange(oldPassword: string, newPassword: str
       account: {
         ...getSnapshot().account,
         password: { busy: false, error: errorMessage(error) },
+      },
+    })
+  }
+}
+
+/** 打开修改管理员账号弹窗 */
+export function openUsernameDialog(): void {
+  if (!getSnapshot().account.registered) return
+  publish({ account: { ...getSnapshot().account, usernameDialog: { busy: false, error: '' } } })
+}
+
+/** 关闭修改管理员账号弹窗（忙碌中不允许关） */
+export function closeUsernameDialog(): void {
+  if (getSnapshot().account.usernameDialog?.busy) return
+  publish({ account: { ...getSnapshot().account, usernameDialog: null } })
+}
+
+/** 提交修改管理员账号 */
+export async function submitUsernameChange(currentPassword: string, newUsername: string): Promise<void> {
+  const current = getSnapshot().account.usernameDialog
+  if (!current || current.busy) return
+  const trimmed = newUsername.trim()
+  if (!currentPassword) {
+    publish({ account: { ...getSnapshot().account, usernameDialog: { busy: false, error: t('请输入当前密码') } } })
+    return
+  }
+  if (!trimmed || trimmed.length > 64) {
+    publish({ account: { ...getSnapshot().account, usernameDialog: { busy: false, error: t('请填写管理员账号（1-64 字符）') } } })
+    return
+  }
+  if (trimmed === getSnapshot().account.username) {
+    publish({ account: { ...getSnapshot().account, usernameDialog: { busy: false, error: t('新账号不能与当前账号相同') } } })
+    return
+  }
+  const api = shared().workbuddyDesktop
+  if (!api?.changePanelUsername) {
+    publish({ account: { ...getSnapshot().account, usernameDialog: { busy: false, error: t('当前版本服务端暂不支持修改管理员账号') } } })
+    return
+  }
+  publish({ account: { ...getSnapshot().account, usernameDialog: { busy: true, error: '' } } })
+  try {
+    const res = await api.changePanelUsername(currentPassword, trimmed)
+    const updatedName = typeof res?.username === 'string' && res.username ? res.username : trimmed
+    publish({
+      account: {
+        ...getSnapshot().account,
+        username: updatedName,
+        usernameDialog: null,
+      },
+    })
+    toast(t('✅ 管理员账号已修改为「{name}」，其他设备的登录已失效', { name: updatedName }))
+  } catch (error) {
+    publish({
+      account: {
+        ...getSnapshot().account,
+        usernameDialog: { busy: false, error: errorMessage(error) },
       },
     })
   }

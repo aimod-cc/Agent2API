@@ -342,15 +342,16 @@ pub async fn panel_login(
     let username = body_str(&payload, "username");
     let client_ip = crate::server::trusted_proxies::resolve_client_ip(addr, &headers);
     let ip_text = client_ip.to_string();
-    if access::login_locked(client_ip) {
-        logging::log("[Security]", &format!("❌ 面板登录已锁定（{client_ip}）"));
+    if let Some(blocked) = access::ip_blacklist::check_blocked(client_ip, false) {
+        let message = access::ip_blacklist::format_blocked_message(&blocked);
+        logging::log("[Security]", &format!("❌ 面板登录已拦截（{client_ip}）：{message}"));
         crate::server::core::notifications::notify_login_failure(
             "账号密码",
             &username,
             &ip_text,
-            "登录失败次数过多，处于 5 分钟临时锁定中",
+            &message,
         );
-        return management_error(429, "登录失败次数过多，请 5 分钟后再试");
+        return management_error(429, &message);
     }
     if let Err(response) = check_captcha(&payload, state.local_panel).await {
         return response;
@@ -361,18 +362,23 @@ pub async fn panel_login(
         .unwrap_or("");
 
     if !access::verify_login(&username, password) {
-        access::record_login_failure(client_ip);
+        let outcome = access::record_login_failure(client_ip);
         logging::log("[Security]", &format!("❌ 面板登录失败（{client_ip}）"));
-        let reason = if access::login_locked(client_ip) {
-            "账号或密码不正确（连续失败已触发 5 分钟临时锁定）"
-        } else {
-            "账号或密码不正确"
+        let reason = match outcome {
+            access::ip_blacklist::FailureOutcome::Banned { duration_minutes, strikes } => {
+                logging::log(
+                    "[Security]",
+                    &format!("🚫 IP {client_ip} 连续登录失败触发自动封禁（{duration_minutes} 分钟，第 {strikes} 次）"),
+                );
+                format!("账号或密码不正确（已触发自动封禁 {duration_minutes} 分钟）")
+            }
+            _ => "账号或密码不正确".to_string(),
         };
         crate::server::core::notifications::notify_login_failure(
             "账号密码",
             &username,
             &ip_text,
-            reason,
+            &reason,
         );
         return management_error(401, "账号或密码不正确");
     }
@@ -441,6 +447,146 @@ pub async fn panel_change_password(headers: HeaderMap, body: Bytes) -> Response 
             management_error(500, &reason)
         }
     }
+}
+
+/// `POST /api/panel/change-username` —— 修改管理员账号（设置页「账户」）。
+///
+/// body：`{currentPassword, newUsername}`。要求当前密码校验；成功后撤销其他会话链，
+/// 当前这条会话保留。
+pub async fn panel_change_username(headers: HeaderMap, body: Bytes) -> Response {
+    if !access::admin_registered() {
+        return management_error(400, "尚未注册管理员账号");
+    }
+    let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
+    let current_password = payload
+        .get("currentPassword")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let new_username = body_str(&payload, "newUsername");
+    if current_password.is_empty() {
+        return management_error(400, "请输入当前密码");
+    }
+    if new_username.is_empty() || new_username.chars().count() > 64 {
+        return management_error(400, "请填写新管理员账号（64 字符以内）");
+    }
+    if access::admin_username().as_deref() == Some(new_username.as_str()) {
+        return management_error(400, "新账号不能与当前账号相同");
+    }
+    match access::change_username(&headers, current_password, &new_username) {
+        Ok(true) => {
+            logging::log(
+                "[Security]",
+                &format!("✅ 面板管理员账号已修改为「{new_username}」（其他会话已撤销）"),
+            );
+            ok_json(serde_json::json!({ "changed": true, "username": new_username }))
+        }
+        Ok(false) => management_error(400, "当前密码不正确"),
+        Err(reason) => {
+            logging::log("[Security]", &format!("❌ 修改管理员账号失败：{reason}"));
+            management_error(500, &reason)
+        }
+    }
+}
+
+fn optional_client_ip(headers: &HeaderMap, extensions: &axum::http::Extensions) -> Option<std::net::IpAddr> {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| crate::server::trusted_proxies::resolve_client_ip(*addr, headers))
+}
+
+/// `GET /api/panel/ip-blacklist` —— 读取 IP 防爆破配置与当前封禁列表。
+pub async fn panel_ip_blacklist_get(
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+) -> Response {
+    let client_ip = optional_client_ip(&headers, &extensions);
+    ok_json(access::ip_blacklist::snapshot(client_ip))
+}
+
+/// `PUT /api/panel/ip-blacklist/settings` —— 更新 IP 防爆破配置。
+pub async fn panel_ip_blacklist_settings_put(
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    body: Bytes,
+) -> Response {
+    let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
+    match access::ip_blacklist::update_settings(&payload) {
+        Ok(settings) => {
+            logging::log(
+                "[Security]",
+                &format!(
+                    "✅ 已更新 IP 防爆破配置：启用={} 阈值={}次 基础={}分钟 递增={} 范围={:?} 豁免回环={}",
+                    settings.enabled,
+                    settings.max_failures,
+                    settings.ban_minutes,
+                    settings.progressive,
+                    settings.scope,
+                    settings.exempt_loopback,
+                ),
+            );
+            let client_ip = optional_client_ip(&headers, &extensions);
+            ok_json(access::ip_blacklist::snapshot(client_ip))
+        }
+        Err(message) => management_error(400, &message),
+    }
+}
+
+/// `POST /api/panel/ip-blacklist/ban` —— 手动封禁指定 IP。
+pub async fn panel_ip_blacklist_ban(
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    body: Bytes,
+) -> Response {
+    let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
+    let ip = body_str(&payload, "ip");
+    let duration_minutes = payload
+        .get("durationMinutes")
+        .and_then(serde_json::Value::as_u64);
+    let reason = payload
+        .get("reason")
+        .and_then(serde_json::Value::as_str);
+    let requester_ip = optional_client_ip(&headers, &extensions);
+    match access::ip_blacklist::ban_ip(&ip, duration_minutes, reason, requester_ip) {
+        Ok(entry) => {
+            logging::log(
+                "[Security]",
+                &format!("🚫 已手动封禁 IP {}（原因：{}）", entry.ip, entry.reason),
+            );
+            ok_json(access::ip_blacklist::snapshot(requester_ip))
+        }
+        Err(message) => management_error(400, &message),
+    }
+}
+
+/// `POST /api/panel/ip-blacklist/unban` —— 解除指定 IP 的封禁。
+pub async fn panel_ip_blacklist_unban(
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    body: Bytes,
+) -> Response {
+    let payload = parse_body(&body).unwrap_or(serde_json::Value::Null);
+    let ip = body_str(&payload, "ip");
+    match access::ip_blacklist::unban_ip(&ip) {
+        Ok(removed) => {
+            if removed {
+                logging::log("[Security]", &format!("✅ 已解除 IP {} 封禁", ip.trim()));
+            }
+            let client_ip = optional_client_ip(&headers, &extensions);
+            ok_json(access::ip_blacklist::snapshot(client_ip))
+        }
+        Err(message) => management_error(400, &message),
+    }
+}
+
+/// `POST /api/panel/ip-blacklist/clear` —— 清空全部 IP 封禁记录。
+pub async fn panel_ip_blacklist_clear(
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+) -> Response {
+    let cleared = access::ip_blacklist::clear_all();
+    logging::log("[Security]", &format!("✅ 已清空 IP 黑名单（共 {cleared} 条）"));
+    let client_ip = optional_client_ip(&headers, &extensions);
+    ok_json(access::ip_blacklist::snapshot(client_ip))
 }
 
 /// `GET /api/panel/account` —— 当前管理员信息（设置页「账户」）。

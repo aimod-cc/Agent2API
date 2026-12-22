@@ -31,7 +31,7 @@ import {
   showCategory,
   useSettings,
 } from './settings-state'
-import { PasswordDialog, RetentionConfirmDialog } from './settings/settings-dialogs'
+import { PasswordDialog, RetentionConfirmDialog, UsernameDialog } from './settings/settings-dialogs'
 import { GatewayPane } from './settings/settings-gateway-pane'
 import { DisplayPane, GeneralPane } from './settings/settings-general-display-panes'
 import { iconHtml } from './settings/settings-primitives'
@@ -260,6 +260,7 @@ function SettingsPage() {
       <DatabaseBackupDialogs />
       <DbRestoreDialog />
       <PasswordDialog password={snap.account.password} />
+      <UsernameDialog currentUsername={snap.account.username} dialog={snap.account.usernameDialog} />
       <NetworkAccessDialog confirm={snap.lanConfirm} register={snap.lanRegister} />
     </div>
   )

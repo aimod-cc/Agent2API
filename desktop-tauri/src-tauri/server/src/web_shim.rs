@@ -2728,6 +2728,23 @@ pub fn shim_js() -> &'static str {
         newPassword: String(newPassword || ''),
       });
     },
+    changePanelUsername: function (currentPassword, newUsername) {
+      return call('POST', '/api/panel/change-username', {
+        currentPassword: String(currentPassword || ''),
+        newUsername: String(newUsername || ''),
+      });
+    },
+    getIpBlacklist: function () { return call('GET', '/api/panel/ip-blacklist'); },
+    saveIpBlacklistSettings: function (payload) {
+      return call('PUT', '/api/panel/ip-blacklist/settings', payload || {});
+    },
+    banIpAddress: function (payload) {
+      return call('POST', '/api/panel/ip-blacklist/ban', payload || {});
+    },
+    unbanIpAddress: function (ip) {
+      return call('POST', '/api/panel/ip-blacklist/unban', { ip: String(ip || '') });
+    },
+    clearIpBlacklist: function () { return call('POST', '/api/panel/ip-blacklist/clear', {}); },
 
     // ── models.dev 模型元数据（能力位与逐模型思考档位）──
     // 与上面几个开关同形：GET 读（开关 + 索引状态）、PUT 写开关；
