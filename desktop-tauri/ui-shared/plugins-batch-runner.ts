@@ -1,10 +1,10 @@
 import * as React from 'react'
-import type { PluginMutation, PluginOperation, PluginsPayload, ScriptOperation } from './plugins'
+import type { PluginMutation, PluginOperation, PluginsPayload, ScriptOperation, ThirdPartyConfirmResult, ThirdPartyPrepareResult } from './plugins'
 import { pluginInstallFailure, samePackOperation } from './plugins'
 import { isRecommendationInstalled, reinstallRequest } from './plugins-script-display'
 import { refreshPluginStartup } from './plugin-startup'
 import type { PluginBatchAction, PluginBatchItem } from './plugins-batch-items'
-import type { PluginTranslate } from './plugins-store'
+import type { PluginTranslate, ThirdPartyPrepareInput } from './plugins-store'
 
 export type PluginBatchPhase = 'ready' | 'running' | 'done'
 export type PluginBatchResult = {
@@ -70,6 +70,41 @@ function packStage(operation: PluginOperation, t: PluginTranslate): string {
   if (operation.stage === 'loading') return t('正在加载新插件…')
   if (operation.stage === 'restoring') return t('正在恢复旧版本插件…')
   return t('正在安装…')
+}
+
+export async function prepareAndConfirmThirdPartyUpdate(
+  base: '/api/plugins/third-party' | '/api/client-collectors/third-party',
+  input: ThirdPartyPrepareInput,
+  req: PluginRequest,
+  translate: PluginTranslate,
+  onStage: (message: string) => void = () => {},
+): Promise<ThirdPartyConfirmResult> {
+  onStage(translate('正在下载…'))
+  let prepared: ThirdPartyPrepareResult
+  try {
+    prepared = await req('POST', `${base}/prepare`, input, { retry: 'never' })
+  } catch (cause) {
+    if (uncertain(cause)) throw new PluginOperationUnconfirmed(defaultMessage(translate))
+    throw cause
+  }
+  if (!prepared?.token || !prepared.pack?.sha256) {
+    throw new PluginOperationUnconfirmed(defaultMessage(translate))
+  }
+  if (prepared.pack.permissionsExpanded) {
+    throw new Error(translate('新版本新增了权限，请单独点击更新确认'))
+  }
+  onStage(translate('正在安装…'))
+  try {
+    return await req(
+      'POST',
+      `${base}/confirm`,
+      { token: prepared.token, sha256: prepared.pack.sha256 },
+      { retry: 'never' },
+    )
+  } catch (cause) {
+    if (uncertain(cause)) throw new PluginOperationUnconfirmed(defaultMessage(translate))
+    throw cause
+  }
 }
 
 export function usePluginBatch({ request, refresh, synchronize, t, disabled, target, completed, scope = '' }: {
@@ -176,20 +211,33 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
           let notice = ''
           if (item.kind === 'pack') {
             if (action === 'install' || action === 'update') {
-              let response: { operation: PluginOperation }
-              try {
-                response = await req(
-                  'POST',
-                  action === 'update' ? '/api/plugins/update' : '/api/plugins/install-from-release',
-                  { id: item.id, target: targetRef.current },
-                  { retry: 'never' },
+              let initialOperation: PluginOperation | undefined
+              if (action === 'update' && item.thirdPartyUpdate) {
+                const confirmed = await prepareAndConfirmThirdPartyUpdate(
+                  '/api/plugins/third-party',
+                  item.thirdPartyUpdate,
+                  req,
+                  translate,
+                  message => finish(index, { message, percent: null }),
                 )
-              } catch (cause) {
-                if (uncertain(cause)) throw new PluginOperationUnconfirmed(defaultMessage(translate))
-                throw cause
+                initialOperation = confirmed && 'operation' in confirmed ? confirmed.operation : undefined
+              } else {
+                let response: { operation: PluginOperation }
+                try {
+                  response = await req(
+                    'POST',
+                    action === 'update' ? '/api/plugins/update' : '/api/plugins/install-from-release',
+                    { id: item.id, target: targetRef.current },
+                    { retry: 'never' },
+                  )
+                } catch (cause) {
+                  if (uncertain(cause)) throw new PluginOperationUnconfirmed(defaultMessage(translate))
+                  throw cause
+                }
+                initialOperation = response?.operation
               }
-              if (!response?.operation) throw new PluginOperationUnconfirmed(defaultMessage(translate))
-              const operation = await waitPackOperation(response.operation, req, translate, op => {
+              if (!initialOperation) throw new PluginOperationUnconfirmed(defaultMessage(translate))
+              const operation = await waitPackOperation(initialOperation, req, translate, op => {
                 finish(index, { message: packStage(op, translate), percent: op.stage === 'downloading' ? op.percent : null })
               })
               if (operation.error) throw new Error(pluginInstallFailure(operation, translate))
@@ -214,7 +262,15 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
           } else if (item.kind === 'task') {
             if (!item.id) throw new Error(translate('插件操作失败'))
             try {
-              if (action === 'install' || action === 'update') {
+              if (action === 'update' && item.thirdPartyUpdate) {
+                await prepareAndConfirmThirdPartyUpdate(
+                  '/api/plugins/third-party',
+                  item.thirdPartyUpdate,
+                  req,
+                  translate,
+                  message => finish(index, { message, percent: null }),
+                )
+              } else if (action === 'install' || action === 'update') {
                 await req('POST', '/api/task-plugins/install-store', { id: item.id }, { retry: 'never' })
               } else if (action === 'uninstall') {
                 await req('DELETE', `/api/task-plugins/${encodeURIComponent(item.id)}`, undefined, { retry: 'never' })
@@ -234,7 +290,18 @@ export function usePluginBatch({ request, refresh, synchronize, t, disabled, tar
             if (!item.id) throw new Error(translate('插件操作失败'))
             const base = item.collectorApiBase || '/api/local-collectors'
             try {
-              if (action === 'install' || action === 'update') {
+              if (action === 'update' && item.thirdPartyUpdate) {
+                const thirdPartyBase = base === '/api/client-collectors'
+                  ? '/api/client-collectors/third-party'
+                  : '/api/plugins/third-party'
+                await prepareAndConfirmThirdPartyUpdate(
+                  thirdPartyBase,
+                  item.thirdPartyUpdate,
+                  req,
+                  translate,
+                  message => finish(index, { message, percent: null }),
+                )
+              } else if (action === 'install' || action === 'update') {
                 await req('POST', `${base}/install-store`, { id: item.id }, { retry: 'never' })
               } else if (action === 'uninstall') {
                 await req('POST', `${base}/uninstall`, { id: item.id }, { retry: 'never' })
