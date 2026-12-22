@@ -97,3 +97,79 @@ fn single_key_upsert_updates_target_without_touching_other_or_reserved_keys() {
         .unwrap();
     assert_eq!(reserved, "\"keep\"");
 }
+
+#[test]
+fn stale_keys_never_deletes_protected_keys_but_allows_explicit_empty_update() {
+    let conn = database();
+    let api_keys = json!([{"id": "k1", "key": "enc1:secret"}]);
+    let custom_providers = json!([{"id": "p1", "name": "Custom"}]);
+    let initial = json!({
+        "apiKeys": api_keys,
+        "customProviders": custom_providers,
+        "old-setting": true
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    write_conn(&conn, &initial).unwrap();
+
+    // 残缺快照缺失受保护键：只删除普通过期键并返回，受保护键完好保留
+    let partial = json!({"new-setting": 42}).as_object().unwrap().clone();
+    let deleted = write_conn(&conn, &partial).unwrap();
+    assert_eq!(deleted, vec!["old-setting".to_string()]);
+    assert_eq!(
+        read_conn(&conn).unwrap(),
+        json!({
+            "apiKeys": api_keys,
+            "customProviders": custom_providers,
+            "new-setting": 42
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    );
+
+    // 显式写入 apiKeys: [] 时允许正常覆盖清空
+    let explicit_empty = json!({"apiKeys": []}).as_object().unwrap().clone();
+    let deleted = write_conn(&conn, &explicit_empty).unwrap();
+    assert_eq!(deleted, vec!["new-setting".to_string()]);
+    assert_eq!(
+        read_conn(&conn).unwrap(),
+        json!({
+            "apiKeys": [],
+            "customProviders": custom_providers
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    );
+}
+
+#[test]
+fn write_key_and_remove_updates_api_keys_and_cleans_legacy_key_without_touching_others() {
+    let conn = database();
+    conn.execute_batch(
+        "INSERT INTO kv(key,value) VALUES ('panelAdmin','\"keep\"'), ('port','3065'), ('apiKey','\"enc1:legacy\"'), ('apiKeys','[]');",
+    )
+    .unwrap();
+    let new_list = json!([{"id": "k1", "key": "enc1:new"}]);
+    write_key_and_remove_conn(&conn, "apiKeys", &new_list, "apiKey").unwrap();
+    assert_eq!(
+        read_conn(&conn).unwrap(),
+        json!({"port": 3065, "apiKeys": new_list})
+            .as_object()
+            .unwrap()
+            .clone()
+    );
+    let reserved: String = conn
+        .query_row("SELECT value FROM kv WHERE key='panelAdmin'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reserved, "\"keep\"");
+
+    // 若 remove_key 为保留键则拒绝删除
+    write_key_and_remove_conn(&conn, "apiKeys", &new_list, "panelAdmin").unwrap();
+    let reserved_after: String = conn
+        .query_row("SELECT value FROM kv WHERE key='panelAdmin'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(reserved_after, "\"keep\"");
+}

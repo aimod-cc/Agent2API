@@ -50,6 +50,15 @@ use crate::server::db::Db;
 #[path = "sql_tests.rs"]
 mod tests;
 
+/// 禁止被 `stale_keys` 扫删的核心配置键。
+///
+/// 这些键在正常业务中只会显式写入（如清空时写 `[]`），绝不会靠移除键来删除；
+/// 若残缺快照走整份写回，跳过删键可防止静默清空用户的网关 Key 或自定义提供商。
+const PROTECTED_CONFIG_KEYS: &[&str] = &[
+    crate::server::core::api_keys::KEY_API_KEYS,
+    crate::server::core::custom_providers::KEY_CUSTOM_PROVIDERS,
+];
+
 /// 配置迁移的完成标记键（`db::migrate::config` 的幂等闸门）。
 ///
 /// 与 `settings` 那种「目标键在不在」的闸门不同 —— 这里**必须**用标记：
@@ -119,17 +128,44 @@ pub(crate) fn read_conn(conn: &Connection) -> rusqlite::Result<Map<String, Value
 /// 「`Db::with` 给的 `&Connection`」与「迁移项给的 `&Connection`」两处，
 /// 而 `transaction()` 要 `&mut Connection`（理由与取舍见 `db::migrate` 模块头
 /// 第三条）。调用方保证期间不借用同一连接发别的语句。
-pub(crate) fn write_conn(conn: &Connection, raw: &Map<String, Value>) -> Result<(), String> {
+pub(crate) fn write_conn(
+    conn: &Connection,
+    raw: &Map<String, Value>,
+) -> Result<Vec<String>, String> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| format!("开启配置写入事务失败: {error}"))?;
     for (key, value) in raw {
         upsert(&tx, key, value)?;
     }
-    // 差集：库里的非保留键 − 新配置的键 = 本次要删掉的项
-    for key in stale_keys(&tx, raw)? {
+    // 差集：库里的非保留且非受保护键 − 新配置的键 = 本次要删掉的项
+    let deleted = stale_keys(&tx, raw)?;
+    for key in &deleted {
         tx.execute("DELETE FROM kv WHERE key = ?1", rusqlite::params![key])
             .map_err(|error| format!("删除配置项 {key} 失败: {error}"))?;
+    }
+    tx.commit()
+        .map_err(|error| format!("提交配置写入失败: {error}"))?;
+    Ok(deleted)
+}
+
+/// 在同一个事务中原子写入单个配置键，并按需删除指定的遗留配置键（不执行整表 `stale_keys` 扫删）。
+pub(crate) fn write_key_and_remove_conn(
+    conn: &Connection,
+    key: &str,
+    value: &Value,
+    remove_key: &str,
+) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启配置写入事务失败: {error}"))?;
+    upsert(&tx, key, value)?;
+    if !remove_key.is_empty() && !schema::is_reserved(remove_key) {
+        tx.execute(
+            "DELETE FROM kv WHERE key = ?1",
+            rusqlite::params![remove_key],
+        )
+        .map_err(|error| format!("删除配置项 {remove_key} 失败: {error}"))?;
     }
     tx.commit()
         .map_err(|error| format!("提交配置写入失败: {error}"))?;
@@ -194,7 +230,7 @@ fn upsert(conn: &Connection, key: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// 库里该删掉的配置键：非保留、且不在新配置里。
+/// 库里该删掉的配置键：非保留、非受保护、且不在新配置里。
 fn stale_keys(conn: &Connection, raw: &Map<String, Value>) -> Result<Vec<String>, String> {
     let mut statement = conn
         .prepare("SELECT key FROM kv")
@@ -205,7 +241,10 @@ fn stale_keys(conn: &Connection, raw: &Map<String, Value>) -> Result<Vec<String>
     let mut stale: Vec<String> = Vec::new();
     for row in rows {
         let key = row.map_err(|error| format!("读取配置键清单失败: {error}"))?;
-        if !schema::is_reserved(&key) && !raw.contains_key(&key) {
+        if !schema::is_reserved(&key)
+            && !PROTECTED_CONFIG_KEYS.contains(&key.as_str())
+            && !raw.contains_key(&key)
+        {
             stale.push(key);
         }
     }
@@ -252,7 +291,7 @@ pub(super) fn read_snapshot(db: &Db) -> Option<(Map<String, Value>, bool)> {
 /// `logging::log` 要往同一个库写 `logs` 表 —— `std::sync::Mutex` 不可重入，
 /// 在闭包里打日志等于当场死锁。所以这里只把 `Result` 交出去，日志由调用方
 /// 在锁外记（`config::save_raw` 就是这么做的）。
-pub(super) fn write_all(db: &Db, raw: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn write_all(db: &Db, raw: &Map<String, Value>) -> Result<Vec<String>, String> {
     match db.with(|conn| write_conn(conn, raw)) {
         None => Err("数据库不可用".to_string()),
         Some(result) => result,
@@ -262,6 +301,19 @@ pub(super) fn write_all(db: &Db, raw: &Map<String, Value>) -> Result<(), String>
 /// 仅写单个配置键：高频开关无需整表重刷与扫描删键。
 pub(super) fn write_key(db: &Db, key: &str, value: &Value) -> Result<(), String> {
     match db.with(|conn| upsert(conn, key, value)) {
+        None => Err("数据库不可用".to_string()),
+        Some(result) => result,
+    }
+}
+
+/// 原子写入单个配置键并删除指定遗留键，不触发整表 `stale_keys` 扫删。
+pub(super) fn write_key_and_remove(
+    db: &Db,
+    key: &str,
+    value: &Value,
+    remove_key: &str,
+) -> Result<(), String> {
+    match db.with(|conn| write_key_and_remove_conn(conn, key, value, remove_key)) {
         None => Err("数据库不可用".to_string()),
         Some(result) => result,
     }
