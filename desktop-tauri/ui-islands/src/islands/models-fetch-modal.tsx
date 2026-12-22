@@ -1,9 +1,7 @@
 import * as React from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  Badge,
   Button,
-  Checkbox,
   Dialog,
   DialogBody,
   DialogContent,
@@ -18,6 +16,7 @@ import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { t } from '../i18n'
 import { ModelsFetchCleanDialog, ModelsFetchCustomPanel, TrashGlyph, type ManagedModelEntry } from './models-fetch-custom'
 import { ModelsFetchError } from './models-fetch-error'
+import { ModelsFetchManageView } from './models-fetch-manage-view'
 import {
   ACCOUNTLESS_REFRESH,
   accountLabel,
@@ -714,113 +713,32 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
                 onRequestClean={setCleanTargets}
               />
             ) : managingProvider ? (
-              <div className='flex min-h-0 flex-1 flex-col gap-3'>
-                <div className='flex shrink-0 flex-wrap items-center gap-2'>
-                  <Button
-                    variant='outline'
-                    size='sm'
-                    disabled={busy}
-                    onClick={() => { setManagingProvider(null); setManageDraft({}); setHint('') }}
-                  >
-                    {t('返回提供商列表')}
-                  </Button>
-                  <span className='font-mono text-[13px] font-semibold'>{t(managingProvider.label)}</span>
-                  <Badge variant='outline'>
-                    {t('已启用 {enabled} / 共 {total}', { enabled: managingEnabledCount, total: managingList.length })}
-                  </Badge>
-                  <div className='mr-auto' />
-                  <label
-                    className='flex cursor-pointer items-center gap-1.5 text-[11.5px] text-muted-foreground'
-                    title={t('开启后，刷新目录新发现的模型会自动启用；关闭时新模型默认停用，需手动勾选启用。')}
-                  >
-                    <span>{t('新模型自动启用')}</span>
-                    <Switch
-                      checked={autoEnableNewModels}
-                      disabled={savingAutoEnable || busy}
-                      onCheckedChange={next => { void handleToggleAutoEnable(Boolean(next)) }}
-                      aria-label={t('新模型自动启用')}
-                    />
-                  </label>
-                  <Button
-                    variant='outline'
-                    size='sm'
-                    disabled={busy}
-                    onClick={() => {
-                      const targetRow = rows.find(r => r.provider === managingProvider.id)
-                        || { provider: managingProvider.id, label: managingProvider.label }
-                      void loadRow(targetRow)
-                    }}
-                  >
-                    {busyKind === 'row' && busyRow === managingProvider.id ? t('获取中…') : t('重新获取')}
-                  </Button>
-                </div>
-                <div className='flex shrink-0 flex-wrap items-center gap-2'>
-                  <SegmentedControl
-                    options={[
-                      { value: 'all', label: `${t('全部')} (${managingList.length})` },
-                      { value: 'disabled', label: `${t('未启用')} (${managingDisabledCount})` },
-                      { value: 'enabled', label: `${t('已启用')} (${managingEnabledCount})` },
-                    ]}
-                    value={manageFilter}
-                    onValueChange={next => setManageFilter(next as 'all' | 'disabled' | 'enabled')}
-                    aria-label={t('按启用状态筛选模型')}
-                  />
-                  <SearchInput
-                    className='w-[220px] flex-none'
-                    placeholder={t('搜索模型 ID…')}
-                    value={manageKeyword}
-                    onValueChange={setManageKeyword}
-                  />
-                  <div className='mr-auto' />
-                  <Button variant='ghost' size='sm' disabled={busy || !managingFiltered.length}
-                    onClick={() => batchToggleManagingVisible(true)}>
-                    {t('全选当前')}
-                  </Button>
-                  <Button variant='ghost' size='sm' disabled={busy || !managingFiltered.length}
-                    onClick={() => batchToggleManagingVisible(false)}>
-                    {t('取消当前')}
-                  </Button>
-                </div>
-                <div className='min-h-0 flex-1 overflow-y-auto rounded-md border border-hairline bg-surface'>
-                  {managingFiltered.length === 0 ? (
-                    <div className='flex h-full items-center justify-center px-4 py-8 text-[12.5px] text-muted-foreground'>
-                      {managingList.length === 0 ? t('该提供商暂无模型，请先点击「重新获取」') : t('没有匹配的模型')}
-                    </div>
-                  ) : (
-                    <div className='divide-y divide-hairline'>
-                      {managingFiltered.map(item => {
-                        const checked = managingEffective(item)
-                        const changed = Object.hasOwn(manageDraft, item.id) && manageDraft[item.id] !== item.enabled
-                        return (
-                          <div
-                            key={item.id}
-                            className='flex cursor-pointer items-center gap-3 px-3 py-2 text-[12.5px] hover:bg-muted/40'
-                            onClick={() => toggleManageModel(item, !checked)}
-                          >
-                            <Checkbox
-                              checked={checked}
-                              disabled={busy}
-                              onCheckedChange={next => toggleManageModel(item, Boolean(next))}
-                              onClick={event => event.stopPropagation()}
-                              aria-label={item.id}
-                            />
-                            <span className='min-w-0 flex-1 truncate font-mono text-[12px]'>{item.id}</span>
-                            {changed ? (
-                              <Badge variant={checked ? 'brand' : 'warning'}>
-                                {checked ? t('待启用') : t('待停用')}
-                              </Badge>
-                            ) : (
-                              <Badge variant={checked ? 'outline' : 'secondary'}>
-                                {checked ? t('已启用') : t('未启用')}
-                              </Badge>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </div>
-              </div>
+              <ModelsFetchManageView
+                providerLabel={managingProvider.label}
+                models={managingList}
+                filteredModels={managingFiltered}
+                enabledCount={managingEnabledCount}
+                disabledCount={managingDisabledCount}
+                draft={manageDraft}
+                filter={manageFilter}
+                keyword={manageKeyword}
+                autoEnableNewModels={autoEnableNewModels}
+                savingAutoEnable={savingAutoEnable}
+                busy={busy}
+                fetchingRow={busyKind === 'row' && busyRow === managingProvider.id}
+                effectiveEnabled={managingEffective}
+                onBack={() => { setManagingProvider(null); setManageDraft({}); setHint('') }}
+                onToggleAutoEnable={next => { void handleToggleAutoEnable(next) }}
+                onRefetch={() => {
+                  const targetRow = rows.find(r => r.provider === managingProvider.id)
+                    || { provider: managingProvider.id, label: managingProvider.label }
+                  void loadRow(targetRow)
+                }}
+                onFilterChange={setManageFilter}
+                onKeywordChange={setManageKeyword}
+                onBatchToggle={batchToggleManagingVisible}
+                onToggleModel={toggleManageModel}
+              />
             ) : (
               <>
                 <div className='flex shrink-0 flex-wrap items-center gap-2.5'>

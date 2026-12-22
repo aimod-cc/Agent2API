@@ -238,9 +238,11 @@
   .acct-table tbody tr.acct-row:hover td.cell-actions {
     background: color-mix(in srgb, var(--row-hover) 100%, var(--surface));
   }
-  .acct-table tbody tr.acct-row.selected td.cell-actions,
+  .acct-table tbody tr.acct-row.selected td.cell-actions {
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  }
   .acct-table tbody tr.acct-row.selected:hover td.cell-actions {
-    background: color-mix(in srgb, var(--primary-soft) 100%, var(--surface));
+    background: color-mix(in srgb, var(--primary) 16%, var(--surface));
   }
 }
 /* .cell-account 不写宽度：table-layout: fixed 下它会自动吃掉剩下的全部。

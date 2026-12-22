@@ -1581,8 +1581,7 @@ pub async fn fetch_upstream_models_draft(payload: &Value) -> Result<Vec<String>,
     if !no_auth && api_key.is_empty() {
         return Err("请先填写 API Key，或勾选「该上游无需鉴权」后再获取模型".to_string());
     }
-    let extra_headers_val = validate_headers(object.get("headers"))?;
-    let extra_headers = extra_headers_val.as_object().cloned().unwrap_or_default();
+    let extra_headers = validate_headers(object.get("headers"))?;
     let raw_proxy = object.get("proxy");
     let proxy_direct = crate::server::core::proxies::is_direct_config(raw_proxy);
     let (proxy, proxy_error) = match crate::server::core::proxies::resolve_account_proxy(raw_proxy) {
@@ -1605,7 +1604,11 @@ pub async fn fetch_upstream_models_draft(payload: &Value) -> Result<Vec<String>,
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    let ua = crate::server::core::user_agent::override_value("custom-draft", raw_ua);
+    let ua = if crate::server::core::user_agent::custom_overridable(&Value::Object(object.clone())) {
+        raw_ua
+    } else {
+        ""
+    };
     fetch_upstream_models_with_params(
         &protocol,
         &base_url,
@@ -1623,8 +1626,8 @@ async fn fetch_upstream_models_with_params(
     base_url: &str,
     api_key: &str,
     extra_headers: &Map<String, Value>,
-    user_agent_override: Option<String>,
-    proxy: Option<&crate::server::core::egress::ResolvedProxy>,
+    user_agent_override: &str,
+    proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
     system_proxy_when_unset: bool,
 ) -> Result<Vec<String>, String> {
     let base = base_url.trim_end_matches('/');

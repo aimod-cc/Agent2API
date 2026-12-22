@@ -207,10 +207,47 @@ describe('accounts table live resize & sticky actions (#1092)', () => {
     expect(table.style.minWidth).toBe('1541px')
   })
 
-  it('pins the accounts actions column sticky to the right edge on desktop', () => {
+  it('pins the accounts actions column sticky to the right edge on desktop with opaque selected backgrounds', () => {
     expect(PAGE_ACCOUNTS_CSS).toContain('.acct-table thead th[data-col="actions"]')
     expect(PAGE_ACCOUNTS_CSS).toContain('.acct-table tbody td.cell-actions')
     expect(PAGE_ACCOUNTS_CSS).toContain('position: sticky;')
     expect(PAGE_ACCOUNTS_CSS).toContain('right: 0;')
+    expect(PAGE_ACCOUNTS_CSS).toContain('color-mix(in srgb, var(--primary) 12%, var(--surface))')
+    expect(PAGE_ACCOUNTS_CSS).toContain('color-mix(in srgb, var(--primary) 16%, var(--surface))')
+    expect(PAGE_ACCOUNTS_CSS).not.toContain('color-mix(in srgb, var(--primary-soft) 100%, var(--surface))')
+  })
+
+  it('includes registered fingerprint column in models minWidth enforcement', () => {
+    const visibleKeys = ['check', 'model', 'fingerprint', 'rate', 'pricing', 'spec', 'alias', 'act']
+    document.body.innerHTML = `
+      <div class="page" data-page="gateway">
+        <div class="models-table-wrap">
+          <table class="models-table">
+            <colgroup>
+              ${visibleKeys.map(key => `<col data-col="${key}" />`).join('')}
+            </colgroup>
+            <thead>
+              <tr>
+                ${visibleKeys.map(key => `<th data-col="${key}">${key}</th>`).join('')}
+              </tr>
+            </thead>
+          </table>
+        </div>
+      </div>
+    `
+    const wrap = document.querySelector<HTMLElement>('.models-table-wrap')!
+    Object.defineProperty(wrap, 'clientWidth', { configurable: true, value: 1100 })
+    ;(window as unknown as Record<string, unknown>).wbModelsPanel = {
+      visibleColumns: () => visibleKeys.map(key => ({ key })),
+    }
+    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ alias: 400 }))
+    loadTableColumnsScript()
+    const api = (window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns
+    api?.repaint?.('models')
+    const table = document.querySelector<HTMLTableElement>('table.models-table')!
+    // 38 + 168 + 132 + 64 + 110 + 126 + 400 + 168 = 1206
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="fingerprint"]')!.style.width).toBe('132px')
+    expect(table.style.minWidth).toBe('1206px')
+    expect(table.style.width).toBe('1206px')
   })
 })

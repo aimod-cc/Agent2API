@@ -2,7 +2,7 @@ import { t } from '../i18n'
 import type { Method } from './add-account-dynamic-fields'
 import type { ProxyPayload } from './accounts-proxy-form'
 import {
-  accountCountOf, closeAddModals, describeError, normalizeLoginResult, postAccount, saveAccountProxySelection, shared, toast,
+  accountCountOf, closeAddModals, consumeProviderModelsConfigured, describeError, normalizeLoginResult, postAccount, saveAccountProxySelection, shared, toast,
 } from './add-account-bridge'
 import { accountImportNotice } from '../../../ui-shared/account-import-result'
 import {
@@ -281,7 +281,8 @@ export async function finalizeBatchImport({
       closeAddModals()
       await shared().wbApp?.refresh?.()
       toast(summary.message, summary.tone)
-      if (wasFirstAccount) {
+      const modelsAlreadyConfigured = consumeProviderModelsConfigured(provider)
+      if (wasFirstAccount && !modelsAlreadyConfigured) {
         shared().wbModelsFetchModal?.open?.({
           providerId: provider,
           custom: false,

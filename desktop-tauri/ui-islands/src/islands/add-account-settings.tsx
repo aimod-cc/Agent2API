@@ -66,6 +66,7 @@ type AddAccountSettingsValue = {
   setModelsConfigured: (next: boolean) => void
   dirtyPanes: Record<AddPaneId, boolean>
   readSettingsPayload: (options: BuildSettingsOptions) => BuildSettingsResult
+  flushBuiltinModelChanges: (provider: string) => Promise<string | undefined>
   applySettingsAfterCreate: (
     accountId: string | undefined,
     provider: string,
@@ -234,6 +235,30 @@ export function AddAccountSettingsProvider({
     return { payload }
   }, [])
 
+  const flushBuiltinModelChanges = React.useCallback(async (
+    provider: string,
+  ): Promise<string | undefined> => {
+    const modelChanges = latestRef.current.builtinModelChanges
+    const modelItems = Object.entries(modelChanges).map(([id, enabledState]) => ({ id, enabled: enabledState }))
+    if (provider && (latestRef.current.modelsConfigured || modelItems.length > 0)) {
+      markProviderModelsConfigured(provider)
+    }
+    if (!provider || !modelItems.length) return undefined
+    try {
+      const batchFn = shared().workbuddyDesktop?.setModelStatesBatch
+      if (batchFn) {
+        await batchFn({ provider, items: modelItems })
+      } else {
+        await accountRequest('POST', '/api/models/state/batch', { provider, items: modelItems })
+      }
+      latestRef.current.builtinModelChanges = {}
+      setBuiltinModelChanges({})
+      return undefined
+    } catch {
+      return t('账号已添加，但模型启停设置未能同步保存，请在模型管理中重新确认。')
+    }
+  }, [])
+
   const applySettingsAfterCreate = React.useCallback(async (
     accountId: string | undefined,
     provider: string,
@@ -256,26 +281,10 @@ export function AddAccountSettingsProvider({
         }
       }
     }
-    const modelChanges = latestRef.current.builtinModelChanges
-    const modelItems = Object.entries(modelChanges).map(([id, enabledState]) => ({ id, enabled: enabledState }))
-    if (provider && (latestRef.current.modelsConfigured || modelItems.length > 0)) {
-      markProviderModelsConfigured(provider)
-    }
-    if (provider && modelItems.length > 0) {
-      try {
-        const batchFn = shared().workbuddyDesktop?.setModelStatesBatch
-        if (batchFn) {
-          await batchFn({ provider, items: modelItems })
-        } else {
-          await accountRequest('POST', '/api/models/state/batch', { provider, items: modelItems })
-        }
-        setBuiltinModelChanges({})
-      } catch {
-        warnings.push(t('账号已添加，但模型启停设置未能同步保存，请在模型管理中重新确认。'))
-      }
-    }
+    const modelWarning = await flushBuiltinModelChanges(provider)
+    if (modelWarning) warnings.push(modelWarning)
     return warnings.length ? warnings.join('\n') : undefined
-  }, [readSettingsPayload])
+  }, [flushBuiltinModelChanges, readSettingsPayload])
 
   const dirtyPanes: Record<AddPaneId, boolean> = React.useMemo(() => ({
     basic: false,
@@ -318,6 +327,7 @@ export function AddAccountSettingsProvider({
     setModelsConfigured,
     dirtyPanes,
     readSettingsPayload,
+    flushBuiltinModelChanges,
     applySettingsAfterCreate,
     resetAll,
   }), [
@@ -338,6 +348,7 @@ export function AddAccountSettingsProvider({
     modelsConfigured,
     dirtyPanes,
     readSettingsPayload,
+    flushBuiltinModelChanges,
     applySettingsAfterCreate,
     resetAll,
   ])

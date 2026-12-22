@@ -85,10 +85,10 @@ pub async fn pick_bun_executable(
 /// 在桌面端本机读取一次性客户端登录态快照（供远端模式上传给远端网关导入）。
 #[tauri::command]
 pub async fn read_local_desktop_credentials(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     provider: String,
 ) -> Result<Value, String> {
-    if app.get_webview_window(crate::MAIN_WINDOW_LABEL).is_none() {
+    if window.label() != crate::MAIN_WINDOW_LABEL {
         return Err("本机登录态读取仅用于桌面主窗口".into());
     }
     let provider = provider.trim().to_string();

@@ -513,6 +513,7 @@ export function DynamicProviderBlock({
     clearCallback()
     progressRef.current = {}
     loginScope.current = null
+    const modelWarning = await settingsRef.current.flushBuiltinModelChanges(provider)
     if (!alive.current) { await shared().wbApp?.refresh?.(); return }
     setProgress({})
     setValues({})
@@ -524,7 +525,7 @@ export function DynamicProviderBlock({
     settings.resetAll()
     setError('')
     const nickname = textOf(result.session?.nickname)
-    const combinedWarning = [result.warning, extraWarning].filter(Boolean).join('\n')
+    const combinedWarning = [result.warning, extraWarning, modelWarning].filter(Boolean).join('\n')
     const mergedResult = combinedWarning ? { ...result, warning: combinedWarning } : result
     await afterAdd(addedLabelOf(result.account) || nickname, label, mergedResult, provider)
     if (combinedWarning) toast(t('账号已添加，但请留意：{warning}', { warning: combinedWarning }), 'warn')
@@ -578,6 +579,10 @@ export function DynamicProviderBlock({
           isCancelled: () => !alive.current,
           onProgress: next => { if (alive.current) setImportProgress(next) },
         })
+        if (outcome.added + outcome.updated > 0) {
+          const modelWarning = await settingsRef.current.flushBuiltinModelChanges(provider)
+          if (modelWarning && alive.current) toast(modelWarning, 'warn')
+        }
         if (!alive.current) {
           if (outcome.added + outcome.updated > 0) await shared().wbApp?.refresh?.()
           return

@@ -58,6 +58,8 @@ struct UsageSniffer {
     skip_lf: bool,
     first_line_seen: bool,
     non_error_event_seen: bool,
+    defer_telemetry_error: bool,
+    deferred_error: Option<String>,
     done: bool,
     failure: Option<Value>,
 }
@@ -189,7 +191,13 @@ impl UsageSniffer {
             let message = error.get("message").and_then(Value::as_str)
                 .or_else(|| error.as_str()).filter(|text| !text.trim().is_empty())
                 .map(str::to_string).unwrap_or_else(|| "上游流式返回错误".to_string());
-            telemetry.note_error(&message);
+            if self.defer_telemetry_error {
+                if self.deferred_error.is_none() {
+                    self.deferred_error = Some(message);
+                }
+            } else {
+                telemetry.note_error(&message);
+            }
         } else if complete {
             self.non_error_event_seen = true;
         }
@@ -253,6 +261,33 @@ impl RpcStream {
         private_failure: Option<PrivateFailureSlot>,
         lease: Arc<super::activity::UsageLease>,
     ) -> Self {
+        Self::with_pending_deferred(
+            provider,
+            host,
+            id,
+            events,
+            pending,
+            telemetry,
+            failure,
+            private_failure,
+            lease,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn with_pending_deferred(
+        provider: &'static str,
+        host: Arc<Host>,
+        id: i64,
+        events: super::StreamEvents,
+        pending: Option<Vec<u8>>,
+        telemetry: Arc<RequestTelemetry>,
+        failure: Option<FailureSlot>,
+        private_failure: Option<PrivateFailureSlot>,
+        lease: Arc<super::activity::UsageLease>,
+        defer_initial_error: bool,
+    ) -> Self {
         let (credit, mut credit_rx) = tokio::sync::mpsc::unbounded_channel::<usize>();
         let pump_host = host.clone();
         tokio::spawn(async move {
@@ -264,6 +299,7 @@ impl RpcStream {
         let mut usage = UsageSniffer {
             strict_provider: strict::applies(provider).then_some(provider),
             workbuddy: provider == "workbuddy" && host.options.wasm.is_some(),
+            defer_telemetry_error: defer_initial_error,
             ..UsageSniffer::default()
         };
         if let Some(bytes) = pending {
@@ -402,6 +438,13 @@ impl RpcStream {
     ///   并保持 `response_started()` 为 `false`，让上层进入统一错误策略结算
     ///   （解除粘性、记录账号冷却/降级；若未触碰重放锁则可顺延换号）；
     /// - 一旦看到首个正常事件或达到安全缓冲上限，立刻放行所有已读字节并补记首帧。
+    fn release_deferred_telemetry_error(&mut self) {
+        self.usage.defer_telemetry_error = false;
+        if let Some(message) = self.usage.deferred_error.take() {
+            self.telemetry.note_error(&message);
+        }
+    }
+
     pub(super) async fn peek_initial_inband_error(&mut self) -> Result<(), GatewayError> {
         const MAX_PEEK_BYTES: usize = 64 * 1024;
         const MAX_PEEK_CHUNKS: usize = 16;
@@ -424,12 +467,12 @@ impl RpcStream {
                 if !self.pending.is_empty() {
                     self.telemetry.note_transport_frame();
                 }
+                self.release_deferred_telemetry_error();
                 return Ok(());
             }
             if let Some(decision) = raw_json_initial_error(&self.pending) {
                 return match decision {
                     Ok(error) => {
-                        self.telemetry.note_error(&error.message);
                         self.close_conversation();
                         self.ended = true;
                         Err(error)
@@ -438,6 +481,7 @@ impl RpcStream {
                         if !self.pending.is_empty() {
                             self.telemetry.note_transport_frame();
                         }
+                        self.release_deferred_telemetry_error();
                         Ok(())
                     }
                 };
@@ -446,6 +490,7 @@ impl RpcStream {
                 if !self.pending.is_empty() {
                     self.telemetry.note_transport_frame();
                 }
+                self.release_deferred_telemetry_error();
                 return Ok(());
             }
             let event = if let Some(cancel) = self.telemetry.cancel_token() {
@@ -506,7 +551,6 @@ impl RpcStream {
                         return Err(frame_failure(&error));
                     }
                     if let Some(Ok(error)) = raw_json_initial_error(&self.pending) {
-                        self.telemetry.note_error(&error.message);
                         self.ended = true;
                         return Err(error);
                     }
@@ -524,6 +568,7 @@ impl RpcStream {
                     if !self.pending.is_empty() {
                         self.telemetry.note_transport_frame();
                     }
+                    self.release_deferred_telemetry_error();
                     return Ok(());
                 }
                 Some(StreamEvent::Done(Err(error))) => {
@@ -997,5 +1042,38 @@ mod tests {
         let mut sse_pending = VecDeque::new();
         sse_pending.push_back(Bytes::from_static(b"data: {\"choices\":[]}\n\n"));
         assert!(raw_json_initial_error(&sse_pending).is_none());
+    }
+
+    #[test]
+    fn usage_sniffer_defers_telemetry_error_until_released_so_failover_stays_clean() {
+        let telemetry = RequestTelemetry::new();
+        let mut sniffer = UsageSniffer {
+            defer_telemetry_error: true,
+            ..UsageSniffer::default()
+        };
+        sniffer.feed(
+            b"data: {\"error\":{\"message\":\"Request failed on first account\"}}\n\n",
+            &telemetry,
+        );
+        assert!(sniffer.failure.is_some());
+        assert_eq!(
+            sniffer.deferred_error.as_deref(),
+            Some("Request failed on first account")
+        );
+        assert!(
+            telemetry.snapshot().error.is_none(),
+            "首帧预检阶段不得提前污染整条请求的 telemetry.error"
+        );
+        let snap = telemetry.snapshot();
+        assert!(snap.first_response_at.is_none() && snap.first_frame_at.is_none());
+
+        // 若放行后需要补记错误，才写入 telemetry.error
+        if let Some(msg) = sniffer.deferred_error.take() {
+            telemetry.note_error(&msg);
+        }
+        assert_eq!(
+            telemetry.snapshot().error.as_deref(),
+            Some("Request failed on first account")
+        );
     }
 }

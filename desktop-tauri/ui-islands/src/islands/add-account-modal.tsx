@@ -329,7 +329,7 @@ function AddAccountFormContent({
                     : t('账号初始设置')}
               </span>
             </div>
-            <div ref={paneScroll} className='acct-dlg-scroll' aria-busy={proxy.busy}>
+            <div ref={paneScroll} className={activePane === 'models' ? 'acct-dlg-scroll acct-dlg-scroll-fixed' : 'acct-dlg-scroll'} aria-busy={proxy.busy}>
               <div className='acct-dlg-pane'>
                 {/* 首栏常驻 DOM（只用 hidden 切换）：保证登录引擎事件与草稿 ID 不因切栏丢失 */}
                 <div hidden={activePane !== 'basic'}>

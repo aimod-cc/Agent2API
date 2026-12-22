@@ -2429,7 +2429,9 @@ impl RpcAdapter {
         let bounded = strict || self.host.options.wasm.is_some() || tool_context.is_some();
         let failure = bounded.then(|| Arc::new(std::sync::Mutex::new(None)));
         let private_failure = strict.then(|| Arc::new(std::sync::Mutex::new(None)));
-        let mut source = super::RpcStream::with_pending(
+        let peek_initial_error =
+            stream && !strict && !workbuddy && tool_context.is_none() && (200..300).contains(&status);
+        let mut source = super::RpcStream::with_pending_deferred(
             self.id,
             self.host.clone(),
             id,
@@ -2439,9 +2441,10 @@ impl RpcAdapter {
             failure.clone(),
             private_failure.clone(),
             lease,
+            peek_initial_error,
         ).with_conversation(if stream { conversation.take() } else { None })
             .with_workbuddy(workbuddy_failure);
-        if stream && !strict && !workbuddy && tool_context.is_none() && (200..300).contains(&status) {
+        if peek_initial_error {
             if let Err(error) = source.peek_initial_inband_error().await {
                 drop(source);
                 if telemetry.is_cancelled() {

@@ -106,7 +106,12 @@
 .acct-dlg-scope { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-top: 2px; font-size: 11px; color: var(--text-3); white-space: nowrap; }
 .acct-dlg-scope.shared { color: var(--warn); }
 .acct-dlg-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 2px 22px 22px; scrollbar-gutter: stable; overscroll-behavior: contain; }
+.acct-dlg-scroll.acct-dlg-scroll-fixed { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 14px; }
 .acct-dlg-pane { display: block; min-width: 0; }
+.acct-dlg-scroll-fixed > .acct-dlg-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.acct-models-pane > .acct-dlg-group-wrap:first-child { flex: none; }
+.acct-models-pane > .acct-dlg-group-wrap:last-child { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.acct-models-pane > .acct-dlg-group-wrap:last-child > .acct-dlg-group { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* ── 分组：名称在框外，框内细线分行 ─────────────────────────── */
 

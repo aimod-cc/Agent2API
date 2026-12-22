@@ -264,7 +264,7 @@ function CustomModelsPane({
   const totalSelected = existingModelIds.length + settings.customModelIds.length
 
   return (
-    <div className='flex flex-col gap-3.5'>
+    <div className='acct-models-pane flex min-h-0 flex-1 flex-col gap-3.5'>
       <SettingGroup
         title={t('上游模型获取')}
         action={
@@ -331,8 +331,8 @@ function CustomModelsPane({
           </span>
         }
       >
-        <div className='flex flex-col gap-2.5 px-3.5 py-3'>
-          <div className='flex flex-wrap items-center gap-2'>
+        <div className='flex min-h-0 flex-1 flex-col gap-2.5 px-3.5 py-3'>
+          <div className='flex shrink-0 flex-wrap items-center gap-2'>
             <SearchInput
               className='min-w-[180px] flex-1'
               placeholder={t('搜索模型 ID…')}
@@ -378,7 +378,7 @@ function CustomModelsPane({
               {t('当前筛选条件下没有匹配的模型')}
             </div>
           ) : (
-            <div className='max-h-[260px] divide-y divide-hairline overflow-y-auto rounded-md border border-hairline bg-surface'>
+            <div className='min-h-0 flex-1 divide-y divide-hairline overflow-y-auto rounded-md border border-hairline bg-surface'>
               {filteredIds.map(id => {
                 const key = normalizeModelKey(id)
                 const isAdded = existingSet.has(key)
@@ -573,7 +573,7 @@ function BuiltinModelsPane({
   const pendingCount = Object.keys(settings.builtinModelChanges).length
 
   return (
-    <div className='flex flex-col gap-3.5'>
+    <div className='acct-models-pane flex min-h-0 flex-1 flex-col gap-3.5'>
       <SettingGroup
         title={t('新发现模型策略')}
         action={
@@ -606,8 +606,8 @@ function BuiltinModelsPane({
           </span>
         }
       >
-        <div className='flex flex-col gap-2.5 px-3.5 py-3'>
-          <div className='flex flex-wrap items-center gap-2'>
+        <div className='flex min-h-0 flex-1 flex-col gap-2.5 px-3.5 py-3'>
+          <div className='flex shrink-0 flex-wrap items-center gap-2'>
             <Button
               type='button'
               variant='outline'
@@ -684,7 +684,7 @@ function BuiltinModelsPane({
               {t('当前筛选条件下没有匹配的模型')}
             </div>
           ) : (
-            <div className='max-h-[250px] divide-y divide-hairline overflow-y-auto rounded-md border border-hairline bg-surface'>
+            <div className='min-h-0 flex-1 divide-y divide-hairline overflow-y-auto rounded-md border border-hairline bg-surface'>
               {filteredModels.map(model => {
                 const enabled = effectiveBuiltinEnabled(model, settings.builtinModelChanges)
                 const modified = Object.hasOwn(settings.builtinModelChanges, model.id)
