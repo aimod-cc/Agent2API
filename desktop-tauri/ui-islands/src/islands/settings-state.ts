@@ -16,6 +16,7 @@ import {
   loadDeveloperRoleCompat,
   loadModelsDev,
   loadPrivacy,
+  loadQuotaApi,
   loadReasoningCollapse,
   loadSanitize,
 } from './settings-state/settings-gateway-features'
@@ -81,6 +82,7 @@ export async function load({ checkUpdate = false }: { checkUpdate?: boolean } = 
       loadDeveloperRoleCompat(),
       loadReasoningCollapse(),
       loadCors(),
+      loadQuotaApi(),
       loadStorage(),
       loadAccount(),
       loadModelsDev(),

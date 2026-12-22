@@ -31,6 +31,7 @@ export type BusyScope =
   | 'reasoningCollapse'
   | 'clineHeaders'
   | 'cors'
+  | 'quotaApi'
   | 'prompt'
   | 'modelsDev'
   | 'modelsDevRefresh'
@@ -253,6 +254,7 @@ export type SettingsSnapshot = {
   reasoningCollapse: ReasoningCollapseState
   clineHeaders: ClineHeadersState
   cors: CorsState
+  quotaApi: CorsState
   prompt: PromptState
   storage: StorageState
   /**
@@ -392,6 +394,7 @@ export const INITIAL: SettingsSnapshot = {
   reasoningCollapse: { status: 'loading', on: false },
   clineHeaders: { status: 'loading', defaults: {}, overrides: {}, effective: {} },
   cors: { status: 'loading', on: false },
+  quotaApi: { status: 'loading', on: false },
   prompt: {
     status: 'loading',
     mode: 'passthrough',

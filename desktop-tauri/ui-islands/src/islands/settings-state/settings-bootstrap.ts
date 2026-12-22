@@ -12,6 +12,7 @@ export type SettingsBootstrapPayload = {
   developerRoleCompat?: unknown
   reasoningCollapse?: unknown
   cors?: unknown
+  quotaApi?: unknown
   storage?: unknown
   panelAccount?: unknown
   modelsMetadata?: unknown

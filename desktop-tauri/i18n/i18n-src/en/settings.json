@@ -1898,5 +1898,16 @@
   "范围 {min}~{max} 秒（默认 20 秒）。超时、审核模型异常或结果无法解析时按安全优先策略拒绝自动放行。": "Range {min}–{max} seconds (default 20s). Fails closed (denies auto-approval) on timeout, model error, or unparseable output.",
   "超时时间必须是 {min}~{max} 的整数": "Timeout must be an integer between {min} and {max}",
   "默认关闭，开启后仅对携带 safeguards 字段的 Anthropic /v1/messages 请求生效：转发给第三方上游前自动剥离不兼容扩展头，再由所选审核模型评估工具调用安全性。此处保存的配置优先于环境变量 AGENT2API_SAFEGUARDS_*。": "Off by default. When enabled, applies only to Anthropic /v1/messages requests carrying the safeguards field: strips incompatible extension headers before forwarding to third-party upstreams, then evaluates tool-call safety with the selected classifier model. Settings saved here take precedence over AGENT2API_SAFEGUARDS_* environment variables.",
-  "为 Claude Code Auto mode 开启服务器端安全检查并指定审核模型与超时": "Enable server-side safeguards for Claude Code Auto mode and configure classifier model and timeout"
+  "为 Claude Code Auto mode 开启服务器端安全检查并指定审核模型与超时": "Enable server-side safeguards for Claude Code Auto mode and configure classifier model and timeout",
+  "额度快照只读接口": "Read-only quota snapshot API",
+  "允许通过网关 API Key 读取本地缓存的提供商额度快照（GET /v1/quota）": "Allow reading cached provider quota snapshots via gateway API key (GET /v1/quota)",
+  "开启后，持有有效网关 API Key 的外部客户端（如模型选择器插件）可调用 GET /v1/quota 读取网关已采集的提供商级剩余额度汇总。仅读本地缓存、绝不触发上游查询，按 Key 的提供商和账号权限过滤，且不返回账号 ID 或凭据。": "When enabled, external clients with a valid gateway API key (such as model picker plugins) can call GET /v1/quota to read provider-level remaining quota summaries already collected by the gateway. Read-only from local cache, never triggers upstream queries, filtered by key provider and account permissions, and never exposes account IDs or credentials.",
+  "默认关闭。改动立即生效，不用重启；需要浏览器跨域调用时仍需单独开启上方的网关跨域访问。": "Off by default. Changes take effect immediately without restart; browser cross-origin requests still require enabling Gateway CORS above separately.",
+  "未能读取额度快照只读接口设置，请稍后重试": "Could not read the read-only quota snapshot API setting; please try again later",
+  "已开启：有效网关 Key 可只读获取权限范围内的提供商额度汇总。": "Enabled: valid gateway keys can read provider quota summaries within their scope.",
+  "未开启：GET /v1/quota 将返回禁用状态。": "Disabled: GET /v1/quota will return a disabled error.",
+  "额度快照只读接口已开启": "Read-only quota snapshot API enabled",
+  "已关闭额度快照只读接口": "Read-only quota snapshot API disabled",
+  "额度快照只读接口设置已刷新": "Read-only quota snapshot API setting refreshed",
+  "允许持有有效网关 API Key 的外部客户端只读查询本地缓存的提供商剩余额度（GET /v1/quota）": "Allow external clients with a valid gateway API key to read cached provider remaining quota (GET /v1/quota)"
 }

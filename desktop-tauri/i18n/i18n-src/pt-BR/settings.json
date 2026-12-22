@@ -1898,5 +1898,16 @@
   "范围 {min}~{max} 秒（默认 20 秒）。超时、审核模型异常或结果无法解析时按安全优先策略拒绝自动放行。": "Intervalo de {min} a {max} segundos (padrão: 20 s). Em caso de tempo limite, erro do modelo ou saída inválida, a aprovação automática é negada por segurança.",
   "超时时间必须是 {min}~{max} 的整数": "O tempo limite deve ser um número inteiro entre {min} e {max}",
   "默认关闭，开启后仅对携带 safeguards 字段的 Anthropic /v1/messages 请求生效：转发给第三方上游前自动剥离不兼容扩展头，再由所选审核模型评估工具调用安全性。此处保存的配置优先于环境变量 AGENT2API_SAFEGUARDS_*。": "Desativado por padrão. Quando ativado, aplica-se apenas a requisições Anthropic /v1/messages que contenham o campo safeguards: remove automaticamente cabeçalhos de extensão incompatíveis antes de encaminhar a provedores terceiros e avalia a segurança das chamadas de ferramenta com o modelo classificador escolhido. As configurações salvas aqui têm prioridade sobre as variáveis de ambiente AGENT2API_SAFEGUARDS_*.",
-  "为 Claude Code Auto mode 开启服务器端安全检查并指定审核模型与超时": "Ativa a verificação de segurança no servidor para o Auto mode do Claude Code e define o modelo classificador e o tempo limite"
+  "为 Claude Code Auto mode 开启服务器端安全检查并指定审核模型与超时": "Ativa a verificação de segurança no servidor para o Auto mode do Claude Code e define o modelo classificador e o tempo limite",
+  "额度快照只读接口": "API somente leitura de cota",
+  "允许通过网关 API Key 读取本地缓存的提供商额度快照（GET /v1/quota）": "Permitir leitura dos instantâneos em cache de cota por provedor via chave de API do gateway (GET /v1/quota)",
+  "开启后，持有有效网关 API Key 的外部客户端（如模型选择器插件）可调用 GET /v1/quota 读取网关已采集的提供商级剩余额度汇总。仅读本地缓存、绝不触发上游查询，按 Key 的提供商和账号权限过滤，且不返回账号 ID 或凭据。": "Quando ativado, clientes externos com uma chave de API válida do gateway (como plugins seletores de modelo) podem chamar GET /v1/quota para ler o resumo da cota restante por provedor já coletada. Lê apenas o cache local, nunca dispara consultas upstream, filtra pelas permissões de provedor e conta da chave e nunca expõe IDs de conta ou credenciais.",
+  "默认关闭。改动立即生效，不用重启；需要浏览器跨域调用时仍需单独开启上方的网关跨域访问。": "Desativado por padrão. As alterações entram em vigor imediatamente sem reiniciar; chamadas cross-origin no navegador ainda exigem ativar o CORS do gateway acima separadamente.",
+  "未能读取额度快照只读接口设置，请稍后重试": "Não foi possível ler a configuração da API somente leitura de cota; tente novamente mais tarde",
+  "已开启：有效网关 Key 可只读获取权限范围内的提供商额度汇总。": "Ativado: chaves válidas do gateway podem consultar o resumo de cota dos provedores em seu escopo.",
+  "未开启：GET /v1/quota 将返回禁用状态。": "Desativado: GET /v1/quota retornará erro de recurso desativado.",
+  "额度快照只读接口已开启": "API somente leitura de cota ativada",
+  "已关闭额度快照只读接口": "API somente leitura de cota desativada",
+  "额度快照只读接口设置已刷新": "Configuração da API somente leitura de cota atualizada",
+  "允许持有有效网关 API Key 的外部客户端只读查询本地缓存的提供商剩余额度（GET /v1/quota）": "Permitir que clientes externos com chave de API válida consultem a cota restante em cache por provedor (GET /v1/quota)"
 }

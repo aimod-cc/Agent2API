@@ -368,6 +368,43 @@ export async function saveCors(next: boolean): Promise<void> {
   }
 }
 
+/* ─── 额度快照只读接口（GET /v1/quota，默认关）── */
+
+export function renderQuotaApi(data?: unknown): void {
+  if (data === undefined) return
+  if (!data || typeof data !== 'object') {
+    publish({ quotaApi: { status: 'unavailable', on: false } })
+    return
+  }
+  const record = data as Record<string, unknown>
+  publish({ quotaApi: { status: 'ready', on: record.quotaApiEnabled === true } })
+}
+
+export async function loadQuotaApi(): Promise<void> {
+  try {
+    renderQuotaApi(await consumeBootstrapSection('quotaApi', () => shared().workbuddyDesktop?.getQuotaApi()))
+  } catch (error) {
+    console.warn('读取额度快照只读接口设置失败:', errorMessage(error))
+    renderQuotaApi(null)
+  }
+}
+
+export async function saveQuotaApi(next: boolean): Promise<void> {
+  if (getBusyScope()) { repaint(); return }
+  beginBusy('quotaApi')
+  publish({ quotaApi: { status: 'ready', on: next } })
+  try {
+    const saved = await shared().workbuddyDesktop?.saveQuotaApi(next)
+    renderQuotaApi(saved)
+    toast(next ? t('额度快照只读接口已开启') : t('已关闭额度快照只读接口'))
+  } catch (error) {
+    toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
+    await loadQuotaApi()
+  } finally {
+    endBusy()
+  }
+}
+
 
 /* ─── models.dev 模型元数据（能力位与逐模型思考档位）── */
 
@@ -473,4 +510,10 @@ export async function refreshCors(): Promise<void> {
   markBootstrapSectionConsumed('cors')
   await loadCors()
   toast(t('网关跨域访问设置已刷新'))
+}
+
+export async function refreshQuotaApi(): Promise<void> {
+  markBootstrapSectionConsumed('quotaApi')
+  await loadQuotaApi()
+  toast(t('额度快照只读接口设置已刷新'))
 }

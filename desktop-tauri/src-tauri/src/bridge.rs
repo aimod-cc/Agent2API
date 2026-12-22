@@ -976,6 +976,10 @@ const BRIDGE_JS: &str = r#"
     getCors: () => call('GET', '/api/cors'),
     saveCors: enabled => call('PUT', '/api/cors', { corsEnabled: enabled === true }),
 
+    // ── 额度快照只读接口（GET /v1/quota，默认关）──
+    getQuotaApi: () => call('GET', '/api/quota'),
+    saveQuotaApi: enabled => call('PUT', '/api/quota', { quotaApiEnabled: enabled === true }),
+
     // ── 机器人校验（两端各一个开关）与面板账户（设置页「账户」分类）──
     // 与 web_shim.rs 的同名方法逐字同形。此前这组只存在于网页桥：桌面端
     // 读不到 `getCaptchaSetting`，设置页那张开关一直是置灰的（这也是它后来

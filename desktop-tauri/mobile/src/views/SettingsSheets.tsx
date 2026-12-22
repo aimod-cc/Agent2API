@@ -1165,6 +1165,27 @@ export function ForwardingConfigSheet({ onClose }: { onClose: () => void }) {
             />
           }
         />
+        <ListItem
+          icon='activity'
+          title='额度快照只读接口'
+          subtitle='允许网关 Key 只读查询缓存额度（/v1/quota）'
+          trailing={
+            <CommonSwitch
+              checked={Boolean(bundle?.quotaApiEnabled)}
+              onChange={async next => {
+                const prev = bundle
+                setBundle(cur => (cur ? { ...cur, quotaApiEnabled: next } : cur))
+                try {
+                  await saveCompatSwitch('quota-api', next)
+                  store.toast('已更新额度快照接口设置', 'success')
+                } catch (err) {
+                  setBundle(prev)
+                  store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
+                }
+              }}
+            />
+          }
+        />
       </ListGroup>
     </BottomSheet>
   )

@@ -40,9 +40,11 @@ import {
   openUsernameDialog,
   panelLogout,
   refreshCors,
+  refreshQuotaApi,
   refreshRetention,
   refreshStorage,
   saveCors,
+  saveQuotaApi,
   saveRequestLogEnabled,
   saveRetentionField,
   type SettingsSnapshot,
@@ -103,6 +105,38 @@ export function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
                 : snap.cors.on ? STATES.corsOn : STATES.corsOff}
           </div>
           <div className='hint retention-note'>{NOTES.cors}</div>
+        </CardContent>
+      </Card>
+
+      <Card render={<section />} className='panel'>
+        <PanelHead
+          title={t('额度快照只读接口')}
+          tip={TIPS.quotaApi}
+          badge={snap.quotaApi.status === 'ready'
+            ? (snap.quotaApi.on ? <StatusBadge tone='ok'>{t('已开启')}</StatusBadge> : <StatusBadge tone='idle'>{t('已关闭')}</StatusBadge>)
+            : snap.quotaApi.status === 'unavailable'
+              ? <StatusBadge tone='bad'>{t('不可用')}</StatusBadge>
+              : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+          actions={<RefreshButton id='btn-quota-api-refresh' onClick={() => void refreshQuotaApi()} />}
+        />
+        <CardContent className='panel-body'>
+          <div className='settings-switches'>
+            <SwitchRow
+              id='settings-quota-api'
+              label={t('允许通过网关 API Key 读取本地缓存的提供商额度快照（GET /v1/quota）')}
+              checked={snap.quotaApi.on}
+              disabled={snap.quotaApi.status !== 'ready' || snap.busy === 'quotaApi'}
+              onCheckedChange={next => void saveQuotaApi(next)}
+            />
+          </div>
+          <div className='settings-state'>
+            {snap.quotaApi.status === 'loading'
+              ? STATES.appLoading
+              : snap.quotaApi.status === 'unavailable'
+                ? STATES.quotaApiUnavailable
+                : snap.quotaApi.on ? STATES.quotaApiOn : STATES.quotaApiOff}
+          </div>
+          <div className='hint retention-note'>{NOTES.quotaApi}</div>
         </CardContent>
       </Card>
     </>

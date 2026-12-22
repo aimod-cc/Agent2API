@@ -2568,6 +2568,12 @@ pub fn shim_js() -> &'static str {
       return call('PUT', '/api/cors', { corsEnabled: enabled === true });
     },
 
+    // ── 额度快照只读接口（GET /v1/quota，默认关）──
+    getQuotaApi: function () { return call('GET', '/api/quota'); },
+    saveQuotaApi: function (enabled) {
+      return call('PUT', '/api/quota', { quotaApiEnabled: enabled === true });
+    },
+
     // ── 系统提示词与内容拦截降级 ──
     getPrompt: function () { return call('GET', '/api/prompt'); },
     getPromptRules: function () { return call('GET', '/api/prompt/rules'); },

@@ -447,6 +447,15 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
     selector: '#settings-cors',
     heading: t('网关跨域访问（CORS）'),
   },
+  {
+    id: 'security-quota-api',
+    category: 'security',
+    title: t('额度快照只读接口'),
+    summary: t('允许持有有效网关 API Key 的外部客户端只读查询本地缓存的提供商剩余额度（GET /v1/quota）'),
+    keywords: '额度 快照 配额 quota /v1/quota 只读 余额',
+    selector: '#settings-quota-api',
+    heading: t('额度快照只读接口'),
+  },
 
   // ── 数据 ──
   {

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use super::{
     backup_api, captcha, client_identification, cloud_sync, config_api, cors, debug_api,
     image_compress, model_meta, model_pricing, notifications, panel, panel_oauth, privacy,
-    prompt_rules, queue_api, reasoning_collapse, role_compat, sanitize, stats_api, storage_api,
+    prompt_rules, queue_api, quota, reasoning_collapse, role_compat, sanitize, stats_api, storage_api,
     stream_keepalive, timeouts_api, usage_schedule, web_tools,
 };
 use crate::server::http::ok_json;
@@ -46,10 +46,11 @@ async fn batch_core(state: &ServerState) -> (Value, Value, Value, Value, Value, 
     )
 }
 
-async fn batch_features(state: &ServerState) -> (Value, Value, Value, Value, Value, Value, Value, Value) {
+async fn batch_features(state: &ServerState) -> (Value, Value, Value, Value, Value, Value, Value, Value, Value) {
     tokio::join!(
         async { read_json(reasoning_collapse::get_reasoning_collapse(State(state.clone())).await).await },
         async { read_json(cors::get_cors(State(state.clone())).await).await },
+        async { read_json(quota::get_settings(State(state.clone())).await).await },
         async { read_json(storage_api::get_storage(State(state.clone())).await).await },
         async { read_json(panel::panel_account().await).await },
         async { read_json(model_meta::get_metadata(State(state.clone())).await).await },
@@ -79,7 +80,7 @@ pub async fn get_bootstrap(
 ) -> Response {
     let (
         (retention, timeouts, stream_keepalive, queue, image_compress, debug, sanitize, privacy, developer_role_compat),
-        (reasoning_collapse, cors, storage, panel_account, models_metadata, model_pricing, backup_progress, config),
+        (reasoning_collapse, cors, quota_api, storage, panel_account, models_metadata, model_pricing, backup_progress, config),
         (web_tool_emulation, captcha, oauth_settings, notifications, cloud_sync, client_identification, usage_schedule, prompt_rules),
     ) = tokio::join!(
         batch_core(&state),
@@ -99,6 +100,7 @@ pub async fn get_bootstrap(
         "developerRoleCompat": developer_role_compat,
         "reasoningCollapse": reasoning_collapse,
         "cors": cors,
+        "quotaApi": quota_api,
         "storage": storage,
         "panelAccount": panel_account,
         "modelsMetadata": models_metadata,

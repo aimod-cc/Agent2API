@@ -30,7 +30,7 @@ pub async fn quota(State(state): State<ServerState>, headers: HeaderMap) -> Resp
     let accounts = state.store().routing_snapshot();
     let records = usage_records::cached_snapshot();
     let visible = accounts
-        .accounts
+        .public_accounts
         .iter()
         .map(|account| account.as_ref())
         .filter(|account| {
@@ -357,5 +357,47 @@ mod tests {
         assert_eq!(body["providers"]["demo"]["remaining"].as_f64(), Some(42.0));
         assert_eq!(body["providers"]["demo"]["total"], Value::Null);
         assert_eq!(body["providers"]["demo"]["ratio"], Value::Null);
+    }
+
+    #[test]
+    fn excludes_guest_accounts_from_public_snapshot() {
+        let mut guest = account("guest-acc", "demo");
+        guest["isGuest"] = json!(true);
+        let regular = account("regular-acc", "demo");
+        let records = HashMap::from([
+            (
+                "guest-acc".into(),
+                record(reading(500.0, Some(500.0), "credits"), 10),
+            ),
+            (
+                "regular-acc".into(),
+                record(reading(40.0, Some(100.0), "credits"), 20),
+            ),
+        ]);
+        let body = build_quota([regular, guest].iter(), &records, None);
+        assert_eq!(body["providers"]["demo"]["accounts"], 1);
+        assert_eq!(body["providers"]["demo"]["accountsWithReading"], 1);
+        assert_eq!(body["providers"]["demo"]["remaining"].as_f64(), Some(40.0));
+        assert_eq!(body["providers"]["demo"]["total"].as_f64(), Some(100.0));
+        assert_eq!(body["providers"]["demo"]["ratio"], 0.4);
+    }
+
+    #[test]
+    fn public_snapshot_retains_is_guest_field_for_quota_filtering() {
+        let (_db, store, id) = crate::server::db::test_temp::store_with_account("quota-guest-check");
+        store.update_account_fields(&id, &json!({ "isGuest": true })).unwrap();
+        let snapshot = store.routing_snapshot();
+        let public = snapshot
+            .public_accounts
+            .iter()
+            .find(|item| routing::account_id(item) == Some(id.as_str()))
+            .expect("public_accounts should include created account");
+        assert_eq!(public.get("isGuest"), Some(&Value::Bool(true)));
+        let route = snapshot
+            .accounts
+            .iter()
+            .find(|item| routing::account_id(item) == Some(id.as_str()))
+            .expect("accounts should include created account");
+        assert!(route.get("isGuest").is_none());
     }
 }

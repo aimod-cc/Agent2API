@@ -177,6 +177,7 @@ pub async fn get_system_info(
             "sanitizeFingerprints": snapshot.sanitize_fingerprints(),
             "privacyRedaction": snapshot.privacy_settings().settings.enabled,
             "cors": snapshot.cors_enabled(),
+            "quotaApi": snapshot.quota_api_enabled(),
             "developerRoleCompat": snapshot.developer_role_compat(),
             "thirdPartyReasoningCollapse": snapshot.third_party_reasoning_collapse(),
             "keepaliveStrip": config::strip_newline_keepalive(),
