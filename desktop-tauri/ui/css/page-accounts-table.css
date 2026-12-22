@@ -217,6 +217,32 @@
    + 3×4 间距 + 16 单元格内边距 ≈ 200」。改按钮文案或增删按钮时**重算一遍**
    （改小会让「已签到」被省略号切掉，改大则白占账号列的宽度）。 */
 .cell-actions { width: 200px; }
+
+/* 账号表：最后一列「操作」固定在右侧（桌面端，与模型管理页一致） */
+@media (min-width: 768px) {
+  .acct-table thead th[data-col="actions"] {
+    position: sticky;
+    top: 0;
+    right: 0;
+    z-index: 5;
+    background: var(--table-head-bg);
+    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
+  }
+  .acct-table tbody td.cell-actions {
+    position: sticky;
+    right: 0;
+    z-index: 2;
+    background: var(--surface);
+    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
+  }
+  .acct-table tbody tr.acct-row:hover td.cell-actions {
+    background: color-mix(in srgb, var(--row-hover) 100%, var(--surface));
+  }
+  .acct-table tbody tr.acct-row.selected td.cell-actions,
+  .acct-table tbody tr.acct-row.selected:hover td.cell-actions {
+    background: color-mix(in srgb, var(--primary-soft) 100%, var(--surface));
+  }
+}
 /* .cell-account 不写宽度：table-layout: fixed 下它会自动吃掉剩下的全部。
    这一列是**唯一**的弹性列，宽度只能来自剩余空间 —— accounts-columns.ts 的 colgroup
    同样不给它写默认宽度（FLEX_COLUMNS）；用户拖过之后才由那份文件写 inline width 定宽，

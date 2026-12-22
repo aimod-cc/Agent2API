@@ -16,7 +16,7 @@ import { AccountsListBody } from './accounts-list-body'
 import { AccountsGroupOrder } from './accounts-group-order'
 import { shared, toast, type AccountRecord, type ColSettingsHandle } from './accounts-shared'
 import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
-import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableMinWidth } from './accounts-columns'
+import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableLayoutStyle } from './accounts-columns'
 import { compareByDailyBurnDesc, dailyBurnRevision } from './accounts-daily-burn'
 import {
   allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
@@ -770,9 +770,9 @@ function AccountsPage() {
               <Table container={false} className='acct-table' ref={setTableElement}
                 aria-rowcount={(accountList.data?.displayTotal ?? shown.length) + 1}
                 aria-busy={loadingSignals.visible}
-                style={{ minWidth: `${tableMinWidth(columns.map(column => column.key))}px` }}>
+                style={tableLayoutStyle(columns.map(column => column.key))}>
                 {/* 上面那条 min-width 是「弹性列压到只剩 FLEX_MIN_WIDTH、再窄就横滚」的那条线，
-                    由列宽算出（不再由 CSS 写死，见 accounts-columns 的 tableMinWidth） */}
+                    由列宽算出（不再由 CSS 写死，见 accounts-columns 的 tableLayoutStyle） */}
                 <ColGroup />
                 <TableHead namesHidden={store.namesHidden} allPicked={allPicked} somePicked={somePicked}
                   selectionLabel={paging.paged ? t('选择本页账号') : t('选择已加载账号')}

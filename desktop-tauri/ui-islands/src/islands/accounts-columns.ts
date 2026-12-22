@@ -208,6 +208,10 @@ export function columnWidths(): Record<string, number> {
  * 「账号页那条 1400px 的限宽已经比表格的下限还窄」（1193 + 300 + 滚动槽 11 = 1504 > 1400，
  * 所以那条限宽下面横滚条必然常驻）。
  */
+export function hasActiveFlexColumn(visibleKeys: readonly string[]): boolean {
+  return visibleKeys.some(key => FLEX_COLUMNS.has(key) && !overrides[key])
+}
+
 export function tableMinWidth(visibleKeys: readonly string[]): number {
   let total = 0
   for (const key of visibleKeys) {
@@ -223,6 +227,44 @@ export function tableMinWidth(visibleKeys: readonly string[]): number {
     else total += MIN_WIDTH
   }
   return Math.round(total)
+}
+
+/**
+ * 表格布局尺寸：
+ *   · 仍有未覆盖的弹性列（默认状态）：保留 CSS 的 `width: 100%`，只写 `minWidth`，
+ *     由弹性列吸收容器剩余空间并在不足时横向滚动；
+ *   · 所有可见列均为定宽（例如拖动了唯一的弹性「账号」列，或隐藏了它）：
+ *     同时写入 `width = minWidth`，防止 `width: 100%` 下浏览器按比例放大所有定宽列
+ *     导致全表重排和拖动不跟手。
+ */
+export function tableLayoutStyle(visibleKeys: readonly string[]): { minWidth: string; width?: string } {
+  const min = tableMinWidth(visibleKeys)
+  return hasActiveFlexColumn(visibleKeys)
+    ? { minWidth: `${min}px` }
+    : { minWidth: `${min}px`, width: `${min}px` }
+}
+
+function visibleKeysOf(table: Element | null): string[] {
+  if (!table) return []
+  const cols = [...table.querySelectorAll('colgroup col[data-col]')]
+    .map(col => col.getAttribute('data-col') || '')
+    .filter(Boolean)
+  if (cols.length) return cols
+  return [...table.querySelectorAll('thead th[data-col]')]
+    .map(th => th.getAttribute('data-col') || '')
+    .filter(Boolean)
+}
+
+/** 拖动与双击还原时同步刷新表格的 minWidth / width，避免等到松手重绘才跳宽 */
+function syncTableLayout(table: Element | null): void {
+  if (!table) return
+  const keys = visibleKeysOf(table)
+  if (!keys.length) return
+  const layout = tableLayoutStyle(keys)
+  const el = table as HTMLElement
+  el.style.minWidth = layout.minWidth
+  if (layout.width) el.style.width = layout.width
+  else el.style.removeProperty('width')
 }
 
 /**
@@ -264,7 +306,7 @@ let repaint = (): void => {}
 export function bindColumnGrips(host: HTMLElement | null, onChange: () => void): void {
   repaint = onChange
   if (!host) return
-  let dragging: { col: Element; key: string; startX: number; startWidth: number; grip: Element; pointerId: number } | null = null
+  let dragging: { col: Element; key: string; table: Element | null; startX: number; startWidth: number; grip: Element; pointerId: number } | null = null
 
   host.addEventListener('pointerdown', event => {
     if (event.button !== 0) return
@@ -282,7 +324,7 @@ export function bindColumnGrips(host: HTMLElement | null, onChange: () => void):
     grip.classList.add('active')
     document.body.classList.add('col-resizing')
     try { (grip as Element & { setPointerCapture(id: number): void }).setPointerCapture(event.pointerId) } catch { /* 退回全局监听 */ }
-    dragging = { ...column, startX, startWidth, grip, pointerId: event.pointerId }
+    dragging = { ...column, table, startX, startWidth, grip, pointerId: event.pointerId }
     window.addEventListener('pointermove', move)
     window.addEventListener('pointerup', up)
     window.addEventListener('pointercancel', up)
@@ -292,6 +334,7 @@ export function bindColumnGrips(host: HTMLElement | null, onChange: () => void):
       if (!dragging) return
       if (moveEvent.buttons === 0) { up(); return }
       applyWidth(dragging.col, dragging.key, dragging.startWidth + moveEvent.clientX - dragging.startX)
+      syncTableLayout(dragging.table)
     }
 
     function up(): void {
@@ -319,6 +362,7 @@ export function bindColumnGrips(host: HTMLElement | null, onChange: () => void):
     const column = columnAt(table, index)
     if (!column) return
     delete overrides[column.key]
+    syncTableLayout(table)
     persist()
     repaint()
   })
