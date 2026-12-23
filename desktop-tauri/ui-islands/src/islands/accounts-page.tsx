@@ -837,7 +837,7 @@ function AccountsPage() {
               <Table container={false} className='acct-table' ref={setTableElement}
                 aria-rowcount={(accountList.data?.displayTotal ?? shown.length) + 1}
                 aria-busy={loadingSignals.visible}
-                style={tableLayoutStyle(columns.map(column => column.key), tableContainerWidth)}>
+                style={tableLayoutStyle(columns.map(column => column.key), tableContainerWidth) as React.CSSProperties}>
                 {/* 上面那条 min-width 是「弹性列压到只剩 FLEX_MIN_WIDTH、再窄就横滚」的那条线，
                     由列宽算出（不再由 CSS 写死，见 accounts-columns 的 tableLayoutStyle） */}
                 <ColGroup visibleKeys={columns.map(column => column.key)} containerWidth={tableContainerWidth} />

@@ -30,11 +30,11 @@ describe('models table resize minWidth enforcement (#1091)', () => {
     const visibleKeys = ['check', 'model', 'rate', 'pricing', 'spec', 'alias', 'act']
     const minByKey: Record<string, number> = {
       check: 38,
-      model: 136,
+      model: 216,
       rate: 64,
-      pricing: 94,
-      spec: 112,
-      alias: 256,
+      pricing: 156,
+      spec: 128,
+      alias: 342,
       act: 148,
     }
 
@@ -61,8 +61,8 @@ describe('models table resize minWidth enforcement (#1091)', () => {
       visibleColumns: () => visibleKeys.map(key => ({ key })),
     }
 
-    // Drag alias to 621px: floor sum = 38+136+64+94+112+621+148 = 1213px > 1100px
-    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ _v: 2, alias: 621 }))
+    // Drag alias to 621px: floor sum = 38+216+64+156+128+621+148 = 1371px > 1100px
+    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ _v: 3, alias: 621 }))
     loadTableColumnsScript()
     const api = (window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns
     api?.repaint?.('models')
@@ -75,8 +75,8 @@ describe('models table resize minWidth enforcement (#1091)', () => {
     }
     expect(table.querySelector<HTMLTableColElement>('col[data-col="alias"]')!.style.width).toBe('621px')
     expect(table.querySelector<HTMLTableColElement>('col[data-col="act"]')!.style.width).toBe('148px')
-    expect(table.style.minWidth).toBe('1213px')
-    expect(table.style.width).toBe('1213px')
+    expect(table.style.minWidth).toBe('1371px')
+    expect(table.style.width).toBe('1371px')
   })
 
   it('ignores legacy unversioned models widths, preserves narrow dragged widths on reload, and never leaves right-side void', () => {
@@ -115,19 +115,19 @@ describe('models table resize minWidth enforcement (#1091)', () => {
     api?.repaint?.('models')
 
     const table = document.querySelector<HTMLTableElement>('table.models-table')!
-    // Default 7 columns sum = 38 + 136 + 84 + 94 + 112 + 256 + 148 = 868 <= 927
-    expect(table.style.minWidth).toBe('868px')
+    // Default 7 columns sum = 38 + 216 + 112 + 156 + 128 + 342 + 148 = 1140 > 927 (scrolls cleanly like Excel!)
+    expect(table.style.minWidth).toBe('1140px')
     expect(table.style.width).toBe('')
 
     const modelTh = table.querySelector<HTMLTableCellElement>('th[data-col="model"]')!
-    modelTh.getBoundingClientRect = () => ({ width: 140 } as DOMRect)
+    modelTh.getBoundingClientRect = () => ({ width: 216 } as DOMRect)
     const modelGrip = modelTh.querySelector<HTMLElement>('.col-grip')!
     modelGrip.dispatchEvent(new PointerEvent('pointerdown', { button: 0, clientX: 300, pointerId: 10, bubbles: true }))
-    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 240, pointerId: 10 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, clientX: 168, pointerId: 10 }))
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 10 }))
 
-    // User can shrink model column from 140px to 80px (down to 56px floor)
-    expect(table.querySelector<HTMLTableColElement>('col[data-col="model"]')!.style.width).toBe('80px')
+    // User can shrink model column from 216px to 84px (down to 56px floor)
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="model"]')!.style.width).toBe('84px')
 
     // Action column cannot be shrunk below its fixed button width (148px)
     const actTh = table.querySelector<HTMLTableCellElement>('th[data-col="act"]')!
@@ -138,17 +138,17 @@ describe('models table resize minWidth enforcement (#1091)', () => {
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 11 }))
     expect(table.querySelector<HTMLTableColElement>('col[data-col="act"]')!.style.width).toBe('148px')
 
-    // Reloading must preserve narrowed 80px model column (not snap back to 136px!)
+    // Reloading must preserve narrowed 84px model column (not snap back to 184px!)
     delete (window as unknown as Record<string, unknown>).wbTableColumns
     mount()
     loadTableColumnsScript()
     ;(window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns?.repaint?.('models')
     const reloaded = document.querySelector<HTMLTableElement>('table.models-table')!
-    expect(reloaded.querySelector<HTMLTableColElement>('col[data-col="model"]')!.style.width).toBe('80px')
+    expect(reloaded.querySelector<HTMLTableColElement>('col[data-col="model"]')!.style.width).toBe('84px')
 
-    // When ALL columns have v2 overrides summing < containerWidth, table still fills 927px (no right-side void)
+    // When ALL columns have v3 overrides summing < containerWidth, table still fills 927px (no right-side void)
     localStorage.setItem('agent2api-col-widths:models', JSON.stringify({
-      _v: 2, model: 80, fingerprint: 80, pricing: 80, spec: 90, alias: 200, act: 148,
+      _v: 3, model: 80, fingerprint: 80, pricing: 80, spec: 90, alias: 200, act: 148,
     }))
     delete (window as unknown as Record<string, unknown>).wbTableColumns
     mount()
@@ -184,7 +184,7 @@ describe('models table resize minWidth enforcement (#1091)', () => {
       visibleColumns: () => visibleKeys.map(key => ({ key })),
     }
 
-    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ _v: 2, alias: 260 }))
+    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ _v: 3, alias: 260 }))
     loadTableColumnsScript()
     const api = (window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns
     api?.repaint?.('models')
@@ -283,7 +283,7 @@ describe('accounts table live resize & sticky actions (#1092)', () => {
 
     window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2 }))
     expect(tableLayoutStyle(defaultKeys)).toEqual({ minWidth: '1297px', width: '1297px' })
-    expect(tableLayoutStyle(defaultKeys, 1400)).toEqual({ minWidth: '1400px', width: '1400px' })
+    expect(tableLayoutStyle(defaultKeys, 1400)).toEqual({ minWidth: '1400px', width: '1400px', '--acct-viewport-w': '1400px' })
     expect(resolvedColumnWidths(defaultKeys, 1400).actions).toBe(303)
 
     // Double-click restores account to flexible column and restores actions to 200px
@@ -341,15 +341,15 @@ describe('accounts table live resize & sticky actions (#1092)', () => {
     ;(window as unknown as Record<string, unknown>).wbModelsPanel = {
       visibleColumns: () => visibleKeys.map(key => ({ key })),
     }
-    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ _v: 2, alias: 400 }))
+    localStorage.setItem('agent2api-col-widths:models', JSON.stringify({ _v: 3, alias: 400 }))
     loadTableColumnsScript()
     const api = (window as unknown as { wbTableColumns?: { repaint?: (id: string) => void } }).wbTableColumns
     api?.repaint?.('models')
     const table = document.querySelector<HTMLTableElement>('table.models-table')!
-    // 38 + 136 + 84 + 64 + 94 + 112 + 400 + 148 = 1076 <= 1100 (24px surplus distributed across non-overridden flex cols)
-    expect(parseInt(table.querySelector<HTMLTableColElement>('col[data-col="fingerprint"]')!.style.width, 10)).toBeGreaterThanOrEqual(84)
+    // 38 + 216 + 112 + 64 + 156 + 128 + 400 + 148 = 1262 > 1100 (grows to fit cleanly with horizontal scroll)
+    expect(table.querySelector<HTMLTableColElement>('col[data-col="fingerprint"]')!.style.width).toBe('112px')
     expect(table.querySelector<HTMLTableColElement>('col[data-col="alias"]')!.style.width).toBe('400px')
-    expect(table.style.minWidth).toBe('1100px')
-    expect(table.style.width).toBe('1100px')
+    expect(table.style.minWidth).toBe('1262px')
+    expect(table.style.width).toBe('1262px')
   })
 })

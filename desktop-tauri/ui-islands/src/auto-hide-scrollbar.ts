@@ -9,7 +9,9 @@
 const IDLE_HIDE_MS = 900
 const FADE_OUT_MS = 380
 const EDGE_ZONE_PX = 16
-const MAX_ANCESTOR_WALK = 10
+const MAX_ANCESTOR_WALK = 20
+const TABLE_SCROLL_SELECTOR = '.acct-scroll, .models-table-wrap, #req-list, #log-list, [data-slot="table-container"]'
+const FREEZE_SCROLL_SELECTOR = '.acct-scroll, .models-table-wrap'
 
 type ScrollEntry = {
   scrolling: boolean
@@ -158,6 +160,39 @@ function resetAll(): void {
   activeElements.clear()
 }
 
+let freezeResizeObserver: ResizeObserver | null = null
+const observedFreezeEls = new WeakSet<HTMLElement>()
+
+function syncFreezeScrollState(el: HTMLElement): void {
+  if (!el.matches(FREEZE_SCROLL_SELECTOR)) return
+  if (freezeResizeObserver && !observedFreezeEls.has(el)) {
+    observedFreezeEls.add(el)
+    freezeResizeObserver.observe(el)
+  }
+  const hasYScroll = el.scrollHeight > el.clientHeight + 1
+  // Chromium 下 scrollbar-gutter: stable 在无纵向滚动条时会把预留槽计入横向可滚区域，
+  // 导致最大 scrollLeft 为 scrollWidth - (offsetWidth - borderX) 而非 scrollWidth - clientWidth。
+  const cs = !hasYScroll ? window.getComputedStyle(el) : null
+  const borderX = cs ? (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.borderRightWidth) || 0) : 0
+  const effectiveViewportW = !hasYScroll && el.offsetWidth > borderX
+    ? Math.max(el.clientWidth, el.offsetWidth - borderX)
+    : el.clientWidth
+  const maxScrollLeft = Math.max(0, el.scrollWidth - effectiveViewportW)
+  const canScrollX = maxScrollLeft > 1
+  const hasRight = canScrollX && (el.scrollLeft < maxScrollLeft - 1)
+  if (hasRight) {
+    if (el.dataset.hasScrollRight !== '1') el.dataset.hasScrollRight = '1'
+  } else if (el.dataset.hasScrollRight) {
+    delete el.dataset.hasScrollRight
+  }
+}
+
+function syncAllFreezeScrollStates(): void {
+  for (const node of document.querySelectorAll<HTMLElement>(FREEZE_SCROLL_SELECTOR)) {
+    syncFreezeScrollState(node)
+  }
+}
+
 export function initAutoHideScrollbars(): void {
   if (initialized || typeof window === 'undefined' || typeof document === 'undefined') return
   initialized = true
@@ -167,6 +202,7 @@ export function initAutoHideScrollbars(): void {
       ? document.scrollingElement
       : event.target
     if (!(target instanceof HTMLElement)) return
+    syncFreezeScrollState(target)
     if (target.scrollHeight <= target.clientHeight + 1 && target.scrollWidth <= target.clientWidth + 1) {
       return
     }
@@ -180,6 +216,47 @@ export function initAutoHideScrollbars(): void {
       scheduleFadeOut(target, entry)
     }, IDLE_HIDE_MS)
   }, { capture: true, passive: true })
+
+  // Windows 鼠标 Shift + 滚轮横向滚动表格（类 Excel 横滑体验）
+  document.addEventListener('wheel', (event) => {
+    if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+    const origin = event.target instanceof Element ? event.target : null
+    const container = origin?.closest<HTMLElement>(TABLE_SCROLL_SELECTOR)
+    if (!container || container.scrollWidth <= container.clientWidth + 1) return
+    const before = container.scrollLeft
+    container.scrollLeft += event.deltaY
+    if (container.scrollLeft !== before || event.deltaY !== 0) {
+      event.preventDefault()
+      syncFreezeScrollState(container)
+    }
+  }, { passive: false })
+
+  let freezeRaf = 0
+  const scheduleFreezeSync = () => {
+    if (freezeRaf) return
+    freezeRaf = window.requestAnimationFrame(() => {
+      freezeRaf = 0
+      syncAllFreezeScrollStates()
+    })
+  }
+  window.addEventListener('resize', scheduleFreezeSync, { passive: true })
+  if (typeof ResizeObserver === 'function') {
+    freezeResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target instanceof HTMLElement) syncFreezeScrollState(entry.target)
+      }
+    })
+  }
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(scheduleFreezeSync).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class'],
+    })
+  }
+  scheduleFreezeSync()
 
   document.addEventListener('pointermove', (event) => {
     if (event.pointerType === 'touch') return

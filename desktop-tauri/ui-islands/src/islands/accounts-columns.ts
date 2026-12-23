@@ -282,11 +282,19 @@ export function tableMinWidth(visibleKeys: readonly string[]): number {
  *     写入 `max(minWidth, containerWidth)`，配合 resolvedColumnWidths 把富余空间给到末列，
  *     既避免 `width: 100%` 按比例放大全部列导致拖动不跟手，也绝不会比容器窄而露出右侧空白。
  */
-export function tableLayoutStyle(visibleKeys: readonly string[], containerWidth = 0): { minWidth: string; width?: string } {
+export type TableLayoutStyle = {
+  minWidth: string
+  width?: string
+  '--acct-viewport-w'?: string
+}
+
+export function tableLayoutStyle(visibleKeys: readonly string[], containerWidth = 0): TableLayoutStyle {
   const min = tableMinWidth(visibleKeys)
-  if (hasActiveFlexColumn(visibleKeys)) return { minWidth: `${min}px` }
-  const target = Math.max(min, Math.round(containerWidth || 0))
-  return { minWidth: `${target}px`, width: `${target}px` }
+  const viewport = Math.round(containerWidth || 0)
+  const cssVars: Pick<TableLayoutStyle, '--acct-viewport-w'> = viewport > 0 ? { '--acct-viewport-w': `${viewport}px` } : {}
+  if (hasActiveFlexColumn(visibleKeys)) return { minWidth: `${min}px`, ...cssVars }
+  const target = Math.max(min, viewport)
+  return { minWidth: `${target}px`, width: `${target}px`, ...cssVars }
 }
 
 function visibleKeysOf(table: Element | null): string[] {
@@ -337,9 +345,11 @@ export function syncTableLayout(table: Element | null): void {
   }
   const layout = tableLayoutStyle(keys, containerWidth)
   const el = table as HTMLElement
-  el.style.minWidth = layout.minWidth
+  el.style.minWidth = layout.minWidth || ''
   if (layout.width) el.style.width = layout.width
   else el.style.removeProperty('width')
+  if (containerWidth > 0) el.style.setProperty('--acct-viewport-w', `${Math.round(containerWidth)}px`)
+  else el.style.removeProperty('--acct-viewport-w')
 }
 
 /**

@@ -101,21 +101,21 @@
       id: 'models',
       mode: 'table',
       root: '.page[data-page="gateway"] table.models-table',
-      // 递增 storeVersion 自动清掉旧版卡死的本地列宽缓存（旧版 7 列合计 1002px，升级后会直接盖住「模型映射」）。
-      storeVersion: 2,
+      // 递增 storeVersion 自动清掉旧版缓存，启用舒适列宽 + Excel 式横向滚动与右侧冻结操作列。
+      storeVersion: 3,
       // 与 models-panel-state.ts 的 COLUMNS、models-page.tsx 的 <colgroup> 顺序一致（共 10 列，含「行为指纹」）。
-      // minWidth 是未拖动列在其余列被拖宽时的自动防挤压下限（默认 7 列合计 868px，可在常见桌面窗宽下完整展示
-      // 「模型映射」而不被右侧固定操作列遮挡）；dragMinWidth 是用户主动拖窄该列时的最小像素限制（未填则走 56px）。
+      // minWidth 是各列舒适展示内容的保底宽度（默认 7 列合计 1140px，窗宽不足时自然横向滚动，不再硬挤成省略号）；
+      // dragMinWidth 是用户主动拖窄该列时的最小像素限制（固定按钮列锁定最小宽，普通列可压到 56px）。
       columns: [
         { key: 'check', minWidth: 38, fixedWidth: 38, dragMinWidth: 38 },
-        { key: 'model', minWidth: 136 },
-        { key: 'fingerprint', minWidth: 84 },
+        { key: 'model', minWidth: 216 },
+        { key: 'fingerprint', minWidth: 112 },
         { key: 'rate', minWidth: 64 },
-        { key: 'pricing', minWidth: 94 },
+        { key: 'pricing', minWidth: 156 },
         { key: 'visibility', minWidth: 66 },
         { key: 'source', minWidth: 62 },
-        { key: 'spec', minWidth: 112 },
-        { key: 'alias', minWidth: 256 },
+        { key: 'spec', minWidth: 128 },
+        { key: 'alias', minWidth: 342 },
         { key: 'act', minWidth: 148, fixedWidth: 148, dragMinWidth: 148 },
       ],
       columnsOf: visibleColumnsOf(() => window.wbModelsPanel?.visibleColumns?.()),

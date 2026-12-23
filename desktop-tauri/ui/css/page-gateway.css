@@ -227,10 +227,12 @@
   background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 
-/* 模型管理表：单元格防内容撑溢 + 最后一列「操作」固定在右侧（桌面端） */
+/* 模型管理表：Excel 式冻结窗格（顶部表头 + 右侧操作列冻结，内容宽时底部常驻横滚条顺畅滑动） */
 @media (min-width: 768px) {
   .page[data-page="gateway"] .models-table {
-    min-width: 868px;
+    min-width: 1140px;
+    border-collapse: separate;
+    border-spacing: 0;
   }
   .page[data-page="gateway"] .models-table td {
     overflow: hidden;
@@ -239,18 +241,28 @@
     position: sticky;
     top: 0;
     right: 0;
-    z-index: 5;
+    z-index: 6;
     min-width: 148px;
     background: var(--table-head-bg);
-    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
+    box-shadow: -1px 0 0 var(--hairline);
+    clip-path: inset(0 0 0 -18px);
+    transition: box-shadow .16s ease;
   }
   .page[data-page="gateway"] .models-table tbody td.cell-act {
     position: sticky;
     right: 0;
-    z-index: 1;
+    z-index: 3;
     min-width: 148px;
     background: var(--surface);
-    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
+    box-shadow: -1px 0 0 var(--hairline);
+    clip-path: inset(0 0 0 -18px);
+    transition: box-shadow .16s ease;
+  }
+  .page[data-page="gateway"] .models-table-wrap[data-has-scroll-right="1"] .models-table thead th[data-col="act"] {
+    box-shadow: -1px 0 0 var(--border), -10px 0 18px -10px rgb(0 0 0 / 26%);
+  }
+  .page[data-page="gateway"] .models-table-wrap[data-has-scroll-right="1"] .models-table tbody td.cell-act {
+    box-shadow: -1px 0 0 var(--border), -10px 0 18px -10px rgb(0 0 0 / 24%);
   }
   .page[data-page="gateway"] .models-table tbody tr:hover td.cell-act {
     background: color-mix(in srgb, var(--row-hover) 100%, var(--surface));
@@ -263,16 +275,16 @@
   }
 }
 
-/* 列宽（默认 7 列中 check/act 定宽，其余 5 列按 100% 分配剩余宽度，优先保障「模型映射」完整展示） */
+/* 列宽（默认 7 列中 check/act 定宽，其余 5 列按 100% 分配剩余宽度，与舒适默认列宽比例一致） */
 .models-table .c-check { width: 38px; }
-.models-table .c-model { width: 19%; }
-.models-table .c-fingerprint { width: 12%; }
+.models-table .c-model { width: 22.6%; }
+.models-table .c-fingerprint { width: 11.7%; }
 .models-table .c-rate { width: 6.5%; }
-.models-table .c-pricing { width: 13%; }
+.models-table .c-pricing { width: 16.4%; }
 .models-table .c-visibility { width: 6.5%; }
 .models-table .c-source { width: 6%; }
-.models-table .c-spec { width: 15%; }
-.models-table .c-alias { width: 41%; }
+.models-table .c-spec { width: 13.4%; }
+.models-table .c-alias { width: 35.9%; }
 .page[data-page="gateway"] .models-table .c-act { width: 148px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }

@@ -218,25 +218,35 @@
    （改小会让「已签到」被省略号切掉，改大则白占账号列的宽度）。 */
 .cell-actions { width: 200px; }
 
-/* 账号表：最后一列「操作」固定在右侧（桌面端，与模型管理页一致） */
+/* 账号表：Excel 式冻结窗格（顶部表头 + 右侧操作列冻结，可横向滚动时在冻结线左侧给出投影提示） */
 @media (min-width: 768px) {
   .acct-table thead th[data-col="actions"] {
     position: sticky;
     top: 0;
     right: 0;
-    z-index: 5;
+    z-index: 6;
     min-width: 200px;
     background: var(--table-head-bg);
-    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
+    box-shadow: -1px 0 0 var(--hairline);
+    clip-path: inset(0 0 0 -18px);
+    transition: box-shadow .16s ease;
   }
   .acct-table tbody td.cell-actions {
     position: sticky;
     right: 0;
-    z-index: 2;
+    z-index: 3;
     min-width: 200px;
     overflow: hidden;
     background: var(--surface);
-    box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
+    box-shadow: -1px 0 0 var(--hairline);
+    clip-path: inset(0 0 0 -18px);
+    transition: box-shadow .16s ease;
+  }
+  .acct-scroll[data-has-scroll-right="1"] .acct-table thead th[data-col="actions"] {
+    box-shadow: -1px 0 0 var(--border), -10px 0 18px -10px rgb(0 0 0 / 26%);
+  }
+  .acct-scroll[data-has-scroll-right="1"] .acct-table tbody td.cell-actions {
+    box-shadow: -1px 0 0 var(--border), -10px 0 18px -10px rgb(0 0 0 / 24%);
   }
   .acct-table tbody tr.acct-row:hover td.cell-actions {
     background: color-mix(in srgb, var(--row-hover) 100%, var(--surface));
@@ -476,15 +486,17 @@ body.queue-dragging * { cursor: grabbing; }
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   cursor: pointer;
-  overflow: hidden;
 }
 
 .grp-band-inner {
+  position: sticky;
+  left: 0;
   display: flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
-  width: 100%;
+  width: var(--acct-viewport-w, 100%);
+  max-width: 100%;
   min-height: 32px;
   padding: 0 8px;
   box-sizing: border-box;

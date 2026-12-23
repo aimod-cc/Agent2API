@@ -134,6 +134,63 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 }
 ::-webkit-scrollbar-corner { background: transparent; }
 
+/* 表格横向滚动条常驻可见（类 Excel 冻结窗格底部滑块）：
+   Windows 鼠标环境没有触控板双指横滑，全透明自动隐藏会让用户误以为表格无法横向滚动。
+   仅在表格确实存在横向溢出时（overflow-x: auto）由浏览器渲染，不溢出时不占空间。 */
+.acct-scroll::-webkit-scrollbar:horizontal,
+.models-table-wrap::-webkit-scrollbar:horizontal,
+#req-list::-webkit-scrollbar:horizontal,
+#log-list::-webkit-scrollbar:horizontal,
+[data-slot='table-container']::-webkit-scrollbar:horizontal {
+  height: 12px;
+}
+.acct-scroll::-webkit-scrollbar-track:horizontal,
+.models-table-wrap::-webkit-scrollbar-track:horizontal,
+#req-list::-webkit-scrollbar-track:horizontal,
+#log-list::-webkit-scrollbar-track:horizontal,
+[data-slot='table-container']::-webkit-scrollbar-track:horizontal,
+.acct-scroll::-webkit-scrollbar-corner,
+.models-table-wrap::-webkit-scrollbar-corner,
+#req-list::-webkit-scrollbar-corner,
+#log-list::-webkit-scrollbar-corner,
+[data-slot='table-container']::-webkit-scrollbar-corner {
+  background: var(--surface-2);
+  border-top: 1px solid var(--hairline);
+}
+.acct-scroll::-webkit-scrollbar-thumb:horizontal,
+.models-table-wrap::-webkit-scrollbar-thumb:horizontal,
+#req-list::-webkit-scrollbar-thumb:horizontal,
+#log-list::-webkit-scrollbar-thumb:horizontal,
+[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal {
+  background-color: rgb(var(--sb-rgb) / 0.36);
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: var(--r-pill);
+}
+.acct-scroll::-webkit-scrollbar-thumb:horizontal:hover,
+.models-table-wrap::-webkit-scrollbar-thumb:horizontal:hover,
+#req-list::-webkit-scrollbar-thumb:horizontal:hover,
+#log-list::-webkit-scrollbar-thumb:horizontal:hover,
+[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal:hover {
+  background-color: rgb(var(--sb-rgb) / 0.56);
+}
+.acct-scroll::-webkit-scrollbar-thumb:horizontal:active,
+.models-table-wrap::-webkit-scrollbar-thumb:horizontal:active,
+#req-list::-webkit-scrollbar-thumb:horizontal:active,
+#log-list::-webkit-scrollbar-thumb:horizontal:active,
+[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal:active {
+  background-color: rgb(var(--sb-rgb) / 0.72);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .acct-scroll,
+  .models-table-wrap,
+  #req-list,
+  #log-list,
+  [data-slot='table-container'] {
+    scrollbar-color: var(--border-strong) var(--surface-2);
+  }
+}
+
 /* ─── 工具类 ─── */
 .mono { font-family: var(--font-mono); }
 .muted { color: var(--text-3); }
