@@ -476,14 +476,19 @@ body.queue-dragging * { cursor: grabbing; }
   background: var(--surface-2);
   border-bottom: 1px solid var(--border);
   cursor: pointer;
+  overflow: hidden;
 }
 
 .grp-band-inner {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
+  width: 100%;
   min-height: 32px;
   padding: 0 8px;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 
 /* 控件与把手在自己的地盘上换回各自的光标：一眼就能分出「这几处是控件」 */
@@ -544,12 +549,15 @@ body.queue-dragging * { cursor: grabbing; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
   margin-left: 3px;
   padding-left: 9px;
   border-left: 1px solid var(--hairline);
   font-size: 11px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1204,6 +1212,9 @@ body.queue-dragging * { cursor: grabbing; }
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .acct-actions > button {

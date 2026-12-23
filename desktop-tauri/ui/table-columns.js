@@ -101,19 +101,21 @@
       id: 'models',
       mode: 'table',
       root: '.page[data-page="gateway"] table.models-table',
+      // 递增 storeVersion 自动清掉旧版卡死的本地列宽缓存（旧版 7 列合计 1002px，升级后会直接盖住「模型映射」）。
+      storeVersion: 2,
       // 与 models-panel-state.ts 的 COLUMNS、models-page.tsx 的 <colgroup> 顺序一致（共 10 列，含「行为指纹」）。
-      // minWidth 是未拖动列在其余列被拖宽时的自动防挤压下限（默认 7 列合计 896px，可在常见桌面窗宽下完整展示
+      // minWidth 是未拖动列在其余列被拖宽时的自动防挤压下限（默认 7 列合计 868px，可在常见桌面窗宽下完整展示
       // 「模型映射」而不被右侧固定操作列遮挡）；dragMinWidth 是用户主动拖窄该列时的最小像素限制（未填则走 56px）。
       columns: [
         { key: 'check', minWidth: 38, fixedWidth: 38, dragMinWidth: 38 },
-        { key: 'model', minWidth: 144 },
-        { key: 'fingerprint', minWidth: 96 },
+        { key: 'model', minWidth: 136 },
+        { key: 'fingerprint', minWidth: 84 },
         { key: 'rate', minWidth: 64 },
-        { key: 'pricing', minWidth: 96 },
+        { key: 'pricing', minWidth: 94 },
         { key: 'visibility', minWidth: 66 },
         { key: 'source', minWidth: 62 },
-        { key: 'spec', minWidth: 114 },
-        { key: 'alias', minWidth: 260 },
+        { key: 'spec', minWidth: 112 },
+        { key: 'alias', minWidth: 256 },
         { key: 'act', minWidth: 148, fixedWidth: 148, dragMinWidth: 148 },
       ],
       columnsOf: visibleColumnsOf(() => window.wbModelsPanel?.visibleColumns?.()),
@@ -302,6 +304,13 @@
   /** 每张表的覆盖值：列 key → 像素宽（没拖过的列没有键） */
   const states = new Map();
 
+  /** 用户主动拖窄与恢复持久化列宽时允许的最小宽度（固定按钮列保底不破，普通列可压到 56px） */
+  function dragMinWidthOf(column) {
+    if (column.dragMinWidth !== undefined) return column.dragMinWidth;
+    if (column.fixedWidth) return Math.min(column.fixedWidth, column.minWidth ?? column.fixedWidth);
+    return MIN_WIDTH;
+  }
+
   function stateOf(table) {
     const cached = states.get(table.id);
     if (cached) return cached;
@@ -314,8 +323,10 @@
           if (key === '_v') continue;
           const width = Number(value);
           const column = table.columns.find(item => item.key === key);
-          if (column && Number.isFinite(width) && width >= Math.min(MIN_WIDTH, column.minWidth ?? MIN_WIDTH)) {
-            overrides[key] = Math.max(Math.round(width), column.minWidth ?? MIN_WIDTH);
+          if (!column || !Number.isFinite(width)) continue;
+          const floor = dragMinWidthOf(column);
+          if (width >= Math.min(MIN_WIDTH, floor)) {
+            overrides[key] = Math.max(Math.round(width), floor);
           }
         }
       }
@@ -432,6 +443,29 @@
           widths.set(column.key, floor + share);
         });
         totalWidth = floorSum + distributed;
+      } else if (extra > 0 && columns.length > 0) {
+        // 所有可见列都有覆盖值且合计仍小于容器宽度时，把富余宽度交给右侧兜底列吸收，
+        // 避免表格整体缩窄后在右侧露出空白、让固定操作列脱离容器右边缘：
+        //   · 优先选最近被拖动列右侧最靠右的非固定列（如拖窄「上游模型」时由「模型映射」补宽）；
+        //   · 若拖的是最右非固定列本身，交由末列吸收，拖动中与松手后均不回弹。
+        const anchorKey = table.lastDraggedKey || '';
+        const dragIdx = anchorKey
+          ? columns.findIndex(column => column.key === anchorKey)
+          : -1;
+        let filler = null;
+        if (dragIdx >= 0) {
+          for (let i = columns.length - 1; i > dragIdx; i--) {
+            if (!columns[i].fixedWidth) { filler = columns[i]; break; }
+          }
+          if (!filler) filler = columns[columns.length - 1];
+        } else {
+          for (let i = columns.length - 1; i >= 0; i--) {
+            if (!columns[i].fixedWidth) { filler = columns[i]; break; }
+          }
+          if (!filler) filler = columns[columns.length - 1];
+        }
+        widths.set(filler.key, (widths.get(filler.key) || 0) + extra);
+        totalWidth = floorSum + extra;
       }
 
       for (const column of columns) {
@@ -637,6 +671,7 @@
       const startWidth = grip.parentElement.getBoundingClientRect().width;
       const total = trackSpace(table, root);
       const limit = limitOf(table, total, column.key, startWidth);
+      table.lastDraggedKey = column.key;
       grip.classList.add('active');
       document.body.classList.add('col-resizing');
       // 捕获失败（合成事件、老内核）不影响功能：全局监听那条路照旧
@@ -647,7 +682,7 @@
         if (moveEvent.buttons === 0) { up(); return; }
         // 用户主动向左拖窄某一列时允许压到 dragMinWidth（默认 56px），而不是卡死在自动分配的 minWidth；
         // 固定按钮列（如操作列）通过显式 dragMinWidth 保留按钮所需宽度，避免内容溢出。
-        const minWidth = column.dragMinWidth ?? (column.fixedWidth ? Math.min(column.fixedWidth, column.minWidth ?? column.fixedWidth) : MIN_WIDTH);
+        const minWidth = dragMinWidthOf(column);
         applyWidth(table, column.key, clamp(startWidth + moveEvent.clientX - startX, minWidth, limit));
       };
       const up = () => {
@@ -712,6 +747,22 @@
       if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
       else Promise.resolve().then(flush);
     }).observe(root, { childList: true, subtree: true });
+
+    // 监听滚动容器尺寸变化（切页显示、侧栏/提供商栏折叠展开），及时按最新容器宽重算列宽
+    if (table.mode === 'table' && typeof ResizeObserver === 'function' && root.parentElement) {
+      let resizePending = false;
+      let lastWidth = root.parentElement.clientWidth;
+      new ResizeObserver(() => {
+        const nextWidth = root.parentElement?.clientWidth || 0;
+        if (nextWidth === lastWidth) return;
+        lastWidth = nextWidth;
+        if (resizePending) return;
+        resizePending = true;
+        const flush = () => { resizePending = false; paint(table); };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flush);
+        else Promise.resolve().then(flush);
+      }).observe(root.parentElement);
+    }
   }
 
   /** 接入一张表：恢复列宽 → 补把手 → 绑事件 → 装上重绘观察者 */

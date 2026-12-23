@@ -20,7 +20,7 @@ import { AccountsListBody } from './accounts-list-body'
 import { AccountsGroupOrder } from './accounts-group-order'
 import { shared, toast, type AccountRecord, type ColSettingsHandle } from './accounts-shared'
 import { isDesktopAccount, providerOf, supportsUsage } from './accounts-domain'
-import { ACCOUNT_COLUMNS, bindColumnGrips, columnWidths, tableLayoutStyle } from './accounts-columns'
+import { ACCOUNT_COLUMNS, bindColumnGrips, resolvedColumnWidths, syncTableLayout, tableLayoutStyle } from './accounts-columns'
 import { compareByDailyBurnDesc, dailyBurnRevision } from './accounts-daily-burn'
 import {
   allAccounts, accountUsageRevision, accountBalanceRevision, bump, clearFilter, dismissUsageBatch,
@@ -99,6 +99,7 @@ function syncHead(): void {
     grip.style.display = ''
     grip.classList.toggle('col-grip-end', index === ths.length - 1)
   })
+  syncTableLayout(tableEl)
 }
 
 /** 轻量刷新图标（工具栏桌面端紧凑图标按钮使用） */
@@ -127,6 +128,7 @@ function ToolbarRefreshIcon({ spinning }: { spinning: boolean }) {
 function AccountsPage() {
   const store = React.useSyncExternalStore(subscribe, getStore)
   const listRef = React.useRef<HTMLDivElement | null>(null)
+  const [tableContainerWidth, setTableContainerWidth] = React.useState(0)
   /** 登记列设置之后强制重画一次用的本地计数器（不依赖 store 订阅的时序，见下） */
   const [, forceTick] = React.useReducer((tick: number) => tick + 1, 0)
 
@@ -368,6 +370,25 @@ function AccountsPage() {
   // 表格被整表重建后监听仍然有效（委托到容器，不依赖具体节点）
   React.useEffect(() => {
     bindColumnGrips(listRef.current, requestRender)
+  }, [])
+
+  // 监听滚动容器宽度变化（切页显隐、侧栏折叠、窗口缩放），保证全部列定宽时表格始终铺满容器右缘
+  React.useLayoutEffect(() => {
+    const host = listRef.current
+    if (!host) return
+    const update = () => {
+      const next = Math.round(host.clientWidth || 0)
+      setTableContainerWidth(prev => (prev === next ? prev : next))
+      syncTableLayout(tableEl)
+    }
+    update()
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(update)
+      observer.observe(host)
+      return () => observer.disconnect()
+    }
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
   }, [])
 
   const visibleIds = pageRows.map(account => account.id)
@@ -816,10 +837,10 @@ function AccountsPage() {
               <Table container={false} className='acct-table' ref={setTableElement}
                 aria-rowcount={(accountList.data?.displayTotal ?? shown.length) + 1}
                 aria-busy={loadingSignals.visible}
-                style={tableLayoutStyle(columns.map(column => column.key))}>
+                style={tableLayoutStyle(columns.map(column => column.key), tableContainerWidth)}>
                 {/* 上面那条 min-width 是「弹性列压到只剩 FLEX_MIN_WIDTH、再窄就横滚」的那条线，
                     由列宽算出（不再由 CSS 写死，见 accounts-columns 的 tableLayoutStyle） */}
-                <ColGroup />
+                <ColGroup visibleKeys={columns.map(column => column.key)} containerWidth={tableContainerWidth} />
                 <TableHead namesHidden={store.namesHidden} allPicked={allPicked} somePicked={somePicked}
                   selectionLabel={paging.paged ? t('选择本页账号') : t('选择已加载账号')}
                   disabled={showColdSkeleton || !visibleIds.length} onToggleAll={next => setAllPicked(visibleIds, next)}
@@ -875,8 +896,8 @@ function setTableElement(el: HTMLTableElement | null): void {
 }
 
 /** 列宽骨架（colgroup）：列的字面量顺序，`data-col` 与表头、列设置、列宽层三处同名 */
-function ColGroup() {
-  const widths = columnWidths()
+function ColGroup({ visibleKeys, containerWidth }: { visibleKeys: readonly string[]; containerWidth: number }) {
+  const widths = resolvedColumnWidths(visibleKeys, containerWidth)
   const col = (key: string) => (
     <col key={key} data-col={key} style={widths[key] ? { width: `${widths[key]}px` } : undefined} />
   )

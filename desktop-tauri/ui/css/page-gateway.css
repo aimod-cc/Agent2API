@@ -230,7 +230,7 @@
 /* 模型管理表：单元格防内容撑溢 + 最后一列「操作」固定在右侧（桌面端） */
 @media (min-width: 768px) {
   .page[data-page="gateway"] .models-table {
-    min-width: 896px;
+    min-width: 868px;
   }
   .page[data-page="gateway"] .models-table td {
     overflow: hidden;
@@ -263,16 +263,16 @@
   }
 }
 
-/* 列宽（默认 7 列中 check/act 定宽，其余 5 列按 100% 分配剩余宽度，比例与 table-columns.js 的 minWidth 权重对齐） */
+/* 列宽（默认 7 列中 check/act 定宽，其余 5 列按 100% 分配剩余宽度，优先保障「模型映射」完整展示） */
 .models-table .c-check { width: 38px; }
-.models-table .c-model { width: 20%; }
-.models-table .c-fingerprint { width: 13.5%; }
+.models-table .c-model { width: 19%; }
+.models-table .c-fingerprint { width: 12%; }
 .models-table .c-rate { width: 6.5%; }
-.models-table .c-pricing { width: 13.5%; }
+.models-table .c-pricing { width: 13%; }
 .models-table .c-visibility { width: 6.5%; }
 .models-table .c-source { width: 6%; }
-.models-table .c-spec { width: 16%; }
-.models-table .c-alias { width: 37%; }
+.models-table .c-spec { width: 15%; }
+.models-table .c-alias { width: 41%; }
 .page[data-page="gateway"] .models-table .c-act { width: 148px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }

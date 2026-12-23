@@ -96,6 +96,7 @@ describe('table-columns registration & grid tracks (#1090, #1093)', () => {
     }
 
     localStorage.setItem('agent2api-col-widths:models', JSON.stringify({
+      _v: 2,
       fingerprint: 210,
     }))
 
@@ -109,15 +110,15 @@ describe('table-columns registration & grid tracks (#1090, #1093)', () => {
 
     expect(fpTh.querySelector('.col-grip')).not.toBeNull()
     expect(fpCol.style.width).toBe('210px')
-    // 38 + 144 + 210 + 96 + 114 + 260 + 148 = 1010
-    expect(table.style.minWidth).toBe('1010px')
+    // 38 + 136 + 210 + 94 + 112 + 256 + 148 = 994
+    expect(table.style.minWidth).toBe('994px')
 
-    // Double-clicking the fingerprint grip resets the override and recalculates minWidth with default 96px.
+    // Double-clicking the fingerprint grip resets the override and recalculates minWidth with default 84px.
     const grip = fpTh.querySelector<HTMLElement>('.col-grip')!
     grip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     expect(fpCol.style.width).toBe('')
-    // 38 + 144 + 96 + 96 + 114 + 260 + 148 = 896
-    expect(table.style.minWidth).toBe('896px')
+    // 38 + 136 + 84 + 94 + 112 + 256 + 148 = 868
+    expect(table.style.minWidth).toBe('868px')
   })
 
   it('writes complete --req-cols tracks and grips when clientIp or all hidden columns are visible', () => {
