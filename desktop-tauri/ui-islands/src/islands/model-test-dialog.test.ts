@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_FINGERPRINT_PROBE_ROUNDS,
+  DEFAULT_FINGERPRINT_TIMEOUT_SECS,
+  DEFAULT_TIMEOUT_SECS,
   defaultTestReasoning,
+  defaultTestTimeoutSecs,
   highestReasoningLevel,
   matchesFingerprintRefModel,
 } from './model-test-dialog'
@@ -23,6 +26,13 @@ function makeModel(patch: Partial<ManageModel> = {}): ManageModel {
 describe('model-test-dialog defaults', () => {
   it('defaults fingerprint probe rounds to 3', () => {
     expect(DEFAULT_FINGERPRINT_PROBE_ROUNDS).toBe('3')
+  })
+
+  it('defaults fingerprint timeout to 360s while keeping connectivity timeout at 180s', () => {
+    expect(DEFAULT_TIMEOUT_SECS).toBe(180)
+    expect(DEFAULT_FINGERPRINT_TIMEOUT_SECS).toBe(360)
+    expect(defaultTestTimeoutSecs('connectivity')).toBe(180)
+    expect(defaultTestTimeoutSecs('fingerprint')).toBe(360)
   })
 
   it('picks the highest standard reasoning level regardless of ordering', () => {

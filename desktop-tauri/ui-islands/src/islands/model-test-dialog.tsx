@@ -134,8 +134,13 @@ export const DEFAULT_PROMPT = '你好'
 const DEFAULT_TTS_PROMPT = '你好，这是一次语音合成连通性测试。'
 const MAX_PROMPT_CHARS = 4000
 export const DEFAULT_TIMEOUT_SECS = 180
+export const DEFAULT_FINGERPRINT_TIMEOUT_SECS = 360
 export const MIN_TIMEOUT_SECS = 10
 export const MAX_TIMEOUT_SECS = 600
+
+export function defaultTestTimeoutSecs(mode: ModelTestMode): number {
+  return mode === 'fingerprint' ? DEFAULT_FINGERPRINT_TIMEOUT_SECS : DEFAULT_TIMEOUT_SECS
+}
 const REF_UNSET = '__unset__'
 
 export type FingerprintRefOption = {
@@ -428,6 +433,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   const reasoningTouchedRef = React.useRef(false)
   const defaultReasoningForRef = React.useRef(defaultReasoningFor)
   defaultReasoningForRef.current = defaultReasoningFor
+  const [timeoutInput, setTimeoutInput] = React.useState(() => String(defaultTestTimeoutSecs(mode)))
+  const timeoutTouchedRef = React.useRef(false)
 
   React.useEffect(() => {
     const nextMode: ModelTestMode = !isNonChat && target.initialMode === 'fingerprint' ? 'fingerprint' : 'connectivity'
@@ -438,6 +445,8 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     setRefImages([])
     reasoningTouchedRef.current = false
     setReasoning(defaultReasoningForRef.current(nextMode))
+    timeoutTouchedRef.current = false
+    setTimeoutInput(String(defaultTestTimeoutSecs(nextMode)))
   }, [target.provider, target.id, target.initialMode, defaultProtocol, isNonChat])
 
   React.useEffect(() => {
@@ -450,6 +459,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     if (!reasoningTouchedRef.current) {
       setReasoning(defaultReasoningFor(next))
     }
+    if (!timeoutTouchedRef.current) {
+      setTimeoutInput(String(defaultTestTimeoutSecs(next)))
+    }
   }
 
   function handleProtocolChange(next: string): void {
@@ -460,7 +472,6 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     }
   }
   const [stream, setStream] = React.useState(true)
-  const [timeoutInput, setTimeoutInput] = React.useState(String(DEFAULT_TIMEOUT_SECS))
   const keyState = useModelApiKeys(async () => {
     const load = bridge().workbuddyDesktop?.getModelApiKeys
     if (!load) throw new Error(t('当前环境不支持读取 API Key'))
@@ -604,7 +615,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
   function parseTimeoutSecs(): number | null {
     const trimmed = timeoutInput.trim()
-    if (!trimmed) return DEFAULT_TIMEOUT_SECS
+    if (!trimmed) return defaultTestTimeoutSecs(mode)
     const value = Number(trimmed)
     if (!Number.isInteger(value) || value < MIN_TIMEOUT_SECS || value > MAX_TIMEOUT_SECS) {
       return null
@@ -928,7 +939,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       toast(t('请先选择一把有效的 API Key'), 'err')
       return
     }
-    const timeoutSecs = parseTimeoutSecs() ?? DEFAULT_TIMEOUT_SECS
+    const timeoutSecs = parseTimeoutSecs() ?? DEFAULT_FINGERPRINT_TIMEOUT_SECS
     const runId = seq.current
     const testId = newTestId()
     setFpSlots(prev =>
@@ -1654,7 +1665,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                     <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('超时时间的说明')} />}>?</TooltipTrigger>
                     <TooltipContent>
                       {mode === 'fingerprint'
-                        ? t('单轮探针的超时上限（默认 180 秒，可设 10～600 秒），多轮检测按每轮单独计时。')
+                        ? t('单轮探针的超时上限（默认 360 秒，可设 10～600 秒），多轮检测按每轮单独计时。')
                         : t('单次测试的超时上限（默认 180 秒，可设 10～600 秒）。')}
                     </TooltipContent>
                   </Tooltip>
@@ -1665,9 +1676,13 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                   min={MIN_TIMEOUT_SECS}
                   max={MAX_TIMEOUT_SECS}
                   step={1}
-                  placeholder={String(DEFAULT_TIMEOUT_SECS)}
+                  placeholder={String(defaultTestTimeoutSecs(mode))}
                   value={timeoutInput}
-                  onChange={event => setTimeoutInput(event.currentTarget.value)}
+                  onChange={event => {
+                    const next = event.currentTarget.value
+                    timeoutTouchedRef.current = next.trim().length > 0
+                    setTimeoutInput(next)
+                  }}
                 />
               </div>
               <div className='flex flex-col gap-1.5'>

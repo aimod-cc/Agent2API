@@ -34,9 +34,9 @@ import { accept, bindingsOf, errorMessage, rowKeyOf, toast, writeBinding } from 
 import {
   DEFAULT_FINGERPRINT_PROBE_ROUNDS,
   DEFAULT_PROMPT,
-  DEFAULT_TIMEOUT_SECS,
   MAX_TIMEOUT_SECS,
   MIN_TIMEOUT_SECS,
+  defaultTestTimeoutSecs,
   testBlockReason,
 } from './model-test-dialog'
 import { type TestModelResponse } from './model-test-result'
@@ -130,8 +130,9 @@ export function ModelsBatchTestDialog({
     [apiKeys, apiKeyId],
   )
 
+  const defaultTimeoutSecs = defaultTestTimeoutSecs(mode)
   const [concurrency, setConcurrency] = React.useState(mode === 'connectivity' ? '3' : '2')
-  const [timeoutInput, setTimeoutInput] = React.useState(String(DEFAULT_TIMEOUT_SECS))
+  const [timeoutInput, setTimeoutInput] = React.useState(String(defaultTimeoutSecs))
   const [stream, setStream] = React.useState(true)
   const [fpRounds, setFpRounds] = React.useState(DEFAULT_FINGERPRINT_PROBE_ROUNDS)
   const [skipNonChat, setSkipNonChat] = React.useState(true)
@@ -201,7 +202,7 @@ export function ModelsBatchTestDialog({
 
   function parseTimeoutSecs(): number | null {
     const trimmed = timeoutInput.trim()
-    if (!trimmed) return DEFAULT_TIMEOUT_SECS
+    if (!trimmed) return defaultTimeoutSecs
     const value = Number(trimmed)
     if (!Number.isInteger(value) || value < MIN_TIMEOUT_SECS || value > MAX_TIMEOUT_SECS) {
       return null
@@ -638,7 +639,7 @@ export function ModelsBatchTestDialog({
                 min={MIN_TIMEOUT_SECS}
                 max={MAX_TIMEOUT_SECS}
                 step={1}
-                placeholder={String(DEFAULT_TIMEOUT_SECS)}
+                placeholder={String(defaultTimeoutSecs)}
                 value={timeoutInput}
                 onChange={e => setTimeoutInput(e.target.value)}
                 disabled={running}

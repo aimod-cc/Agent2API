@@ -256,7 +256,7 @@
   "单独展开积分倍率（默认已并入成本列）": "Exibir multiplicador separado (integrado em Custo por padrão)",
   "单独指定协议后，转发该模型时会优先使用此协议拼接请求地址并转换报文。": "Quando definido, o encaminhamento deste modelo prioriza esse protocolo ao montar a URL e converter mensagens.",
   "单轮 Top1：{model}": "Top 1 da rodada: {model}",
-  "单轮探针的超时上限（默认 180 秒，可设 10～600 秒），多轮检测按每轮单独计时。": "",
+  "单轮探针的超时上限（默认 360 秒，可设 10～600 秒），多轮检测按每轮单独计时。": "",
   "单轮超时（秒）": "Tempo limite por rodada (s)",
   "压缩模型": "Modelo de compactação",
   "压缩路由": "Roteamento de compactação",
