@@ -1,0 +1,184 @@
+name: Test Build
+
+# 手动触发「只构建安装包、不发版」的测试打包派发入口。
+#
+# 本工作流不在主仓库运行编译，仅校验引用与平台勾选并向专用构建仓库
+# `Agent2Builder/agent2api-releases` 派发 `test-build` 事件：
+#   · 产物仅挂在构建仓库该次运行页底部的 Artifacts 区供下载（保留 7 天）；
+#   · 不会创建 GitHub Release、不会更新官网/CDN、不会推送 Docker 镜像。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的分支、提交 SHA 或标签（默认 beta，留空取当前分支）'
+        required: false
+        default: 'beta'
+        type: string
+      all_platforms:
+        description: '构建全部平台（勾选后忽略以下单项开关）'
+        required: false
+        default: false
+        type: boolean
+      windows:
+        description: 'Windows 桌面端安装包（.exe）'
+        required: false
+        default: true
+        type: boolean
+      linux_server_amd64:
+        description: 'Linux 服务端（amd64，.tar.gz）'
+        required: false
+        default: true
+        type: boolean
+      linux_server_arm64:
+        description: 'Linux 服务端（arm64，.tar.gz）'
+        required: false
+        default: false
+        type: boolean
+      macos:
+        description: 'macOS 桌面端通用安装包（.dmg）'
+        required: false
+        default: false
+        type: boolean
+      linux_desktop:
+        description: 'Linux 桌面端安装包（.deb + .AppImage）'
+        required: false
+        default: false
+        type: boolean
+      windows_server:
+        description: 'Windows 服务端（amd64，.zip）'
+        required: false
+        default: false
+        type: boolean
+      android:
+        description: 'Android 手机端安装包（.apk）'
+        required: false
+        default: false
+        type: boolean
+      ios:
+        description: 'iOS 手机端安装包（.ipa）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    name: 派发测试构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 解析目标提交与平台清单
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
+          INPUT_ALL: ${{ github.event.inputs.all_platforms }}
+          INPUT_WINDOWS: ${{ github.event.inputs.windows }}
+          INPUT_LINUX_SERVER_AMD64: ${{ github.event.inputs.linux_server_amd64 }}
+          INPUT_LINUX_SERVER_ARM64: ${{ github.event.inputs.linux_server_arm64 }}
+          INPUT_MACOS: ${{ github.event.inputs.macos }}
+          INPUT_LINUX_DESKTOP: ${{ github.event.inputs.linux_desktop }}
+          INPUT_WINDOWS_SERVER: ${{ github.event.inputs.windows_server }}
+          INPUT_ANDROID: ${{ github.event.inputs.android }}
+          INPUT_IOS: ${{ github.event.inputs.ios }}
+        run: |
+          set -euo pipefail
+
+          REF="${INPUT_REF:-$GITHUB_REF_NAME}"
+          if [[ "$REF" == *".."* ]] || ! [[ "$REF" =~ ^[A-Za-z0-9._/@+-]+$ ]]; then
+            echo "::error::无效的分支 / 提交 / 标签名: $REF"
+            exit 1
+          fi
+
+          TARGET_SHA="$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq '.sha')"
+          if ! [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::无法解析引用 $REF 对应的提交 SHA"
+            exit 1
+          fi
+
+          targets=()
+          labels=()
+          if [[ "$INPUT_ALL" == "true" ]]; then
+            targets=("all")
+            labels=("全部平台")
+          else
+            if [[ "$INPUT_WINDOWS" == "true" ]]; then
+              targets+=("windows")
+              labels+=("Windows 桌面端")
+            fi
+            if [[ "$INPUT_LINUX_SERVER_AMD64" == "true" ]]; then
+              targets+=("linux-server-amd64")
+              labels+=("Linux 服务端 amd64")
+            fi
+            if [[ "$INPUT_LINUX_SERVER_ARM64" == "true" ]]; then
+              targets+=("linux-server-arm64")
+              labels+=("Linux 服务端 arm64")
+            fi
+            if [[ "$INPUT_MACOS" == "true" ]]; then
+              targets+=("macos")
+              labels+=("macOS 桌面端")
+            fi
+            if [[ "$INPUT_LINUX_DESKTOP" == "true" ]]; then
+              targets+=("linux-desktop")
+              labels+=("Linux 桌面端")
+            fi
+            if [[ "$INPUT_WINDOWS_SERVER" == "true" ]]; then
+              targets+=("windows-server")
+              labels+=("Windows 服务端")
+            fi
+            if [[ "$INPUT_ANDROID" == "true" ]]; then
+              targets+=("android")
+              labels+=("Android APK")
+            fi
+            if [[ "$INPUT_IOS" == "true" ]]; then
+              targets+=("ios")
+              labels+=("iOS IPA")
+            fi
+          fi
+
+          if [[ "${#targets[@]}" -eq 0 ]]; then
+            echo "::error::请至少勾选一个要构建的平台"
+            exit 1
+          fi
+
+          TARGETS_CSV="$(IFS=','; echo "${targets[*]}")"
+          TARGETS_LABEL="$(IFS=','; echo "${labels[*]}" | sed 's/,/、/g')"
+          SHORT_SHA="${TARGET_SHA:0:8}"
+
+          {
+            echo "ref=$REF"
+            echo "sha=$TARGET_SHA"
+            echo "short_sha=$SHORT_SHA"
+            echo "targets=$TARGETS_CSV"
+            echo "targets_label=$TARGETS_LABEL"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "准备派发测试构建：$REF ($SHORT_SHA) → $TARGETS_LABEL"
+
+      - name: 派发到构建仓库
+        uses: peter-evans/repository-dispatch@v3
+        with:
+          token: ${{ secrets.BUILDER_DISPATCH_TOKEN }}
+          repository: Agent2Builder/agent2api-releases
+          event-type: test-build
+          client-payload: '{"ref": "${{ steps.meta.outputs.ref }}", "sha": "${{ steps.meta.outputs.sha }}", "targets": "${{ steps.meta.outputs.targets }}"}'
+
+      - name: 输出构建进度与下载入口
+        env:
+          REF: ${{ steps.meta.outputs.ref }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          TARGETS_LABEL: ${{ steps.meta.outputs.targets_label }}
+        run: |
+          BUILD_URL="https://github.com/Agent2Builder/agent2api-releases/actions/workflows/test-build.yml"
+          echo "已派发测试构建（不发版），请前往查看进度并下载产物：$BUILD_URL"
+          {
+            echo "## 已派发测试安装包构建（不发版）"
+            echo ""
+            echo "- **目标代码**：\`${REF}\` (\`${SHORT_SHA}\`)"
+            echo "- **构建平台**：${TARGETS_LABEL}"
+            echo "- **查看进度与下载安装包**：[Agent2Builder/agent2api-releases · Test Build](${BUILD_URL})"
+            echo "- **说明**：完成后直接在构建任务页面底部 **Artifacts** 区域下载测试安装包（保留 7 天），不会创建 Release 或推送更新。"
+          } >> "$GITHUB_STEP_SUMMARY"
