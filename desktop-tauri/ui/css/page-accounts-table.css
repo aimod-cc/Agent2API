@@ -216,7 +216,7 @@
    「已签到(46+16) + 余额(23+16) + 设置(23+16) + ⋯(12+16)
    + 3×4 间距 + 16 单元格内边距 ≈ 200」。改按钮文案或增删按钮时**重算一遍**
    （改小会让「已签到」被省略号切掉，改大则白占账号列的宽度）。 */
-.cell-actions { width: 200px; }
+.cell-actions { width: 176px; }
 
 /* 账号表：Excel 式冻结窗格（顶部表头 + 右侧操作列冻结，可横向滚动时在冻结线左侧给出投影提示） */
 @media (min-width: 768px) {
@@ -225,7 +225,7 @@
     top: 0;
     right: 0;
     z-index: 6;
-    min-width: 200px;
+    min-width: 104px;
     background: var(--table-head-bg);
     box-shadow: -1px 0 0 var(--hairline);
     clip-path: inset(0 0 0 -18px);
@@ -235,7 +235,7 @@
     position: sticky;
     right: 0;
     z-index: 3;
-    min-width: 200px;
+    min-width: 104px;
     overflow: hidden;
     background: var(--surface);
     box-shadow: -1px 0 0 var(--hairline);
@@ -1230,10 +1230,12 @@ body.queue-dragging * { cursor: grabbing; }
 }
 
 .acct-actions > button {
+  flex: 0 0 auto;
   height: 25px;
   padding: 0 8px;
   border-radius: var(--r-sm);
   font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .acct-actions > button:hover:not(:disabled) {

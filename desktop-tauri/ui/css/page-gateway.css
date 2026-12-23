@@ -230,7 +230,7 @@
 /* 模型管理表：Excel 式冻结窗格（顶部表头 + 右侧操作列冻结，内容宽时底部常驻横滚条顺畅滑动） */
 @media (min-width: 768px) {
   .page[data-page="gateway"] .models-table {
-    min-width: 1140px;
+    min-width: 1120px;
     border-collapse: separate;
     border-spacing: 0;
   }
@@ -242,7 +242,7 @@
     top: 0;
     right: 0;
     z-index: 6;
-    min-width: 148px;
+    min-width: 108px;
     background: var(--table-head-bg);
     box-shadow: -1px 0 0 var(--hairline);
     clip-path: inset(0 0 0 -18px);
@@ -252,7 +252,7 @@
     position: sticky;
     right: 0;
     z-index: 3;
-    min-width: 148px;
+    min-width: 108px;
     background: var(--surface);
     box-shadow: -1px 0 0 var(--hairline);
     clip-path: inset(0 0 0 -18px);
@@ -285,7 +285,7 @@
 .models-table .c-source { width: 6%; }
 .models-table .c-spec { width: 13.4%; }
 .models-table .c-alias { width: 35.9%; }
-.page[data-page="gateway"] .models-table .c-act { width: 148px; }
+.page[data-page="gateway"] .models-table .c-act { width: 128px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }
 .keys-table .k-concurrency { width: 12%; }

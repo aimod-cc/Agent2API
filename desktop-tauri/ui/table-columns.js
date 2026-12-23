@@ -102,10 +102,10 @@
       mode: 'table',
       root: '.page[data-page="gateway"] table.models-table',
       // 递增 storeVersion 自动清掉旧版缓存，启用舒适列宽 + Excel 式横向滚动与右侧冻结操作列。
-      storeVersion: 3,
+      storeVersion: 4,
       // 与 models-panel-state.ts 的 COLUMNS、models-page.tsx 的 <colgroup> 顺序一致（共 10 列，含「行为指纹」）。
-      // minWidth 是各列舒适展示内容的保底宽度（默认 7 列合计 1140px，窗宽不足时自然横向滚动，不再硬挤成省略号）；
-      // dragMinWidth 是用户主动拖窄该列时的最小像素限制（固定按钮列锁定最小宽，普通列可压到 56px）。
+      // minWidth 是各列舒适展示内容的保底宽度（默认 7 列合计 1120px，窗宽不足时自然横向滚动，不再硬挤成省略号）；
+      // dragMinWidth 是用户主动拖窄该列时的最小像素限制（固定按钮列按按钮紧凑宽兜底，普通列可压到 56px）。
       columns: [
         { key: 'check', minWidth: 38, fixedWidth: 38, dragMinWidth: 38 },
         { key: 'model', minWidth: 216 },
@@ -116,7 +116,7 @@
         { key: 'source', minWidth: 62 },
         { key: 'spec', minWidth: 128 },
         { key: 'alias', minWidth: 342 },
-        { key: 'act', minWidth: 148, fixedWidth: 148, dragMinWidth: 148 },
+        { key: 'act', minWidth: 128, fixedWidth: 128, dragMinWidth: 108 },
       ],
       columnsOf: visibleColumnsOf(() => window.wbModelsPanel?.visibleColumns?.()),
     },
