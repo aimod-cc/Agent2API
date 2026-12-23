@@ -404,20 +404,23 @@ fn normalize_reasoning(
             // 因此将 "persistent" 归一为 "disabled"，并在本地目录校验中将两者视为等价：
             // 目录支持 "persistent"/"disabled" 的账号放行并发送 "disabled"，
             // 明确不支持的低配账号仍在本地拒绝以保留混合账号池自动切号能力。
-            let value = match value {
-                "ultra" => "max",
-                "persistent" => "disabled",
-                other => other,
-            }
-            .to_string();
+            let normalized = value.trim().to_ascii_lowercase();
+            let value = match normalized.as_str() {
+                "ultra" => "max".to_string(),
+                "persistent" => "disabled".to_string(),
+                _ => normalized,
+            };
             if let Some(levels) = catalog
                 .and_then(|catalog| catalog.get("supported_reasoning_levels"))
                 .and_then(Value::as_array)
             {
                 if !levels.is_empty()
                     && !levels.iter().any(|entry| {
-                        let effort = account::text(entry, &["effort"]);
-                        effort == value || (value == "disabled" && effort == "persistent")
+                        let catalog_effort = account::text(entry, &["effort"])
+                            .trim()
+                            .to_ascii_lowercase();
+                        catalog_effort == value
+                            || (value == "disabled" && catalog_effort == "persistent")
                     })
                 {
                     return Err(GatewayError::bad_request(
@@ -636,18 +639,31 @@ fn validate_tool_names(body: &Map<String, Value>) -> Result<(), GatewayError> {
 }
 
 pub(super) fn reasoning_patch(level: &str, model: &str) -> ReasoningPatch {
-    if crate::server::core::model_rules::reasoning_is_off(level) {
+    let normalized = level.trim().to_ascii_lowercase();
+    if crate::server::core::model_rules::reasoning_is_off(&normalized) {
         return ReasoningPatch::Skip {
             reason: "关闭思考的绑定保持客户端设置",
         };
     }
-    let level = if level == "ultra" { "max" } else { level };
+    let level = match normalized.as_str() {
+        "ultra" => "max".to_string(),
+        "persistent" => "disabled".to_string(),
+        _ => normalized,
+    };
     let listed = models::list().iter().any(|entry| {
         account::text(entry, &["id"]) == model
             && entry
                 .get("reasoningLevels")
                 .and_then(Value::as_array)
-                .is_some_and(|levels| levels.iter().any(|item| item.as_str() == Some(level)))
+                .is_some_and(|levels| {
+                    levels.iter().any(|item| {
+                        item.as_str().is_some_and(|candidate| {
+                            let candidate = candidate.trim().to_ascii_lowercase();
+                            candidate == level
+                                || (level == "disabled" && candidate == "persistent")
+                        })
+                    })
+                })
     });
     if listed {
         ReasoningPatch::Set {
@@ -957,5 +973,67 @@ mod tests {
             .expect("未声明思考等级白名单的模型应继续透传 disabled");
         assert_eq!(manual_plan.body["reasoning"]["effort"], json!("disabled"));
         models::clear_for_test(&manual_identity);
+    }
+
+    #[test]
+    fn reasoning_effort_case_insensitive_normalization() {
+        let account = sample_account("acct_codex_issue_1099_case");
+        let identity = authorized_tokens(&account)
+            .expect("测试凭据应可解析")
+            .identity();
+        models::seed_for_test(
+            &identity,
+            vec![json!({
+                "slug": "gpt-6.3-astra",
+                "display_name": "gpt-6.3-astra",
+                "visibility": "list",
+                "base_instructions": "base codex instructions",
+                "supported_reasoning_levels": [
+                    { "effort": "low" },
+                    { "effort": "medium" },
+                    { "effort": "high" },
+                    { "effort": "xhigh" },
+                    { "effort": "max" },
+                    { "effort": "ultra" },
+                    { "effort": "persistent" }
+                ],
+                "default_reasoning_level": "medium",
+                "support_verbosity": true,
+                "default_verbosity": "medium"
+            })],
+        );
+
+        for (input, expected) in [
+            ("Max", "max"),
+            ("MAX", "max"),
+            (" High ", "high"),
+            ("ULTRA", "max"),
+            ("Persistent", "disabled"),
+            ("DISABLED", "disabled"),
+        ] {
+            let body = json!({
+                "model": "gpt-6.3-astra",
+                "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }],
+                "reasoning": { "effort": input }
+            });
+            let plan = build_native_request(&account, &body, &HeaderMap::new())
+                .expect("大小写变体应归一为规范小写并通过校验");
+            assert_eq!(plan.body["reasoning"]["effort"], json!(expected), "input={input}");
+            assert_eq!(plan.reasoning, Some(Some(expected.to_string())), "input={input}");
+        }
+        models::clear_for_test(&identity);
+
+        let limited_account = sample_account("acct_codex_issue_1099_limited");
+        let limited_identity = seed_test_model(&limited_account, "gpt-5.6-luna");
+        let unsupported_body = json!({
+            "model": "gpt-5.6-luna",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hello" }] }],
+            "reasoning": { "effort": "XHIGH" }
+        });
+        let rejected = build_native_request(&limited_account, &unsupported_body, &HeaderMap::new())
+            .err()
+            .expect("账号不支持的大写档位仍应被本地拦截");
+        assert_eq!(rejected.code.as_deref(), Some("account_model_unavailable"));
+        models::clear_for_test(&limited_identity);
     }
 }

@@ -158,7 +158,11 @@ pub fn chat_from_responses(body: &Value) -> Result<Value, ConvertError> {
     }
     // reasoning.effort → reasoning_effort（本项目的上游都认这个 Chat 扩展字段）
     if let Some(effort) = body.pointer("/reasoning/effort").filter(|value| has_effort(value)) {
-        out.insert("reasoning_effort".to_string(), effort.clone());
+        let normalized = match effort {
+            Value::String(text) => Value::String(text.trim().to_ascii_lowercase()),
+            other => other.clone(),
+        };
+        out.insert("reasoning_effort".to_string(), normalized);
     }
     Ok(Value::Object(out))
 }
@@ -3012,5 +3016,18 @@ mod tests {
         assert_eq!(messages[0]["role"], "assistant");
         assert_eq!(messages[0]["reasoning_content"], "thinking");
         assert_eq!(messages[0]["_wb_encrypted_content"], "opaque-reasoning");
+    }
+
+    #[test]
+    fn reasoning_effort_is_trimmed_and_lowercased() {
+        for (input, expected) in [("MAX", "max"), (" High ", "high")] {
+            let chat = chat_from_responses(&json!({
+                "model": "m",
+                "input": "hello",
+                "reasoning": { "effort": input }
+            }))
+            .expect("conversion should succeed");
+            assert_eq!(chat["reasoning_effort"], json!(expected));
+        }
     }
 }

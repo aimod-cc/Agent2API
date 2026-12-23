@@ -128,9 +128,14 @@ pub fn anthropic_request_from_chat(chat: &Value, model: &str) -> Result<Value, C
     // thinking 先判定：它决定 max_tokens 的下限，也决定 temperature/top_p
     // 能不能带（见模块头第二条规则）
     let adaptive = super::anthropic_thinking::supports_adaptive(model);
-    let effort = chat.get("reasoning_effort").and_then(Value::as_str).map(str::trim)
-        .filter(|level| !level.is_empty() && !crate::server::core::model_rules::reasoning_is_off(level));
-    let thinking = effort.and_then(thinking_budget);
+    let effort = chat
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(|level| level.trim().to_ascii_lowercase())
+        .filter(|level| {
+            !level.is_empty() && !crate::server::core::model_rules::reasoning_is_off(level)
+        });
+    let thinking = effort.as_deref().and_then(thinking_budget);
     let mut max_tokens = ["max_tokens", "max_completion_tokens"]
         .iter()
         .find_map(|key| chat.get(*key).and_then(Value::as_i64).filter(|value| *value > 0))

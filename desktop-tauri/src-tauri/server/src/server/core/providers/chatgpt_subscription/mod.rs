@@ -203,7 +203,8 @@ impl ProviderAdapter for ChatgptSubscriptionAdapter {
     }
 
     fn reasoning_patch(&self, level: &str, model: &str, body: &Value) -> ReasoningPatch {
-        if crate::server::core::model_rules::reasoning_is_off(level) {
+        let level = level.trim().to_ascii_lowercase();
+        if crate::server::core::model_rules::reasoning_is_off(&level) {
             return ReasoningPatch::Skip {
                 reason: "未要求思考等级",
             };
@@ -213,7 +214,13 @@ impl ProviderAdapter for ChatgptSubscriptionAdapter {
                 && item
                     .get("reasoningLevels")
                     .and_then(Value::as_array)
-                    .is_some_and(|levels| levels.iter().any(|value| value.as_str() == Some(level)))
+                    .is_some_and(|levels| {
+                        levels.iter().any(|value| {
+                            value.as_str().is_some_and(|candidate| {
+                                candidate.trim().to_ascii_lowercase() == level
+                            })
+                        })
+                    })
         });
         if available {
             if body.get("input").is_some() && body.get("messages").is_none() {
@@ -222,7 +229,7 @@ impl ProviderAdapter for ChatgptSubscriptionAdapter {
                     .filter(|value| value.is_object())
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({}));
-                reasoning["effort"] = Value::String(level.to_string());
+                reasoning["effort"] = Value::String(level);
                 return ReasoningPatch::Set {
                     field: "reasoning",
                     value: reasoning,
@@ -230,7 +237,7 @@ impl ProviderAdapter for ChatgptSubscriptionAdapter {
             }
             ReasoningPatch::Set {
                 field: "reasoning_effort",
-                value: Value::String(level.to_string()),
+                value: Value::String(level),
             }
         } else {
             ReasoningPatch::Skip {
