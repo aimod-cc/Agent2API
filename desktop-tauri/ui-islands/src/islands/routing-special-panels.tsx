@@ -24,10 +24,11 @@ import {
 } from '@ui'
 import { t } from '../i18n'
 import { RouteIcon } from './routing-ui'
-import { SearchableSelect } from '../../../ui-shared/searchable-select'
+import { SearchableSelect, type SearchableSelectOption } from '../../../ui-shared/searchable-select'
 import {
   modelKey, type CompactConfig, type CompactRoute, type CompactView, type SpecialEditor, type TitleConfig, type TitleRule,
-  type TitleView, type VisionConfig, type VisionModelRef, type VisionRuleItem, type VisionTarget, type VisionView,
+  type TitleView, type VisionConfig, type VisionModelRef, type VisionPublicModel, type VisionRuleItem, type VisionTarget,
+  type VisionView,
 } from './routing-special-state'
 import '../styles/routing-special.css'
 
@@ -265,11 +266,69 @@ const parseVisionKey = (key: string): VisionModelRef | null => {
   } catch { return null }
 }
 
-/** 图片兼容按提供商绑定模型，显示 ID 时仍需保留提供商以区分同名模型。 */
-function visionLabel(models: VisionView['models'], ref: { provider: string; model: string } | null): string {
-  if (!ref) return ''
-  const found = models.find(model => model.provider === ref.provider && modelKey(model.model) === modelKey(ref.model))
+/** 对外模型 ID 直接显示；旧版带提供商的规则保留「提供商 · 上游模型」以便识别与清理。 */
+export function visionLabel(
+  view: Pick<VisionView, 'models' | 'publicModels'> | null,
+  ref: { provider: string; model: string } | null,
+): string {
+  if (!ref || !ref.model) return ''
+  if (!ref.provider) {
+    const found = view?.publicModels?.find(item => modelKey(item.id) === modelKey(ref.model))
+    return found?.id || ref.model
+  }
+  const found = view?.models.find(model => model.provider === ref.provider && modelKey(model.model) === modelKey(ref.model))
   return `${found?.providerLabel || ref.provider} · ${found?.model || ref.model}`
+}
+
+/** 优先使用后端返回的对外模型清单；旧后端缺省时从通道级模型列表按 modelKey 聚合去重。 */
+export function visionPublicModels(view: Pick<VisionView, 'models' | 'publicModels'>): VisionPublicModel[] {
+  if (Array.isArray(view.publicModels)) return view.publicModels
+  const grouped = new Map<string, {
+    item: VisionPublicModel
+    allVision: boolean
+    anyFalse: boolean
+    anyVision: boolean
+    providers: Set<string>
+  }>()
+  for (const model of view.models) {
+    const key = modelKey(model.model)
+    if (!key) continue
+    const supports = model.capabilities?.supportsImages
+    const existing = grouped.get(key)
+    if (!existing) {
+      const providers = new Set<string>()
+      if (model.provider) providers.add(model.provider)
+      grouped.set(key, {
+        item: {
+          id: model.model,
+          name: model.name || undefined,
+          provider: model.provider || undefined,
+          providerLabel: model.providerLabel || undefined,
+          providers: Array.from(providers),
+          capabilities: { supportsImages: supports ?? null },
+          supportsVision: supports === true,
+        },
+        allVision: supports === true,
+        anyFalse: supports === false,
+        anyVision: supports === true,
+        providers,
+      })
+      continue
+    }
+    if (!existing.item.name && model.name) existing.item.name = model.name
+    if (!existing.item.provider && model.provider) existing.item.provider = model.provider
+    if (!existing.item.providerLabel && model.providerLabel) existing.item.providerLabel = model.providerLabel
+    if (model.provider) existing.providers.add(model.provider)
+    existing.item.providers = Array.from(existing.providers)
+    existing.allVision = existing.allVision && supports === true
+    existing.anyFalse = existing.anyFalse || supports === false
+    existing.anyVision = existing.anyVision || supports === true
+    existing.item.capabilities = {
+      supportsImages: existing.allVision ? true : (existing.anyFalse ? false : null),
+    }
+    existing.item.supportsVision = existing.anyVision
+  }
+  return Array.from(grouped.values(), entry => entry.item)
 }
 
 function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
@@ -283,11 +342,37 @@ function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
   const [draft, setDraft] = React.useState(rule)
   const [candidate, setCandidate] = React.useState('')
   const update = (patch: Partial<VisionRuleItem>) => setDraft(current => ({ ...current, ...patch }))
-  const listChoices = view.models.filter(model => model.capabilities?.supportsImages !== true)
-    .map(model => ({ value: visionKey(model), label: `${model.providerLabel || model.provider} · ${model.model}` }))
-  const targetChoices = view.models.filter(model => model.capabilities?.supportsImages === true)
-    .map(model => ({ value: visionKey(model), label: `${model.providerLabel || model.provider} · ${model.model}`,
-      searchText: `${model.name || ''} ${model.provider}` }))
+  const publicModels = React.useMemo(() => visionPublicModels(view), [view])
+  const listChoices = React.useMemo(() => {
+    const items = publicModels
+      .filter(item => item.capabilities?.supportsImages !== true)
+      .map(item => ({ value: visionKey({ provider: '', model: item.id }), label: item.id }))
+    const seen = new Set(items.map(item => item.value))
+    for (const ref of draft.models) {
+      if (!ref.model) continue
+      const key = visionKey(ref)
+      if (seen.has(key)) continue
+      seen.add(key)
+      items.push({ value: key, label: visionLabel(view, ref) })
+    }
+    return items
+  }, [publicModels, draft.models, view])
+  const targetChoices: SearchableSelectOption[] = React.useMemo(
+    () => publicModels
+      .filter(item => item.supportsVision === true || item.capabilities?.supportsImages === true)
+      .map(item => ({
+        value: visionKey({ provider: '', model: item.id }),
+        label: item.id,
+        searchText: [item.name, item.providerLabel, item.provider, ...(item.providers || [])].filter(Boolean).join(' '),
+      })),
+    [publicModels],
+  )
+  const withSelectedTarget = (choices: SearchableSelectOption[], ref: VisionTarget | null) => {
+    if (!ref?.model) return choices
+    const key = visionKey(ref)
+    if (choices.some(choice => choice.value === key)) return choices
+    return [...choices, { value: key, label: visionLabel(view, ref) }]
+  }
   const [primary, ...backups] = draft.targets
   const setTargets = (targets: VisionTarget[]) =>
     update({ targets, fallback: targets.length ? 'designated' : 'stop' })
@@ -312,7 +397,7 @@ function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
         <RuleSwitchRow enabled={draft.enabled} disabled={saving} onChange={enabled => update({ enabled })} />
         <DlgField label={t('哪些模型用这种方式')}>
           <MultiSelect className='w-full' value={draft.models.map(visionKey)} disabled={saving}
-            options={listChoices} placeholder={t('选择一个或多个模型')} searchPlaceholder={t('搜索提供商或模型')}
+            options={listChoices} placeholder={t('选择一个或多个模型')} searchPlaceholder={t('搜索模型')}
             aria-label={t('哪些模型用这种方式')}
             onValueChange={keys => update({ models: keys.map(parseVisionKey).filter((ref): ref is VisionModelRef => ref !== null) })} />
         </DlgField>
@@ -332,8 +417,11 @@ function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
           <DlgField label={t('用哪只模型识图')}>
             <SearchableSelect className='w-full' value={draft.source === 'shared' ? 'shared' : (draft.target ? visionKey(draft.target) : '')}
               disabled={saving} aria-label={t('用哪只模型识图')} searchPlaceholder={t('搜索模型')}
-              displayValue={draft.source === 'shared' ? t('沿用工具服务的视觉模型') : (visionLabel(view.models, draft.target) || t('请选择模型'))}
-              options={[{ value: 'shared', label: t('沿用工具服务的视觉模型') }, ...targetChoices]}
+              displayValue={draft.source === 'shared' ? t('沿用工具服务的视觉模型') : (visionLabel(view, draft.target) || t('请选择模型'))}
+              options={[
+                { value: 'shared', label: t('沿用工具服务的视觉模型') },
+                ...withSelectedTarget(targetChoices, draft.source === 'shared' ? null : draft.target),
+              ]}
               onValueChange={next => {
                 if (next === 'shared') { update({ source: 'shared' }); return }
                 const target = pick(next)
@@ -358,11 +446,11 @@ function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
           <DlgField label={t('接管回答的模型')}>
             <SearchableSelect className='w-full' value={primary ? visionKey(primary) : ''} disabled={saving}
               aria-label={t('接管回答的模型')} searchPlaceholder={t('搜索模型')}
-              displayValue={primary ? visionLabel(view.models, primary) : t('请选择模型')}
-              options={targetChoices}
+              displayValue={primary ? visionLabel(view, primary) : t('请选择模型')}
+              options={withSelectedTarget(targetChoices, primary || null)}
               onValueChange={next => {
                 const target = pick(next)
-                if (target) setTargets(target ? [{ ...target, reasoning: primary?.reasoning || '' }, ...backups] : backups)
+                if (target) setTargets([{ ...target, reasoning: primary?.reasoning || '' }, ...backups])
               }} />
           </DlgField>
           <DlgField label={t('备选模型')}>
@@ -370,7 +458,7 @@ function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
               <div className='flex items-center gap-2'>
                 <SearchableSelect className='min-w-0 flex-1' value={candidate} disabled={saving || draft.targets.length >= view.maxTargets}
                   aria-label={t('备选模型')} searchPlaceholder={t('搜索模型')}
-                  displayValue={visionLabel(view.models, parseVisionKey(candidate)) || t('请选择模型')}
+                  displayValue={visionLabel(view, parseVisionKey(candidate)) || t('请选择模型')}
                   options={targetChoices} onValueChange={setCandidate} />
                 <Button variant='outline' size='sm' disabled={saving || !candidate || draft.targets.length >= view.maxTargets}
                   onClick={() => { const target = pick(candidate); if (target) { setTargets([...draft.targets, target]); setCandidate('') } }}>
@@ -378,7 +466,7 @@ function VisionRuleDialog({ rule, view, saving, onClose, onSave, onDelete }: {
                 </Button>
               </div>
               {backups.map((backup, index) => <div key={visionKey(backup)} className='flex items-center gap-2 text-[12px]'>
-                <span className='min-w-0 flex-1 truncate'>{visionLabel(view.models, backup)}</span>
+                <span className='min-w-0 flex-1 truncate'>{visionLabel(view, backup)}</span>
                 <Button variant='ghost' size='xs' disabled={saving || index === 0} onClick={() => move(index + 1, -1)}>{t('上移')}</Button>
                 <Button variant='ghost' size='xs' disabled={saving || index === backups.length - 1} onClick={() => move(index + 1, 1)}>{t('下移')}</Button>
                 <Button variant='ghost' size='xs' disabled={saving}
@@ -409,7 +497,7 @@ export function VisionSpecialPanel({ editor }: { editor: SpecialEditor<VisionCon
     rules: index < 0 ? [...current.rules, rule] : current.rules.map((item, at) => at === index ? rule : item),
   }))
   const detail = (rule: VisionRuleItem) => {
-    const label = visionLabel(view?.models || [], rule.targets[0] || rule.target)
+    const label = visionLabel(view, rule.targets[0] || rule.target)
     if (rule.mode === 'assist') {
       const reader = rule.source === 'shared' ? t('工具服务的视觉模型') : (label || t('还没选视觉模型'))
       return <><span>{t('先读图再交回')}</span><span className='rp-row-target'>{reader}</span><span>· {t('原模型继续回答')}</span></>
@@ -430,14 +518,14 @@ export function VisionSpecialPanel({ editor }: { editor: SpecialEditor<VisionCon
         </Button>}>
         {rules.length ? rules.map((rule, index) => <RuleRow key={index} off={!rule.enabled}
           title={rule.models.length
-            ? t('{models} 看不了图时', { models: rule.models.map(model => visionLabel(view.models, model)).join('、') })
+            ? t('{models} 看不了图时', { models: rule.models.map(model => visionLabel(view, model)).join('、') })
             : t('未选择模型')}
           detail={detail(rule)}
           side={rule.enabled ? null : t('已停用')}
           onClick={() => setEditing({ rule, index })} />)
           : <p className='rp-empty'>{t('还没有规则。图片会照常交给原模型，看不了的就会报错。')}</p>}
       </RuleSection>
-      {!view.models.length ? <p className='rp-note'>{t('还没有可用的模型，请先启用模型和对应账号。')}</p> : null}
+      {!((view.publicModels?.length ?? view.models.length) > 0) ? <p className='rp-note'>{t('还没有可用的模型，请先启用模型和对应账号。')}</p> : null}
     </> : null}
     {editing && view ? <VisionRuleDialog key={editing.index} rule={editing.rule} view={view} saving={saving}
       onClose={() => setEditing(null)}

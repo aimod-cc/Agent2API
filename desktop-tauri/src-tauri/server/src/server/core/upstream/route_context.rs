@@ -88,7 +88,7 @@ impl RequestRouting {
                 }
                 let snapshot = store.routing_snapshot();
                 let accounts: Vec<_> = snapshot.accounts.iter().map(|account| account.as_ref().clone()).collect();
-                routing.group_projection = routing_groups::project_with_vision(&group, &accounts, &RequestNeeds::from_body(body), scope, vision);
+                routing.group_projection = routing_groups::project_with_vision_for_model(&group, &accounts, &RequestNeeds::from_body(body), scope, vision, Some(model));
                 if let Some(continuation) = body.get("_wb_route_continue") {
                     routing.group_projection.accounts.retain(|account| {
                         continuation.get("candidateId").and_then(Value::as_str) == Some(routing_groups::attempt_key(account).as_str())
@@ -192,7 +192,21 @@ impl RequestRouting {
                 return Err(GatewayError::with_status(403, "视觉提供商未参与所选路由，请检查目标模型的路由配置")
                     .with_code("vision_target_outside_route"));
             }
-            next.positions.retain(|id, _| pinned.is_none_or(|pinned| pinned == id));
+            let snapshot = store.routing_snapshot();
+            let provider_accounts: HashSet<&str> = snapshot
+                .by_provider
+                .get(provider)
+                .into_iter()
+                .flatten()
+                .filter(|account| {
+                    account.get("enabled").and_then(Value::as_bool) != Some(false)
+                        && account.get("hasCredentials").and_then(Value::as_bool) == Some(true)
+                })
+                .filter_map(|account| routing::account_id(account.as_ref()))
+                .collect();
+            next.positions.retain(|id, _| {
+                pinned.is_none_or(|pinned| pinned == id) && provider_accounts.contains(id.as_str())
+            });
             if next.positions.is_empty() {
                 return Err(GatewayError::with_status(503, "当前权限和目标路由内没有参与图片处理的账号")
                     .with_code("vision_target_unavailable"));

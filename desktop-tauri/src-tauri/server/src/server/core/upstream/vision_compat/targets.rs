@@ -43,6 +43,78 @@ pub(super) fn resolve(service: &UpstreamService, ctx: &ProviderContext<'_>, targ
     resolve_in_route(service, ctx, target, request_model, needs, &routing)
 }
 
+pub(super) fn resolve_all(service: &UpstreamService, ctx: &ProviderContext<'_>, target: VisionTarget,
+    needs: &RequestNeeds) -> Result<Vec<Destination>, GatewayError> {
+    if !target.is_public() {
+        return resolve(service, ctx, target.clone(), &target.model, needs).map(|destination| vec![destination]);
+    }
+    let routing = RequestRouting::capture_request(&target.model, &service.store, &serde_json::json!({}), ctx.key_scope, false)?;
+    let mut destinations = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut first_error = None;
+    let mut record = |res: Result<Destination, GatewayError>| match res {
+        Ok(destination) => {
+            if seen.insert((destination.target.provider.clone(), destination.target.model.to_lowercase(), destination.routing.cache_identity())) {
+                destinations.push(destination);
+            }
+        }
+        Err(error) => {
+            if first_error.is_none() {
+                first_error = Some(error);
+            }
+        }
+    };
+    if let Some(group) = &routing.group {
+        let snapshot = service.store.routing_snapshot();
+        let accounts: Vec<Value> = snapshot.accounts.iter().map(|account| account.as_ref().clone()).collect();
+        let projection = routing_groups::project(group, &accounts, needs, ctx.key_scope);
+        let mut members_seen = std::collections::HashSet::new();
+        for account in &projection.accounts {
+            let provider = routing::provider_of(account);
+            let Some(model) = routing_groups::candidate_model(account) else { continue; };
+            if !members_seen.insert((provider.to_string(), model.to_lowercase())) { continue; }
+            let member_target = VisionTarget {
+                provider: provider.to_string(),
+                model: model.to_string(),
+                reasoning: target.reasoning.clone(),
+            };
+            record(resolve_in_route(service, ctx, member_target, &target.model, needs, &routing));
+        }
+    } else {
+        if !key_scope::allows_model(ctx.key_scope, &target.model) {
+            return Err(GatewayError::with_status(403, "当前网关 Key 不允许所选视觉模型").with_code("vision_target_forbidden"));
+        }
+        for provider in routing.providers(catalog::forwarding_providers(&target.model)) {
+            let (model, mapped_reasoning) = if crate::server::core::custom_providers::is_custom_provider_id(&provider) {
+                let (wire, reasoning) = crate::server::core::custom_providers::wire_model_for(&provider, &target.model);
+                let model = if wire.is_empty() {
+                    crate::server::core::providers::custom::forward::cooldown_model(&provider, &target.model)
+                } else {
+                    wire
+                };
+                (model, reasoning)
+            } else {
+                let wire = catalog::wire_target_for_provider(&target.model, &provider, None);
+                (wire.model, wire.reasoning)
+            };
+            let reasoning = if target.reasoning.is_empty() {
+                mapped_reasoning.unwrap_or_default()
+            } else {
+                target.reasoning.clone()
+            };
+            record(resolve_in_route(service, ctx, VisionTarget { provider, model, reasoning }, &target.model, needs, &routing));
+        }
+    }
+    if !destinations.is_empty() {
+        Ok(destinations)
+    } else {
+        Err(first_error.unwrap_or_else(|| {
+            GatewayError::with_status(503, "所选视觉模型当前没有满足权限、能力与路由条件的可用通道")
+                .with_code("vision_target_unavailable")
+        }))
+    }
+}
+
 fn resolve_in_route(service: &UpstreamService, ctx: &ProviderContext<'_>, mut target: VisionTarget,
     request_model: &str, needs: &RequestNeeds, routing: &RequestRouting) -> Result<Destination, GatewayError> {
     if !key_scope::allows_provider(ctx.key_scope, &target.provider) {
@@ -50,9 +122,10 @@ fn resolve_in_route(service: &UpstreamService, ctx: &ProviderContext<'_>, mut ta
     }
     let model_allowed = if let Some(group) = &routing.group {
         key_scope::allows_routing_group(ctx.key_scope, &group.id, &group.model)
+    } else if request_model.is_empty() {
+        key_scope::allows_model(ctx.key_scope, &target.model)
     } else {
         key_scope::allows_model(ctx.key_scope, request_model)
-            && key_scope::allows_model(ctx.key_scope, &target.model)
     };
     if !model_allowed {
         return Err(GatewayError::with_status(403, "当前网关 Key 不允许所选视觉模型").with_code("vision_target_forbidden"));
@@ -155,7 +228,23 @@ pub(super) fn reroute_targets(service: &UpstreamService, ctx: &ProviderContext<'
         }
     }
     if rule.fallback == crate::server::config::vision_compat::Fallback::Designated {
-        for target in &rule.targets { add(target.clone(), &target.model, false); }
+        for target in &rule.targets {
+            match resolve_all(service, ctx, target.clone(), &needs) {
+                Ok(destinations) => {
+                    for destination in destinations {
+                        if destination.target.provider == failed.provider
+                            && destination.target.model.eq_ignore_ascii_case(&failed_model)
+                        {
+                            continue;
+                        }
+                        if seen.insert((destination.target.provider.clone(), destination.target.model.to_lowercase(), destination.routing.cache_identity())) {
+                            result.push(destination);
+                        }
+                    }
+                }
+                Err(error) => errors.push(error.message),
+            }
+        }
     }
     (result, errors)
 }

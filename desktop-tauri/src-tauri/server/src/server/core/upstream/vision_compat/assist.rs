@@ -112,7 +112,11 @@ pub(super) async fn run(service: &UpstreamService, ctx: &ProviderContext<'_>, or
         ModelSource::Custom => rule.target.clone(),
     }.ok_or_else(|| GatewayError::bad_request("未配置辅助识图模型；未改用其他模型或删除图片"))?;
     let needs = RequestNeeds { images: true, ..Default::default() };
-    let destination = targets::resolve(service, ctx, target.clone(), &target.model, &needs)?;
+    let destination = targets::resolve_all(service, ctx, target.clone(), &needs)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| GatewayError::with_status(503, "所选视觉模型当前没有满足权限、能力与路由条件的可用通道")
+            .with_code("vision_target_unavailable"))?;
     let target = destination.target.clone();
     let original_destination = targets::original(service, ctx, original)?;
     detail["targetProvider"] = target.provider.clone().into();

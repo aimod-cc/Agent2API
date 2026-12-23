@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::server::config::vision_compat::{
     self, Fallback, Mode, ModelRef, ModelSource, OverrideMode, UnknownCapability, VisionSettings, VisionTarget,
 };
-use crate::server::core::{capability, providers::catalog, routing_groups};
+use crate::server::core::{capability, custom_providers, providers::{self, catalog}, routing_groups};
 use crate::server::errors::{self, GatewayError};
 use crate::server::http::{ok_json, parse_body};
 use crate::server::ServerState;
@@ -56,6 +56,111 @@ fn expand_legacy(settings: &mut VisionSettings, choices: &[Value]) {
     settings.clear_legacy();
 }
 
+fn push_provider_search_terms(terms: &mut Vec<String>, provider: &str) {
+    if provider.is_empty() { return; }
+    if !terms.iter().any(|existing| existing.eq_ignore_ascii_case(provider)) {
+        terms.push(provider.to_string());
+    }
+    let label = providers::label_of(provider);
+    if !label.is_empty() && !terms.iter().any(|existing| existing.eq_ignore_ascii_case(&label)) {
+        terms.push(label);
+    }
+}
+
+fn resolve_upstream_model(provider: &str, public_id: &str) -> String {
+    if custom_providers::is_custom_provider_id(provider) {
+        let model = custom_providers::wire_model_for(provider, public_id).0;
+        if model.is_empty() {
+            providers::custom::forward::cooldown_model(provider, public_id)
+        } else {
+            model
+        }
+    } else {
+        catalog::wire_target_for_provider(public_id, provider, None).model
+    }
+}
+
+fn public_models(state: &ServerState) -> Vec<Value> {
+    let store = state.store();
+    let snapshot = store.routing_snapshot();
+    let profiles = crate::server::config::routing_profiles();
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for item in catalog::session_models(store) {
+        if matches!(
+            item.get("kind").and_then(Value::as_str),
+            Some("image" | "embedding" | "rerank" | "decision" | "speech")
+        ) {
+            continue;
+        }
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
+        let name = item.get("name").and_then(Value::as_str).filter(|value| !value.is_empty()).unwrap_or(id);
+        let provider = item.get("provider").and_then(Value::as_str).unwrap_or("");
+        let provider_label = item
+            .get("providerLabel")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| providers::label_of(provider));
+        let is_group = item.get("routing_group").and_then(Value::as_bool) == Some(true);
+        let group = profiles
+            .group_for_exact_model(id)
+            .or_else(|| is_group.then(|| profiles.group_for_model(id)).flatten());
+        let mut caps: Vec<Option<bool>> = Vec::new();
+        let mut search_providers: Vec<String> = Vec::new();
+        if let Some(group) = group {
+            for (member_provider, member_model) in routing_groups::active_member_channels(store, group) {
+                push_provider_search_terms(&mut search_providers, &member_provider);
+                let cap = routing_groups::catalog_model(&member_provider, &member_model)
+                    .and_then(|entry| capability::images_for_channel(&member_provider, &entry));
+                caps.push(cap);
+            }
+        } else {
+            for channel_provider in catalog::forwarding_providers(id) {
+                if !snapshot.available_providers.contains(&channel_provider) {
+                    continue;
+                }
+                push_provider_search_terms(&mut search_providers, &channel_provider);
+                let upstream = resolve_upstream_model(&channel_provider, id);
+                let cap = routing_groups::catalog_model(&channel_provider, &upstream)
+                    .and_then(|entry| capability::images_for_channel(&channel_provider, &entry));
+                caps.push(cap);
+            }
+        }
+        if search_providers.is_empty() {
+            push_provider_search_terms(&mut search_providers, provider);
+        }
+        let supports_vision = if caps.is_empty() {
+            item.get("supportsImages")
+                .or_else(|| item.get("supports_images"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        } else {
+            caps.iter().any(|cap| *cap == Some(true))
+        };
+        let supports_images: Option<bool> = if !caps.is_empty() && caps.iter().all(|cap| *cap == Some(true)) {
+            Some(true)
+        } else if caps.iter().any(|cap| *cap == Some(false)) {
+            Some(false)
+        } else {
+            None
+        };
+        result.push(json!({
+            "id": id,
+            "name": name,
+            "provider": provider,
+            "providerLabel": provider_label,
+            "providers": search_providers,
+            "capabilities": { "supportsImages": supports_images },
+            "supportsVision": supports_vision,
+        }));
+    }
+    result
+}
+
 fn view(state: &ServerState) -> Result<Value, GatewayError> {
     let snapshot = vision_compat::current();
     let settings = snapshot.settings.as_ref().map_err(|error| GatewayError::new(error.clone()))?;
@@ -67,6 +172,7 @@ fn view(state: &ServerState) -> Result<Value, GatewayError> {
             .and_then(|item| capability::images_for_channel(provider, &item));
         choice["capabilities"]["supportsImages"] = json!(images);
     }
+    let public = public_models(state);
     let legacy = settings.is_legacy();
     let mut settings = settings.clone();
     expand_legacy(&mut settings, &choices);
@@ -76,7 +182,7 @@ fn view(state: &ServerState) -> Result<Value, GatewayError> {
     settings.project_blocks();
     Ok(json!({
         "config": settings, "revision": snapshot.revision,
-        "models": choices, "sharedTarget": shared_target(),
+        "models": choices, "publicModels": public, "sharedTarget": shared_target(),
         "maxTargets": vision_compat::MAX_TARGETS, "maxModels": vision_compat::MAX_MODELS,
         "legacyExpanded": legacy,
     }))
@@ -108,7 +214,25 @@ struct SaveSettings {
     consent: bool,
 }
 
-fn validate_available(target: &VisionTarget) -> Result<(), GatewayError> {
+fn validate_available(
+    state: &ServerState,
+    target: &VisionTarget,
+    public_cache: &mut Option<Vec<Value>>,
+) -> Result<(), GatewayError> {
+    if target.is_public() {
+        let public = public_cache.get_or_insert_with(|| public_models(state));
+        let Some(entry) = public.iter().find(|item| {
+            item.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.eq_ignore_ascii_case(&target.model))
+        }) else {
+            return Err(GatewayError::bad_request("所选视觉模型当前不可用或尚未启用，请先在模型管理中启用"));
+        };
+        if entry.get("supportsVision").and_then(Value::as_bool) != Some(true) {
+            return Err(GatewayError::bad_request("请选择已确认支持图片的视觉模型；能力未声明时请先在模型管理中确认"));
+        }
+        return Ok(());
+    }
     let item = routing_groups::catalog_model(&target.provider, &target.model)
         .ok_or_else(|| GatewayError::bad_request("所选视觉模型已不在提供商目录中，请重新选择"))?;
     if capability::images_for_channel(&target.provider, &item) != Some(true) {
@@ -134,6 +258,7 @@ pub async fn put_settings(State(state): State<ServerState>, body: Bytes) -> Resp
         normalized.fold_blocks();
         vision_compat::validate(&normalized).map_err(GatewayError::bad_request)?;
         if normalized.enabled {
+            let mut public_cache = None;
             for rule in normalized.rules.iter().filter(|rule| rule.enabled && !rule.models.is_empty()) {
                 match rule.mode {
                     Mode::Assist => {
@@ -141,11 +266,11 @@ pub async fn put_settings(State(state): State<ServerState>, body: Bytes) -> Resp
                             ModelSource::Shared => shared_target(),
                             ModelSource::Custom => rule.target.clone(),
                         }.ok_or_else(|| GatewayError::bad_request("请先配置辅助识图的视觉模型"))?;
-                        validate_available(&target)?;
+                        validate_available(&state, &target, &mut public_cache)?;
                     }
                     Mode::Reroute => {
                         if rule.fallback == Fallback::Designated {
-                            for target in &rule.targets { validate_available(target)?; }
+                            for target in &rule.targets { validate_available(&state, target, &mut public_cache)?; }
                         }
                     }
                 }

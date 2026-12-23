@@ -47,16 +47,24 @@ pub enum UnknownCapability { #[default] TryOriginal, Compat }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VisionTarget {
+    #[serde(default)]
     pub provider: String,
     pub model: String,
     #[serde(default)]
     pub reasoning: String,
 }
 
-/// 名单里的一项：哪个提供商的哪个模型走这种方式。
+impl VisionTarget {
+    pub fn is_public(&self) -> bool {
+        self.provider.is_empty()
+    }
+}
+
+/// 名单里的一项：`provider` 为空表示 `/v1/models` 对外模型 ID，非空为旧版提供商绑定口径。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelRef {
+    #[serde(default)]
     pub provider: String,
     pub model: String,
 }
@@ -66,13 +74,31 @@ impl ModelRef {
         Self { provider: provider.into(), model: model.into() }
     }
 
-    fn matches(&self, provider: &str, model: &str) -> bool {
-        self.provider.eq_ignore_ascii_case(provider) && self.model.eq_ignore_ascii_case(model)
+    #[allow(dead_code)]
+    pub fn public(model: impl Into<String>) -> Self {
+        Self { provider: String::new(), model: model.into() }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_public(&self) -> bool {
+        self.provider.is_empty()
+    }
+
+    pub fn matches_request(&self, requested_model: &str, provider: &str, upstream_model: &str) -> bool {
+        if self.provider.is_empty() {
+            if !requested_model.is_empty() {
+                self.model.eq_ignore_ascii_case(requested_model)
+            } else {
+                self.model.eq_ignore_ascii_case(upstream_model)
+            }
+        } else {
+            self.provider.eq_ignore_ascii_case(provider) && self.model.eq_ignore_ascii_case(upstream_model)
+        }
     }
 }
 
-fn lists_model(list: &[ModelRef], provider: &str, model: &str) -> bool {
-    list.iter().any(|entry| entry.matches(provider, model))
+fn lists_model_request(list: &[ModelRef], requested_model: &str, provider: &str, upstream_model: &str) -> bool {
+    list.iter().any(|entry| entry.matches_request(requested_model, provider, upstream_model))
 }
 
 /// 名单并集：投影时把同方式多条规则的模型合起来，同一个模型只留一次。
@@ -262,46 +288,56 @@ impl VisionSettings {
     ///
     /// 三种形状都照顾到，请求路径只认这一个入口：规则列表 → 旧版全局方式（+ 模型单独
     /// 配置）→ 还没折成规则的两块名单。
-    pub fn rule_for(&self, provider: &str, model: &str) -> Option<VisionRule> {
+    pub fn rule_for_request(&self, requested_model: &str, provider: &str, upstream_model: &str) -> Option<VisionRule> {
         if !self.enabled { return None; }
         if !self.rules.is_empty() {
             return self.rules.iter()
                 .filter(|rule| rule.enabled && !rule.models.is_empty())
-                .find(|rule| lists_model(&rule.models, provider, model))
+                .find(|rule| lists_model_request(&rule.models, requested_model, provider, upstream_model))
                 .cloned();
         }
         if self.is_legacy() {
             let assist = || VisionRule {
-                models: vec![ModelRef::new(provider, model)], mode: Mode::Assist,
+                models: vec![ModelRef::new(provider, upstream_model)], mode: Mode::Assist,
                 source: self.assist.source, target: self.assist.target.clone(),
                 reuse_results: self.assist.reuse_results, ..VisionRule::default()
             };
             let reroute = || VisionRule {
-                models: vec![ModelRef::new(provider, model)], mode: Mode::Reroute,
+                models: vec![ModelRef::new(provider, upstream_model)], mode: Mode::Reroute,
                 prefer_current_route: self.reroute.prefer_current_route, fallback: self.reroute.fallback,
                 targets: self.reroute.targets.clone(), ..VisionRule::default()
             };
-            return self.legacy_mode(provider, model).map(|mode| match mode {
+            return self.legacy_mode(provider, upstream_model).map(|mode| match mode {
                 Mode::Assist => assist(), Mode::Reroute => reroute(),
             });
         }
         // 还没折成规则的两块名单：辅助识图优先（与旧口径一致）。
-        if lists_model(&self.assist.models, provider, model) {
+        if lists_model_request(&self.assist.models, requested_model, provider, upstream_model) {
             return Some(VisionRule {
-                models: vec![ModelRef::new(provider, model)], ..VisionRule::from_assist(&self.assist)
+                models: vec![ModelRef::new(provider, upstream_model)], ..VisionRule::from_assist(&self.assist)
             });
         }
-        if lists_model(&self.reroute.models, provider, model) {
+        if lists_model_request(&self.reroute.models, requested_model, provider, upstream_model) {
             return Some(VisionRule {
-                models: vec![ModelRef::new(provider, model)], ..VisionRule::from_reroute(&self.reroute)
+                models: vec![ModelRef::new(provider, upstream_model)], ..VisionRule::from_reroute(&self.reroute)
             });
         }
         None
     }
 
+    pub fn mode_for_request(&self, requested_model: &str, provider: &str, upstream_model: &str) -> Option<Mode> {
+        self.rule_for_request(requested_model, provider, upstream_model).map(|rule| rule.mode)
+    }
+
+    #[allow(dead_code)]
+    pub fn rule_for(&self, provider: &str, model: &str) -> Option<VisionRule> {
+        self.rule_for_request("", provider, model)
+    }
+
     /// 这个模型走哪种方式。
+    #[allow(dead_code)]
     pub fn mode_for(&self, provider: &str, model: &str) -> Option<Mode> {
-        self.rule_for(provider, model).map(|rule| rule.mode)
+        self.mode_for_request("", provider, model)
     }
 
     /// 两块设置折成规则列表（旧配置迁移用）。只在还没有规则时生效；
@@ -373,7 +409,7 @@ fn valid_name(value: &str) -> bool {
 }
 
 pub fn validate_target(target: &VisionTarget) -> Result<(), String> {
-    if !valid_name(&target.provider) || !valid_name(&target.model) {
+    if (!target.provider.is_empty() && !valid_name(&target.provider)) || !valid_name(&target.model) {
         return Err("请选择完整的提供商与模型，名称不能超过 256 个字符或含控制字符".into());
     }
     if !target.reasoning.is_empty() && !crate::server::core::model_rules::REASONING_LEVELS.contains(&target.reasoning.as_str()) {
@@ -385,7 +421,7 @@ pub fn validate_target(target: &VisionTarget) -> Result<(), String> {
 fn validate_model_list(label: &str, list: &[ModelRef]) -> Result<(), String> {
     let mut seen = HashSet::new();
     for entry in list {
-        if !valid_name(&entry.provider) || !valid_name(&entry.model) {
+        if (!entry.provider.is_empty() && !valid_name(&entry.provider)) || !valid_name(&entry.model) {
             return Err(format!("{label}的模型名单里有不完整的条目"));
         }
         if !seen.insert((entry.provider.to_lowercase(), entry.model.to_lowercase())) {
@@ -534,4 +570,75 @@ pub fn save(settings: VisionSettings, expected: &str) -> Result<(), GatewayError
         *raw = serde_json::to_value(&next).map_err(|error| GatewayError::new(error.to_string()))?;
         Ok(())
     }, || GatewayError::new("图片兼容保存失败，未应用本次修改"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn public_model_ref_and_target_deserialize_and_validate() {
+        let missing_provider_ref: ModelRef = serde_json::from_value(json!({ "model": "gpt-4o-mini" })).unwrap();
+        assert!(missing_provider_ref.is_public());
+        assert_eq!(missing_provider_ref, ModelRef::public("gpt-4o-mini"));
+
+        let empty_provider_target: VisionTarget = serde_json::from_value(json!({ "provider": "", "model": "vision-group" })).unwrap();
+        assert!(empty_provider_target.is_public());
+        assert!(validate_target(&empty_provider_target).is_ok());
+
+        let whitespace_provider = VisionTarget { provider: " ".into(), model: "vision".into(), reasoning: String::new() };
+        assert!(validate_target(&whitespace_provider).is_err());
+
+        let mut settings = VisionSettings {
+            enabled: true,
+            rules: vec![VisionRule {
+                enabled: true,
+                models: vec![ModelRef::public("Alias-A")],
+                mode: Mode::Assist,
+                source: ModelSource::Custom,
+                target: Some(empty_provider_target),
+                ..VisionRule::default()
+            }],
+            ..VisionSettings::default()
+        };
+        assert!(validate(&settings).is_ok());
+
+        settings.rules[0].models.push(ModelRef::public("alias-a"));
+        assert!(validate(&settings).is_err());
+    }
+
+    #[test]
+    fn rule_for_request_matches_public_alias_and_preserves_legacy_provider_binding() {
+        let settings = VisionSettings {
+            enabled: true,
+            rules: vec![
+                VisionRule {
+                    enabled: true,
+                    models: vec![ModelRef::public("alias-a")],
+                    mode: Mode::Assist,
+                    source: ModelSource::Shared,
+                    ..VisionRule::default()
+                },
+                VisionRule {
+                    enabled: true,
+                    models: vec![ModelRef::new("demo", "upstream-legacy")],
+                    mode: Mode::Reroute,
+                    prefer_current_route: true,
+                    ..VisionRule::default()
+                },
+            ],
+            ..VisionSettings::default()
+        };
+
+        assert_eq!(settings.mode_for_request("Alias-A", "demo", "shared-upstream"), Some(Mode::Assist));
+        assert_eq!(settings.mode_for_request("alias-b", "demo", "alias-a"), None);
+        assert_eq!(settings.mode_for_request("", "demo", "alias-a"), Some(Mode::Assist));
+        assert_eq!(settings.mode_for("demo", "upstream-legacy"), Some(Mode::Reroute));
+        assert_eq!(settings.mode_for("other", "upstream-legacy"), None);
+        assert_eq!(
+            settings.rule_for_request("any-alias", "demo", "upstream-legacy").map(|rule| rule.mode),
+            Some(Mode::Reroute)
+        );
+    }
 }

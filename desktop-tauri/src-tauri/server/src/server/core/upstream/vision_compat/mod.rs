@@ -72,9 +72,10 @@ pub(super) async fn before_target(service: &UpstreamService, ctx: &ProviderConte
     { return Ok(None); }
     if vision.triggered.load(Ordering::Acquire) { return Ok(None); }
     let model = targets::actual_model(ctx, target);
+    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
     // 按模型查出命中的那条规则：后面读到的视觉模型、备选、复用开关全都取这条规则的，
     // 而不是两块设置的 —— 同一种方式可以有多条规则，各自的目标可以不同。
-    let rule = vision.settings.rule_for(&target.provider, &model);
+    let rule = vision.settings.rule_for_request(requested, &target.provider, &model);
     ctx.telemetry.set_vision_enabled(rule.is_some());
     let Some(rule) = rule else { return Ok(None); };
     match targets::supports_images(&target.provider, &model) {
@@ -111,7 +112,8 @@ pub(super) async fn forward(service: &UpstreamService, ctx: ProviderContext<'_>,
     { return Err(error); }
     let Some(target) = targets::from_snapshot(&ctx) else { return Err(error); };
     let model = targets::actual_model(&ctx, &target);
-    let Some(rule) = ctx.vision.as_ref().and_then(|vision| vision.settings.rule_for(&target.provider, &model)) else { return Err(error); };
+    let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
+    let Some(rule) = ctx.vision.as_ref().and_then(|vision| vision.settings.rule_for_request(requested, &target.provider, &model)) else { return Err(error); };
     ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
     if ctx.telemetry.replay_guard().blocked() { return Err(error); }
     ctx.telemetry.prepare_vision_retry();

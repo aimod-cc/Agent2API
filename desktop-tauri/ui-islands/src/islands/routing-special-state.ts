@@ -83,10 +83,20 @@ export type VisionConfig = {
   unknownCapability: 'try_original' | 'compat'
   timeoutSeconds: number
 }
+export type VisionPublicModel = {
+  id: string
+  name?: string
+  provider?: string
+  providerLabel?: string
+  providers?: string[]
+  capabilities?: { supportsImages?: boolean | null }
+  supportsVision?: boolean
+}
 export type VisionView = {
   config: VisionConfig
   revision: string
   models: Array<{ provider: string; providerLabel: string; model: string; name: string; capabilities: { supportsImages?: boolean | null } }>
+  publicModels?: VisionPublicModel[]
   sharedTarget: VisionTarget | null
   maxTargets: number
   maxModels: number
