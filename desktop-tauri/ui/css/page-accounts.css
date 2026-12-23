@@ -120,9 +120,40 @@
 
 .batch-bar .link-btn:hover { background: var(--nav-hover); color: var(--text); }
 
-/* 搜索框（工具条第一段）：宽度跟着工具条走，最窄 150px、最宽 220px ——
-   账号名 / 邮箱长度不可控，再宽就把两个分段挤到下一行了 */
-.acct-search { width: clamp(150px, 22vw, 220px); }
+/* 账号页紧凑单行工具栏：桌面端默认 1060px～1366px 笔记本视口保持单行展示，
+   搜索框弹性伸缩吸收剩余空间，并覆盖 components.css 在 ≤1120px 强制把 .actions
+   折到第二行的通用规则；≤767px 继续由 mobile.css 接管抽屉与栅格排布。 */
+.acct-search { width: 100%; }
+
+@media (min-width: 768px) {
+  .toolbar.acct-toolbar {
+    gap: 7px 8px;
+    padding: 10px 14px;
+  }
+
+  .toolbar.acct-toolbar .acct-search-group {
+    flex: 1 1 150px;
+    min-width: 116px;
+    max-width: 210px;
+  }
+
+  .toolbar.acct-toolbar .acct-search-group > .acct-search {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .toolbar.acct-toolbar .actions {
+    flex-basis: auto;
+    margin-left: auto;
+    flex-wrap: nowrap;
+  }
+
+  .toolbar.acct-toolbar .acct-refresh-btn {
+    width: 30px;
+    min-width: 30px;
+    padding: 0;
+  }
+}
 
 /* 空态里那颗「清除筛选」：与 .empty 的正文同一行，做成下划线链接的样子
    （空态本身已经在说「没有账号」，这里只补一个出口，不该再给一颗按钮的分量） */

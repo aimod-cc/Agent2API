@@ -6,7 +6,11 @@ import { IslandErrorBoundary } from '../island-error-boundary'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { t } from '../i18n'
-import { Button, Checkbox, ResponsiveSheet, SearchInput, SegmentedControl, cn, Card, Label, Empty, Table } from '@ui'
+import {
+  Badge, Button, Card, Checkbox, Empty, Label, ResponsiveSheet, SearchInput,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table,
+  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, cn,
+} from '@ui'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { TableFooter, useClientPaging } from './table-shell'
 import { useAccountsList } from './accounts-list-hook'
@@ -41,7 +45,6 @@ import { AccountsDialogs } from './accounts-dialogs'
 import { AccountWarmupBanner } from './accounts-warmup'
 import { HiddenAccountsDrawer, HiddenAccountsEmptyNote, HiddenAccountsEntry, type HiddenAccountsDrawerHandle } from './accounts-hidden-notice'
 import { activeGroupSortRules, manualOrderBlockedMessage } from './accounts-group-settings'
-import { Badge } from '@ui'
 import { useConnectionBannerState } from '../connection-status'
 import { AccountsColdErrorState, AccountsErrorFloatingBanner } from './accounts-error-banner'
 
@@ -96,6 +99,27 @@ function syncHead(): void {
     grip.style.display = ''
     grip.classList.toggle('col-grip-end', index === ths.length - 1)
   })
+}
+
+/** 轻量刷新图标（工具栏桌面端紧凑图标按钮使用） */
+function ToolbarRefreshIcon({ spinning }: { spinning: boolean }) {
+  return (
+    <svg
+      width='14'
+      height='14'
+      viewBox='0 0 16 16'
+      fill='none'
+      stroke='currentColor'
+      strokeWidth='1.55'
+      strokeLinecap='round'
+      strokeLinejoin='round'
+      className={cn(spinning && 'animate-spin')}
+      aria-hidden='true'
+    >
+      <path d='M13.2 8a5.2 5.2 0 1 1-1.3-3.45' />
+      <path d='M13.2 2.9v2.3h-2.3' />
+    </svg>
+  )
 }
 
 /* ─── 页面 ─────────────────────────────────── */
@@ -157,13 +181,13 @@ function AccountsPage() {
   const localCounts = React.useMemo(() => segmentCounts(usageEntryOf, tokenUsageOf),
     [snapshotData, store.filter, store.sorting, store.providerGroups, usageRevision])
   /**
-   * 提供商下拉的选项：`全部（N）` + 当前分组范围内的每一家（含 0 条的家 —— 清单要完整）。
+   * 提供商下拉的选项：`全部提供商（N）` + 当前分组范围内的每一家（含 0 条的家 —— 清单要完整）。
    */
   const scopedAccountCount = React.useMemo(
     () => matchedGroupProviders.reduce((sum, item) => sum + item.count, 0),
     [matchedGroupProviders],
   )
-  const providerOptions = [{ value: 'all', label: t('全部（{n}）', { n: hasCustomGroups && store.filter.group !== 'all' ? scopedAccountCount : all.length }) }]
+  const providerOptions = [{ value: 'all', label: t('全部提供商（{n}）', { n: hasCustomGroups && store.filter.group !== 'all' ? scopedAccountCount : all.length }) }]
     .concat(matchedGroupProviders.map(item => ({ value: item.id, label: t('{label}（{count}）', { label: t(item.label), count: item.count }) })))
   /** 真正会渲染出来的行（组序 → 组内序）。全选 / 计数 / 分页都以它为基准：
    *  被隐藏的组（一个启用的都没有）不该算进「当前看到的这些」—— 否则「全选（8 个）」
@@ -503,6 +527,19 @@ function AccountsPage() {
       detailFailed={accountList.detailErrorIds.has(account.id)} onRetryDetail={retrySingleDetail} />
   }
 
+  const statusFilterOptions = [
+    { value: 'all', label: t('状态：全部（{n}）', { n: counts.enabledAll ?? 0 }) },
+    { value: 'enabled', label: t('状态：启用（{n}）', { n: counts.enabled ?? 0 }) },
+    { value: 'disabled', label: t('状态：禁用（{n}）', { n: counts.disabled ?? 0 }) },
+  ]
+  const currentStatusLabel = statusFilterOptions.find(item => item.value === store.filter.enabled)?.label || statusFilterOptions[0].label
+  const limitFilterOptions = [
+    { value: 'all', label: t('限额：全部（{n}）', { n: counts.limitAll ?? 0 }) },
+    { value: 'normal', label: t('限额：正常（{n}）', { n: counts.normal ?? 0 }) },
+    { value: 'limited', label: t('限额：已限流（{n}）', { n: counts.limited ?? 0 }) },
+  ]
+  const currentLimitLabel = limitFilterOptions.find(item => item.value === store.filter.limit)?.label || limitFilterOptions[0].label
+
   return (
     <>
       {showFloatingListError ? (
@@ -515,7 +552,7 @@ function AccountsPage() {
       ) : null}
       <Card render={<section />} className='panel account-table'>
         <DesktopLaunchRecovery />
-        <div className='toolbar'>
+        <div className='toolbar acct-toolbar'>
           {/* 窄屏「筛选」入口：只在 ≤767px 显示（桌面由 CSS 隐藏）。
               按钮上的角标是当前生效的筛选条数 —— 筛选条件收进抽屉后，
               列表被收窄这件事必须仍然可见，否则用户会以为账号丢了。 */}
@@ -526,97 +563,106 @@ function AccountsPage() {
             {activeFilterCount > 0 ? <Badge variant='brand' shape='tag' className='acct-filter-badge'>{activeFilterCount}</Badge> : null}
           </Button>
 
-          {/* 筛选值受控，切换布局不会改变条件。 */}
+          {/* 筛选值受控，切换布局不会改变条件；桌面端控件自解释以保持笔记本小屏单行展示，
+              ≤767px 抽屉内仍保留字段标签便于纵向阅读。 */}
           <ResponsiveSheet open={filterOpen} onOpenChange={setFilterOpen} title={t('筛选')}
             inlineClassName='contents' bodyClassName='acct-filter-body'
             actions={<Button variant='ghost' size='sm' disabled={activeFilterCount === 0} onClick={() => clearFilter()}>{t('清空')}</Button>}>
-          {/* 提供商：分组模式把「哪一家」画在了页面上（一家一段），但「只看某一家」仍是
-              常用动作 —— 分组带收得掉一家、收不掉其余那几家。用下拉而不是分段按钮：家数
-              是**动态**的（后端注册表加一家就多一项），分段按钮会随家数增长把工具条挤成
-              一团；选项里带账号数（`WorkBuddy 国内版（14）`），于是「哪家有账号、各有多少」
-              不用切页就能看到。取值与计数都以 store 为准（受控） */}
-          {/* 方案 B：已建自定义分组时，在提供商筛选左侧显示「分组」下拉框；未建分组时完全隐藏，零额外占位 */}
           {hasCustomGroups ? (
-            <>
-              <div className='group' data-custom-group='1'>
-                <span className='label'>{t('分组')}</span>
-                <SearchableSelect
-                  value={store.filter.group}
-                  options={groupFilterOptions}
-                  onValueChange={setGroupFilter}
-                  displayValue={groupFilterOptions.find(item => item.value === store.filter.group)?.label || t('全部分组')}
-                  searchPlaceholder={t('搜索分组…')}
-                  emptyHint={t('没有匹配的分组')}
-                  className='max-w-none min-w-0 w-full min-[768px]:max-w-[176px] min-[768px]:min-w-[116px] min-[768px]:w-auto'
-                  aria-label={t('按自定义分组筛选账号')}
-                />
-              </div>
-              <div className='divider' data-custom-group-divider='1' />
-            </>
+            <div className='group' data-custom-group='1'>
+              <span className='label min-[768px]:hidden'>{t('分组')}</span>
+              <SearchableSelect
+                value={store.filter.group}
+                options={groupFilterOptions}
+                onValueChange={setGroupFilter}
+                displayValue={groupFilterOptions.find(item => item.value === store.filter.group)?.label || t('全部分组')}
+                searchPlaceholder={t('搜索分组…')}
+                emptyHint={t('没有匹配的分组')}
+                className='max-w-none min-w-0 w-full min-[768px]:max-w-[156px] min-[768px]:min-w-[104px] min-[768px]:w-auto'
+                aria-label={t('按自定义分组筛选账号')}
+              />
+            </div>
           ) : null}
 
           <div className='group' data-provider-group='1'>
-            <span className='label'>{t('提供商')}</span>
+            <span className='label min-[768px]:hidden'>{t('提供商')}</span>
             <SearchableSelect
               value={store.filter.provider}
               options={providerOptions}
               onValueChange={setProviderFilter}
-              displayValue={providerOptions.find(item => item.value === store.filter.provider)?.label || t('全部')}
+              displayValue={providerOptions.find(item => item.value === store.filter.provider)?.label || t('全部提供商')}
               searchPlaceholder={t('搜索提供商…')}
               emptyHint={t('没有匹配的选项')}
-              className='max-w-none min-w-0 w-full min-[768px]:max-w-[200px] min-[768px]:min-w-[130px] min-[768px]:w-auto'
+              className='max-w-none min-w-0 w-full min-[768px]:max-w-[180px] min-[768px]:min-w-[132px] min-[768px]:w-auto'
               aria-label={t('按提供商筛选账号')}
             />
           </div>
-          <div className='divider' data-provider-divider='1' />
 
-          {/* 搜索：分组之后「哪一家的哪个账号」是明确的两级，搜索用来在整套账号里
-              按名字 / 邮箱 / 标识定位。与三个筛选档位共用同一条可见性口径
-              （accounts-domain 的 matchesFilter），命中的行留在它自己的组里 */}
-          <div className='group'>
-            <span className='label'>{t('搜索')}</span>
+          <div className='group acct-search-group'>
+            <span className='label min-[768px]:hidden'>{t('搜索')}</span>
             <SearchInput
-              className='acct-search w-[clamp(150px,22vw,220px)]'
+              className='acct-search w-full'
               value={store.filter.q}
               placeholder={t('账号名 / 邮箱 / 备注')}
               aria-label={t('搜索账号')}
               onValueChange={setSearchFilter}
             />
           </div>
-          <div className='divider' />
 
           <div className='group'>
-            <span className='label'>{t('状态')}</span>
-            {/* 两个分段维度（状态 / 限额）是**受控**的（取值与计数都以 store 为准）。
-                计数按两级筛选分工（见 filterCounts 的说明）：状态是一级，徽标数全量
-                （只随提供商与搜索收窄，切限额不动它）；限额是二级，徽标数「状态收窄
-                后」的范围。限流组在状态筛成「禁用」时置灰 —— 已禁用账号既不算正常
-                也不算已限流 */}
-            <SegmentedControl options={[
-              { value: 'all', label: t('全部'), count: counts.enabledAll ?? 0 },
-              { value: 'enabled', label: t('启用'), count: counts.enabled ?? 0 },
-              { value: 'disabled', label: t('禁用'), count: counts.disabled ?? 0 },
-            ]} value={store.filter.enabled} onValueChange={value => setSegmentFilter('enabled', value)}
-              aria-label={t('启用状态')} />
+            <span className='label min-[768px]:hidden'>{t('状态')}</span>
+            <Select value={store.filter.enabled} onValueChange={value => value && setSegmentFilter('enabled', String(value))}>
+              <SelectTrigger className='w-full min-[768px]:w-auto min-[768px]:min-w-[116px]' aria-label={t('启用状态')}>
+                <SelectValue>{currentStatusLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {statusFilterOptions.map(option => (
+                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           <div className='group'>
-            <span className='label'>{t('限额')}</span>
-            <SegmentedControl options={[
-              { value: 'all', label: t('全部'), count: counts.limitAll ?? 0 },
-              { value: 'normal', label: t('正常'), count: counts.normal ?? 0, disabled: store.filter.enabled === 'disabled' },
-              { value: 'limited', label: t('已限流'), count: counts.limited ?? 0, disabled: store.filter.enabled === 'disabled' },
-            ]} value={store.filter.limit} onValueChange={value => setSegmentFilter('limit', value)}
-              aria-label={t('限额状态')} />
+            <span className='label min-[768px]:hidden'>{t('限额')}</span>
+            <Select
+              value={store.filter.limit}
+              disabled={store.filter.enabled === 'disabled'}
+              onValueChange={value => value && setSegmentFilter('limit', String(value))}
+            >
+              <SelectTrigger className='w-full min-[768px]:w-auto min-[768px]:min-w-[116px]' aria-label={t('限额状态')}>
+                <SelectValue>{currentLimitLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {limitFilterOptions.map(option => (
+                  <SelectItem
+                    key={option.value}
+                    value={option.value}
+                    disabled={option.value !== 'all' && store.filter.enabled === 'disabled'}
+                  >
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
           </ResponsiveSheet>
 
           <div className='actions'>
-            <Button id='btn-refresh-accounts' variant='outline' disabled={store.listBusy}
-              title={t('重新读取账号列表和插件状态，不刷新 Token 或查询余额')}
-              onClick={() => void refreshList({ feedback: true })}>
-              {store.listBusy ? t('刷新中…') : t('刷新')}
-            </Button>
+            <TooltipProvider delay={200}>
+              <Tooltip>
+                <TooltipTrigger render={
+                  <Button id='btn-refresh-accounts' variant='outline' disabled={store.listBusy}
+                    className='acct-refresh-btn'
+                    aria-label={t('刷新账号列表')}
+                    onClick={() => void refreshList({ feedback: true })} />
+                }>
+                  <ToolbarRefreshIcon spinning={store.listBusy} />
+                  <span className='min-[768px]:hidden'>{store.listBusy ? t('刷新中…') : t('刷新')}</span>
+                </TooltipTrigger>
+                <TooltipContent>{t('重新读取账号列表和插件状态，不刷新 Token 或查询余额')}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
             {/* 「添加账号」的打开逻辑归 add-account.js（它按同一个 id 绑了监听），这里再挂
                 一次 onClick 是**冗余保险**：万一那个脚本的绑定因加载顺序没接上，按钮仍可用
                 （openModal / resetAddStep 都是幂等的，重复调用无副作用） */}

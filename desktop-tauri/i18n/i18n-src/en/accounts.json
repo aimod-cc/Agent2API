@@ -1504,5 +1504,14 @@
   "：到「网络代理」页的「订阅管理」里点「同步 Clash Verge」把出口导进池后即可选 —— 那样能集中测试、也能被多个账号共用。": ": on the Network proxy page, open \"Manage subscriptions\" and click \"Sync Clash Verge\" to import exits into the pool and then select them — that centralizes testing and lets several accounts share them.",
   "；": "; ",
   "时间格式必须为 HH:MM（结束时间支持 24:00）": "Time must be in HH:MM format (end time supports 24:00)",
-  "{n} 个": "{n}"
+  "{n} 个": "{n}",
+  "全部提供商": "All providers",
+  "全部提供商（{n}）": "All providers ({n})",
+  "刷新账号列表": "Refresh account list",
+  "状态：全部（{n}）": "Status: All ({n})",
+  "状态：启用（{n}）": "Status: Enabled ({n})",
+  "状态：禁用（{n}）": "Status: Disabled ({n})",
+  "限额：全部（{n}）": "Limit: All ({n})",
+  "限额：正常（{n}）": "Limit: Normal ({n})",
+  "限额：已限流（{n}）": "Limit: Limited ({n})"
 }
