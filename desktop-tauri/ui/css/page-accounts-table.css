@@ -225,6 +225,7 @@
     top: 0;
     right: 0;
     z-index: 5;
+    min-width: 200px;
     background: var(--table-head-bg);
     box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
   }
@@ -232,6 +233,8 @@
     position: sticky;
     right: 0;
     z-index: 2;
+    min-width: 200px;
+    overflow: hidden;
     background: var(--surface);
     box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
   }

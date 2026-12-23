@@ -230,7 +230,7 @@
 /* 模型管理表：单元格防内容撑溢 + 最后一列「操作」固定在右侧（桌面端） */
 @media (min-width: 768px) {
   .page[data-page="gateway"] .models-table {
-    min-width: 1080px;
+    min-width: 896px;
   }
   .page[data-page="gateway"] .models-table td {
     overflow: hidden;
@@ -240,7 +240,7 @@
     top: 0;
     right: 0;
     z-index: 5;
-    min-width: 168px;
+    min-width: 148px;
     background: var(--table-head-bg);
     box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 16%);
   }
@@ -248,7 +248,7 @@
     position: sticky;
     right: 0;
     z-index: 1;
-    min-width: 168px;
+    min-width: 148px;
     background: var(--surface);
     box-shadow: -1px 0 0 var(--hairline), -6px 0 12px -8px rgb(0 0 0 / 14%);
   }
@@ -263,17 +263,17 @@
   }
 }
 
-/* 列宽（方案 A 默认 6 列合计 100%，展开独立列后由 table-layout + min-width 自动配合横向滚动） */
-.models-table .c-check { width: 3.5%; }
+/* 列宽（默认 7 列中 check/act 定宽，其余 5 列按 100% 分配剩余宽度，比例与 table-columns.js 的 minWidth 权重对齐） */
+.models-table .c-check { width: 38px; }
 .models-table .c-model { width: 20%; }
 .models-table .c-fingerprint { width: 13.5%; }
 .models-table .c-rate { width: 6.5%; }
-.models-table .c-pricing { width: 12%; }
+.models-table .c-pricing { width: 13.5%; }
 .models-table .c-visibility { width: 6.5%; }
 .models-table .c-source { width: 6%; }
-.models-table .c-spec { width: 13%; }
-.models-table .c-alias { width: 38%; }
-.page[data-page="gateway"] .models-table .c-act { width: 168px; }
+.models-table .c-spec { width: 16%; }
+.models-table .c-alias { width: 37%; }
+.page[data-page="gateway"] .models-table .c-act { width: 148px; }
 .keys-table .k-name { width: 17.5%; }
 .keys-table .k-key { width: 17.5%; }
 .keys-table .k-concurrency { width: 12%; }
@@ -564,17 +564,18 @@
    横向 wrap 会挤成变宽的迷宫，竖着读每行一条才对得上「绑定列表」的心智。
    第一行是例外：默认那条与「＋ 映射」并排（.alias-row）—— 入口按钮不是绑定，
    让它独占一行会把每个模型行都撑高三行。 */
-.aliases { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; max-width: 100%; }
+.aliases { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; width: 100%; min-width: 0; max-width: 100%; }
 /* 默认 chip + 「＋ 映射」。max-width: 100% 让这一行在最宽处收住，放不下时
    按钮自己折到第二行，而不是把 chip 挤扁或把列顶宽（.mm 是 minmax(0,1fr)，
    列一被顶宽，横向滚动条就挂到面板上了）。 */
-.alias-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; max-width: 100%; }
+.alias-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; width: 100%; min-width: 0; max-width: 100%; }
 .alias {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: auto;
   min-height: 26px;
+  min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
   padding: 3px 6px;
@@ -586,10 +587,12 @@
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
 }
 .alias.off { border-color: var(--border); background: var(--surface-inset); color: var(--text-3); text-decoration: line-through; }
 .alias.map-off { border-style: dashed; background: transparent; color: var(--text-3); }
 .alias.map-off .t { text-decoration: line-through; font-weight: 500; }
+.alias > * { flex: 0 0 auto; }
 .alias .t { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .binding-default { flex: 0 0 auto; white-space: nowrap; padding: 0 4px; border: 1px solid var(--border); border-radius: var(--r-xs); background: var(--surface); color: var(--text-3); font-family: var(--font-sans); font-size: 10px; font-weight: 500; }
 .alias .switch { flex: 0 0 auto; }

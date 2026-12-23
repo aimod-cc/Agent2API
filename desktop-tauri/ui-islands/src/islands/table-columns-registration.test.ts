@@ -109,15 +109,15 @@ describe('table-columns registration & grid tracks (#1090, #1093)', () => {
 
     expect(fpTh.querySelector('.col-grip')).not.toBeNull()
     expect(fpCol.style.width).toBe('210px')
-    // 38 + 168 + 210 + 110 + 126 + 260 + 168 = 1080
-    expect(table.style.minWidth).toBe('1080px')
+    // 38 + 144 + 210 + 96 + 114 + 260 + 148 = 1010
+    expect(table.style.minWidth).toBe('1010px')
 
-    // Double-clicking the fingerprint grip resets the override and recalculates minWidth with default 132px.
+    // Double-clicking the fingerprint grip resets the override and recalculates minWidth with default 96px.
     const grip = fpTh.querySelector<HTMLElement>('.col-grip')!
     grip.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     expect(fpCol.style.width).toBe('')
-    // 38 + 168 + 132 + 110 + 126 + 260 + 168 = 1002
-    expect(table.style.minWidth).toBe('1002px')
+    // 38 + 144 + 96 + 96 + 114 + 260 + 148 = 896
+    expect(table.style.minWidth).toBe('896px')
   })
 
   it('writes complete --req-cols tracks and grips when clientIp or all hidden columns are visible', () => {

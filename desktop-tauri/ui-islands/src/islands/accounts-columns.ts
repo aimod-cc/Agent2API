@@ -153,8 +153,22 @@ const FLEX_COLUMNS = new Set(['account'])
  */
 const FLEX_MIN_WIDTH = 300
 
-/** 拖动的下限：再窄就该点不准里面的控件了 */
+/** 拖动的通用下限：再窄就该点不准里面的控件了 */
 const MIN_WIDTH = 56
+
+/**
+ * 特定列的独立最小宽度：
+ *   · 操作列（actions）固定停靠在右侧，承载「切号 / 已签到 / 余额 / 设置 / ⋯」四颗按钮，
+ *     不能被拖到比按钮组还窄，否则右对齐按钮会向左溢出盖住相邻的「余额」列。
+ */
+const COLUMN_MIN_WIDTHS: Record<string, number> = {
+  pick: DEFAULTS.pick,
+  actions: DEFAULTS.actions,
+}
+
+export function columnMinWidth(key: string): number {
+  return COLUMN_MIN_WIDTHS[key] ?? MIN_WIDTH
+}
 
 /** 有宽度概念的列全集（定宽列的默认值 + 弹性列）：存盘回读的合法性校验按它认列 */
 const KNOWN_COLUMNS = new Set([...Object.keys(DEFAULTS), ...FLEX_COLUMNS])
@@ -167,8 +181,12 @@ const overrides: Record<string, number> = (() => {
     for (const [key, value] of Object.entries(raw || {})) {
       const width = Number(value)
       // 按「列存在与否」认列，不是按「有没有默认值」—— 弹性列没有默认值，但它可以有
-      // 用户拖出来的覆盖（用真值判断会把账号列拖过的宽度在下次启动时悄悄丢掉）
-      if (KNOWN_COLUMNS.has(key) && Number.isFinite(width) && width >= MIN_WIDTH) clean[key] = Math.round(width)
+      // 用户拖出来的覆盖（用真值判断会把账号列拖过的宽度在下次启动时悄悄丢掉）。
+      // 同时按列最小宽度兜底，自动修复旧版本地缓存里被拖窄的「操作」列。
+      if (KNOWN_COLUMNS.has(key) && Number.isFinite(width) && width >= MIN_WIDTH) {
+        const clamped = Math.max(columnMinWidth(key), Math.round(width))
+        if (FLEX_COLUMNS.has(key) || clamped !== DEFAULTS[key]) clean[key] = clamped
+      }
     }
     return clean
   } catch {
@@ -285,7 +303,7 @@ function columnAt(table: Element | null, index: number): { key: string; col: Ele
 
 /** 把一次宽度落进 `<col>`（拖动中实时调用的就是它） */
 function applyWidth(col: Element, key: string, px: number): void {
-  const width = Math.max(MIN_WIDTH, Math.round(px))
+  const width = Math.max(columnMinWidth(key), Math.round(px))
   ;(col as HTMLElement).style.width = width + 'px'
   // 定宽列拖回默认值就不必存盘；弹性列没有「默认宽度」可比 —— 只要拖过就存下来
   // （它由此从「吃剩余」变成定宽，双击把手再还原回弹性）

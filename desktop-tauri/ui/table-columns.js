@@ -102,17 +102,19 @@
       mode: 'table',
       root: '.page[data-page="gateway"] table.models-table',
       // 与 models-panel-state.ts 的 COLUMNS、models-page.tsx 的 <colgroup> 顺序一致（共 10 列，含「行为指纹」）。
+      // minWidth 是未拖动列在其余列被拖宽时的自动防挤压下限（默认 7 列合计 896px，可在常见桌面窗宽下完整展示
+      // 「模型映射」而不被右侧固定操作列遮挡）；dragMinWidth 是用户主动拖窄该列时的最小像素限制（未填则走 56px）。
       columns: [
-        { key: 'check', minWidth: 38 },
-        { key: 'model', minWidth: 168 },
-        { key: 'fingerprint', minWidth: 132 },
+        { key: 'check', minWidth: 38, fixedWidth: 38, dragMinWidth: 38 },
+        { key: 'model', minWidth: 144 },
+        { key: 'fingerprint', minWidth: 96 },
         { key: 'rate', minWidth: 64 },
-        { key: 'pricing', minWidth: 110 },
+        { key: 'pricing', minWidth: 96 },
         { key: 'visibility', minWidth: 66 },
         { key: 'source', minWidth: 62 },
-        { key: 'spec', minWidth: 126 },
+        { key: 'spec', minWidth: 114 },
         { key: 'alias', minWidth: 260 },
-        { key: 'act', minWidth: 168, fixedWidth: 168 },
+        { key: 'act', minWidth: 148, fixedWidth: 148, dragMinWidth: 148 },
       ],
       columnsOf: visibleColumnsOf(() => window.wbModelsPanel?.visibleColumns?.()),
     },
@@ -643,7 +645,9 @@
       const move = moveEvent => {
         // 兜底一：没按住任何键就不是拖动（捕获失效时事件会漏到这里）
         if (moveEvent.buttons === 0) { up(); return; }
-        const minWidth = column.minWidth ?? MIN_WIDTH;
+        // 用户主动向左拖窄某一列时允许压到 dragMinWidth（默认 56px），而不是卡死在自动分配的 minWidth；
+        // 固定按钮列（如操作列）通过显式 dragMinWidth 保留按钮所需宽度，避免内容溢出。
+        const minWidth = column.dragMinWidth ?? (column.fixedWidth ? Math.min(column.fixedWidth, column.minWidth ?? column.fixedWidth) : MIN_WIDTH);
         applyWidth(table, column.key, clamp(startWidth + moveEvent.clientX - startX, minWidth, limit));
       };
       const up = () => {
