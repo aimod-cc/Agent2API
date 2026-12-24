@@ -16,8 +16,8 @@ fn catalog_ttl_ms() -> i64 {
         .max(crate::server::config::INTERVAL_MIN_MINUTES);
     minutes.saturating_mul(60_000)
 }
-/// 打开插件页触发后台静默刷新的最短间隔（30 秒），避免短时间反复切页重复拉取 CDN。
-const PAGE_OPEN_COOLDOWN_MS: i64 = 30_000;
+/// 打开插件页触发后台静默刷新的最短间隔（3 分钟），避免短时间反复切页重复拉取清单。
+const PAGE_OPEN_COOLDOWN_MS: i64 = 3 * 60_000;
 const MIN_RETRY_MS: i64 = 5 * 60_000;
 const MAX_RETRY_MS: i64 = 60 * 60_000;
 const MAX_CATALOG_BYTES: usize = 16 * 1024 * 1024;

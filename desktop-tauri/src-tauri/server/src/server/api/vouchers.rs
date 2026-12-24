@@ -1,4 +1,5 @@
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -18,6 +19,39 @@ const WEBSITE_ORIGIN: &str = "https://agent2api.dev";
 const KV_CLIENT_ID: &str = "voucherClientId";
 const KV_CLAIMED_MAP: &str = "voucherClaimedMap";
 const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+const ACTIVE_CACHE_TTL: Duration = Duration::from_secs(300);
+const ACTIVE_ERROR_TTL: Duration = Duration::from_secs(60);
+
+struct CachedActiveVoucher {
+    data: Value,
+    expires_at: Instant,
+}
+
+fn active_cache() -> &'static Mutex<Option<CachedActiveVoucher>> {
+    static CACHE: OnceLock<Mutex<Option<CachedActiveVoucher>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn read_cached_active() -> Option<Value> {
+    let guard = active_cache().lock().ok()?;
+    let cached = guard.as_ref()?;
+    (Instant::now() < cached.expires_at).then(|| cached.data.clone())
+}
+
+fn store_cached_active(data: Value, ttl: Duration) {
+    if let Ok(mut guard) = active_cache().lock() {
+        *guard = Some(CachedActiveVoucher {
+            data,
+            expires_at: Instant::now() + ttl,
+        });
+    }
+}
+
+fn invalidate_cached_active() {
+    if let Ok(mut guard) = active_cache().lock() {
+        *guard = None;
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,16 +213,24 @@ async fn send_website_json(
     Err(last_error)
 }
 
-/// `GET /api/vouchers/active`：仅联网拉取官网最新状态；离线或失败时返回 `active: false`，绝不伪造展示。
+/// `GET /api/vouchers/active`：联网拉取官网最新状态并短时内存缓存，减少切页重复请求；离线或失败时返回 `active: false`，绝不伪造展示。
 pub async fn active(State(state): State<ServerState>) -> Response {
-    let envelope = match send_website_json(reqwest::Method::GET, "/api/vouchers/active", None).await {
-        Ok(val) => val,
-        Err(err) => {
-            logging::verbose("[Vouchers]", &format!("拉取福利活动失败（默认不展示）：{err}"));
-            return no_store(ok_json(json!({ "active": false })));
+    let data = if let Some(cached) = read_cached_active() {
+        cached
+    } else {
+        match send_website_json(reqwest::Method::GET, "/api/vouchers/active", None).await {
+            Ok(envelope) => {
+                let data = envelope.get("data").cloned().unwrap_or(Value::Null);
+                store_cached_active(data.clone(), ACTIVE_CACHE_TTL);
+                data
+            }
+            Err(err) => {
+                logging::verbose("[Vouchers]", &format!("拉取福利活动失败（默认不展示）：{err}"));
+                store_cached_active(json!({ "active": false }), ACTIVE_ERROR_TTL);
+                return no_store(ok_json(json!({ "active": false })));
+            }
         }
     };
-    let data = envelope.get("data").cloned().unwrap_or(Value::Null);
     let is_active = data.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
     if !is_active {
         return no_store(ok_json(json!({ "active": false })));
@@ -224,6 +266,7 @@ pub async fn claim(
         Ok(val) => val,
         Err(err) => return err_response(StatusCode::BAD_GATEWAY, err),
     };
+    invalidate_cached_active();
     let data = envelope.get("data").cloned().unwrap_or(Value::Null);
     let claimed = data.get("claimed").and_then(|v| v.as_bool()).unwrap_or(false);
     if claimed {
