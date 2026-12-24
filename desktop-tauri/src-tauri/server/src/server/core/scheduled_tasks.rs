@@ -128,7 +128,7 @@ pub const TASKS: [TaskDef; 8] = [
     TaskDef {
         id: TASK_MAGPIE_PLUGIN,
         label: "Magpie 插件检查",
-        description: "定期刷新 Magpie 官方与 GitHub 插件清单，并检查已安装脚本插件的新版本，默认每 60 分钟一次。",
+        description: "定期刷新 Magpie 官方与 GitHub 插件清单，并检查已安装脚本插件的新版本，默认每 30 分钟一次。",
         unit: "minutes",
         runner: Runner::Backend,
         min: config::INTERVAL_MIN_MINUTES,

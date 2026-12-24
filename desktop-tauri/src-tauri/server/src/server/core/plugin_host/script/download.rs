@@ -17,7 +17,19 @@ pub async fn bytes(
 }
 
 pub(super) async fn npm_metadata(url: &str) -> Result<Option<Vec<u8>>, String> {
-    let response = super::website::request(url, None).await?;
+    npm_metadata_with_mode(url, false).await
+}
+
+pub(super) async fn npm_metadata_live(url: &str) -> Result<Option<Vec<u8>>, String> {
+    npm_metadata_with_mode(url, true).await
+}
+
+async fn npm_metadata_with_mode(url: &str, live: bool) -> Result<Option<Vec<u8>>, String> {
+    let response = if live {
+        super::website::request_live(url, None).await?
+    } else {
+        super::website::request(url, None).await?
+    };
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -30,9 +42,23 @@ pub(super) async fn github_bytes(url: &str, limit: usize) -> Result<Vec<u8>, Str
 }
 
 pub(super) async fn github_metadata(url: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
-    let response = super::website::request(url, None)
-        .await
-        .map_err(FetchError::Other)?;
+    github_metadata_with_mode(url, limit, false).await
+}
+
+pub(super) async fn github_metadata_live(url: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
+    github_metadata_with_mode(url, limit, true).await
+}
+
+async fn github_metadata_with_mode(url: &str, limit: usize, live: bool) -> Result<Vec<u8>, FetchError> {
+    let response = if live {
+        super::website::request_live(url, None)
+            .await
+            .map_err(FetchError::Other)?
+    } else {
+        super::website::request(url, None)
+            .await
+            .map_err(FetchError::Other)?
+    };
     if response.status() == StatusCode::NOT_FOUND {
         let server_error = read_error_message(response).await;
         return Err(FetchError::NotFound(server_error));

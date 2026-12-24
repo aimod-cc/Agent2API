@@ -71,7 +71,25 @@ fn convert(value: &str) -> Result<String, String> {
 }
 
 pub(super) async fn request(value: &str, timeout_ms: Option<u64>) -> Result<reqwest::Response, String> {
-    let url = convert(value)?;
+    request_with_mode(value, timeout_ms, false).await
+}
+
+pub(super) async fn request_live(value: &str, timeout_ms: Option<u64>) -> Result<reqwest::Response, String> {
+    request_with_mode(value, timeout_ms, true).await
+}
+
+async fn request_with_mode(value: &str, timeout_ms: Option<u64>, live: bool) -> Result<reqwest::Response, String> {
+    let mut url = convert(value)?;
+    if live {
+        if let Ok(mut parsed) = url::Url::parse(&url) {
+            if parsed.origin().ascii_serialization() == official::ORIGIN
+                && parsed.path().starts_with("/api/plugins/community/")
+            {
+                parsed.query_pairs_mut().append_pair("live", "1");
+                url = parsed.to_string();
+            }
+        }
+    }
     let headers = vec![("User-Agent".to_string(), "Agent2API-CommunityPlugins/1".to_string())];
     let response = official::request(&url, &headers, timeout_ms).await.map_err(|error| error.message)?;
     if !official::trusted_url(response.url().as_str()) { return Err("官网插件请求跳转到外部地址，已拒绝".into()); }

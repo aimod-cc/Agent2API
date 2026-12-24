@@ -8,7 +8,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use super::cache;
 use super::types::Entry;
 
-/// 从官网 CDN 静态聚合目录拉取社区插件列表，默认每 10 分钟由自动维护调度刷新一次。
+/// 从官网 CDN 静态聚合目录拉取社区插件列表，默认每 30 分钟由自动维护调度刷新一次。
 fn catalog_ttl_ms() -> i64 {
     let minutes = crate::server::config::scheduled_settings()
         .magpie_plugin_check

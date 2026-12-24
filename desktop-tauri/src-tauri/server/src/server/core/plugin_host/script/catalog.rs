@@ -29,6 +29,28 @@ pub(super) fn github_commit_for(repository: &str, reference: &str) -> Option<Str
         .map(|sha| sha.to_ascii_lowercase())
 }
 
+pub(super) fn magpie_version_for(name: &str) -> Option<String> {
+    cache::entries()
+        .iter()
+        .find(|entry| {
+            entry.name == name
+                && entry.source.starts_with("magpie:")
+                && !entry.version.is_empty()
+        })
+        .map(|entry| entry.version.clone())
+}
+
+pub(super) fn npm_version_for(name: &str) -> Option<String> {
+    cache::entries()
+        .iter()
+        .find(|entry| {
+            entry.name == name
+                && !entry.source.starts_with("github:")
+                && !entry.version.is_empty()
+        })
+        .map(|entry| entry.version.clone())
+}
+
 pub(super) fn recommendations() -> Value {
     Value::Array(cache::entries().iter().map(types::Entry::public).collect())
 }

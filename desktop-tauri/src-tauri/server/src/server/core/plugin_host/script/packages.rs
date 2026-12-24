@@ -60,7 +60,11 @@ pub async fn download(name: &str, requested_version: &str) -> Result<Package, St
         name.replace('/', "%2f")
     );
     super::operations::stage("package", "正在读取脚本插件版本");
-    let Some(bytes) = super::download::npm_metadata(&url).await? else {
+    let fetched = match super::download::npm_metadata(&url).await? {
+        Some(bytes) => Some(bytes),
+        None => super::download::npm_metadata_live(&url).await?,
+    };
+    let Some(bytes) = fetched else {
         return super::distribution::download(name, requested_version).await;
     };
     let metadata: Value = serde_json::from_slice(&bytes).map_err(|_| "npm 插件信息无法解析")?;

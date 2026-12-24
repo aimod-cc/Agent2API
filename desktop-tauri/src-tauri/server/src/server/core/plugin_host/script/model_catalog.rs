@@ -10,7 +10,7 @@ use crate::server::core::update::website as official;
 
 const PRIMARY_URL: &str = official::CDN_MODELS_CATALOG_URL;
 const FALLBACK_URL: &str = official::API_MODELS_CATALOG_URL;
-const TTL: Duration = Duration::from_secs(3600);
+const TTL: Duration = Duration::from_secs(6 * 3600);
 const RETRY: Duration = Duration::from_secs(60);
 const LIMIT: usize = 32 * 1024 * 1024;
 

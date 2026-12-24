@@ -214,6 +214,20 @@ async fn check_entry(
             ..Entry::default()
         },
         Some(PackageSource::Magpie { .. }) => {
+            if !force {
+                if let Some(latest) = super::catalog::magpie_version_for(&package.name) {
+                    return Entry {
+                        available: latest != package.version,
+                        latest,
+                        error: None,
+                        checked_at: now,
+                    };
+                }
+                if let Some(mut reused) = reuse_fresh_entry(previous, fallback_checked_at, now) {
+                    reused.available = reused.latest != package.version;
+                    return reused;
+                }
+            }
             if distribution.is_none() {
                 *distribution = Some(super::distribution::index().await);
             }
@@ -246,7 +260,7 @@ async fn check_entry(
                     return reused;
                 }
             }
-            let mut entry = github_entry(repository, reference, commit).await;
+            let mut entry = github_entry(repository, reference, commit, force).await;
             if entry.error.is_none() {
                 entry.checked_at = now;
             }
@@ -255,12 +269,20 @@ async fn check_entry(
         // 没有 source = npm 装的
         None => {
             if !force {
+                if let Some(latest) = super::catalog::npm_version_for(&package.name) {
+                    return Entry {
+                        available: latest != package.version,
+                        latest,
+                        error: None,
+                        checked_at: now,
+                    };
+                }
                 if let Some(mut reused) = reuse_fresh_entry(previous, fallback_checked_at, now) {
                     reused.available = reused.latest != package.version;
                     return reused;
                 }
             }
-            let mut entry = npm_entry(&package.name, &package.version).await;
+            let mut entry = npm_entry(&package.name, &package.version, force).await;
             if entry.error.is_none() {
                 entry.checked_at = now;
             }
@@ -351,9 +373,18 @@ fn magpie_entry(index: &Value, package: &Package) -> Entry {
     Entry { available: latest != package.version, latest, error: None, checked_at: 0 }
 }
 
-async fn npm_entry(name: &str, version: &str) -> Entry {
+async fn npm_entry(name: &str, version: &str, force_live: bool) -> Entry {
     let url = format!("https://registry.npmjs.org/{}/latest", name.replace('/', "%2f"));
-    let latest = match super::download::npm_metadata(&url).await {
+    let fetched = if force_live {
+        super::download::npm_metadata_live(&url).await
+    } else {
+        match super::download::npm_metadata(&url).await {
+            Ok(Some(bytes)) => Ok(Some(bytes)),
+            Ok(None) => super::download::npm_metadata_live(&url).await,
+            Err(error) => Err(error),
+        }
+    };
+    let latest = match fetched {
         Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes)
             .ok()
             .and_then(|value| value["version"].as_str().map(str::to_string))
@@ -381,8 +412,8 @@ fn friendly_github_update_error(error: String, reference: &str) -> String {
     error
 }
 
-async fn github_entry(repository: &str, reference: &str, commit: &str) -> Entry {
-    match super::source::fetch_github_commit(repository, reference).await {
+async fn github_entry(repository: &str, reference: &str, commit: &str, force_live: bool) -> Entry {
+    match super::source::fetch_github_commit(repository, reference, force_live).await {
         Ok(sha) => Entry { available: !sha.eq_ignore_ascii_case(commit), latest: sha[..12].to_string(), error: None, checked_at: 0 },
         Err(error) => Entry {
             error: Some(friendly_github_update_error(error, reference)),

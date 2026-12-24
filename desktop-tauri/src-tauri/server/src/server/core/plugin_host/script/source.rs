@@ -118,7 +118,7 @@ fn format_github_not_found(reference: &str, server_error: Option<&str>) -> Strin
     }
 }
 
-pub(super) async fn fetch_github_commit(repository: &str, reference: &str) -> Result<String, String> {
+pub(super) async fn fetch_github_commit(repository: &str, reference: &str, force_live: bool) -> Result<String, String> {
     if reference.len() == 40 && reference.bytes().all(|ch| ch.is_ascii_hexdigit()) {
         return Ok(reference.to_ascii_lowercase());
     }
@@ -129,7 +129,19 @@ pub(super) async fn fetch_github_commit(repository: &str, reference: &str) -> Re
     } else {
         endpoint.path_segments_mut().map_err(|_| "GitHub 版本地址无效")?.push(reference);
     }
-    let bytes = match super::download::github_metadata(endpoint.as_str(), 4 * 1024 * 1024).await {
+    let outcome = if force_live {
+        super::download::github_metadata_live(endpoint.as_str(), 4 * 1024 * 1024).await
+    } else {
+        match super::download::github_metadata(endpoint.as_str(), 4 * 1024 * 1024).await {
+            Ok(bytes) => Ok(bytes),
+            // 静态 CDN 尚未收录冷门或新仓库时，回退一次实时接口并自动回填 CDN。
+            Err(super::download::FetchError::NotFound(_)) => {
+                super::download::github_metadata_live(endpoint.as_str(), 4 * 1024 * 1024).await
+            }
+            Err(error) => Err(error),
+        }
+    };
+    let bytes = match outcome {
         Ok(bytes) => bytes,
         Err(super::download::FetchError::NotFound(server_error)) => {
             return Err(format_github_not_found(reference, server_error.as_deref()));
@@ -162,7 +174,7 @@ async fn resolve_github_commit(
         return Ok((reference.to_ascii_lowercase(), true));
     }
     super::operations::stage("package", "正在解析 GitHub 插件提交");
-    match fetch_github_commit(repository, reference).await {
+    match fetch_github_commit(repository, reference, !allow_catalog_fallback).await {
         Ok(commit) => Ok((commit, true)),
         Err(error) => {
             let fallback = allow_catalog_fallback
