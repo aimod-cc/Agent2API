@@ -3,6 +3,7 @@ import {
   createKey,
   fetchKeys,
   fetchManageModels,
+  fetchModelApiKeys,
   removeModelMapping,
   resetKeyUsage,
   saveModelMapping,
@@ -35,7 +36,10 @@ import {
   TonalChip,
 } from '../ui/components'
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
-import { PickerSheet, type PickerOption } from '../ui/pickers'
+import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
+import { modelApiKeyAllowsTest, modelApiKeyLabel } from '../../../ui-shared/model-api-key'
+import { useModelApiKeys } from '../../../ui-shared/use-model-api-keys'
+import { useRememberedModelApiKey } from '../../../ui-shared/model-api-key-memory'
 
 type ProtocolType =
   | 'chat_completions'
@@ -70,6 +74,8 @@ const DECISION_PROTOCOL_OPTIONS: ReadonlyArray<{ id: ProtocolType; label: string
 ]
 
 /* ─── 1. 在线模型测试抽屉 ────────────────────────────────── */
+
+const getModelTestKeyScope = () => Promise.resolve(serverIdentity())
 
 export function ModelTestSheet({
   model,
@@ -113,7 +119,16 @@ export function ModelTestSheet({
   const [refImages, setRefImages] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<ModelTestResponse | null>(null)
+  const [keyPickerOpen, setKeyPickerOpen] = useState(false)
   const isImageEdit = isImage && protocol === 'images_edits'
+  const keyState = useModelApiKeys(() => fetchModelApiKeys())
+  const {
+    value: apiKeyId,
+    ready: keySelectionReady,
+    select: setApiKeyId,
+  } = useRememberedModelApiKey('model-test', getModelTestKeyScope)
+  const selectedKey = keyState.keys.find(key => key.id === apiKeyId)
+  const selectedKeyAllowed = Boolean(selectedKey && modelApiKeyAllowsTest(selectedKey, modelId, provider))
 
   useEffect(() => {
     setProtocol(initialProtocol)
@@ -133,6 +148,14 @@ export function ModelTestSheet({
 
   const handleRunTest = async () => {
     if (!modelId || !provider || busy || imageUnavailable) return
+    if (!selectedKey) {
+      store.toast('请先选择一把可用的 API Key', 'danger')
+      return
+    }
+    if (!selectedKeyAllowed) {
+      store.toast('所选 API Key 无权调用此模型或提供商', 'danger')
+      return
+    }
     if (isImageEdit && !refImages.length) {
       store.toast('图片编辑需要至少选择 1 张参考图', 'danger')
       return
@@ -156,7 +179,7 @@ export function ModelTestSheet({
         protocol: effectiveProtocol,
         ...(isImage && imageSize ? { size: imageSize } : {}),
         ...(effectiveProtocol === 'images_edits' ? { images: refImages } : {}),
-      })
+      }, { apiKey: selectedKey.key })
       setResult(res)
     } catch (err) {
       setResult({
@@ -172,6 +195,28 @@ export function ModelTestSheet({
   const durationMs = result?.durationMs ?? result?.duration_ms
   const accountLabel = result?.accountName || result?.account_name || result?.accountId || result?.account_id
   const succeeded = Boolean(result && !result.error && (result.ok || result.success || result.reply || result.content || images.length > 0))
+  const keyWarning = keyState.error
+    ? keyState.error
+    : !keyState.ready || !keySelectionReady
+      ? '正在读取 API Key…'
+      : !keyState.keys.length
+        ? '没有可用的 API Key，请先在「网关 Key」页创建并启用'
+        : !apiKeyId
+          ? '请选择一把 API Key'
+          : !selectedKey
+            ? '所选 API Key 已不可用，请重新选择'
+            : !selectedKeyAllowed
+              ? '所选 API Key 无权调用此模型或提供商'
+              : ''
+  const keyWarningIsDanger = Boolean(keyState.error)
+    || (keyState.ready && keySelectionReady && (!keyState.keys.length
+      || (Boolean(apiKeyId) && !selectedKey)
+      || Boolean(selectedKey && !selectedKeyAllowed)))
+  const keyOptions: PickerOption[] = keyState.keys.map(key => ({
+    value: key.id,
+    label: modelApiKeyLabel(key),
+    icon: 'key',
+  }))
 
   return (
     <BottomSheet open title='在线模型连通测试' onClose={onClose}>
@@ -195,6 +240,63 @@ export function ModelTestSheet({
               {providerDisplayName(provider, model.providerLabel)}
             </div>
           </div>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--fc-text-secondary)' }}>
+              API Key
+            </span>
+            <button
+              type='button'
+              className='fc-btn is-sm is-pill'
+              disabled={keyState.loading}
+              onClick={() => { void keyState.refresh().catch(() => {}) }}
+            >
+              <GlyphIcon name='refresh' size={13} />
+              <span>{keyState.loading ? '读取中…' : '刷新'}</span>
+            </button>
+          </div>
+          <PickerTrigger
+            valueLabel={
+              selectedKey
+                ? modelApiKeyLabel(selectedKey)
+                : apiKeyId ? '所选 API Key 已不可用' : undefined
+            }
+            placeholder={
+              !keySelectionReady || (!keyState.ready && !keyState.error)
+                ? '正在读取 API Key…'
+                : '选择 API Key…'
+            }
+            disabled={!keyState.ready || !keySelectionReady || keyState.loading || !keyState.keys.length}
+            onClick={() => setKeyPickerOpen(true)}
+            ariaLabel='选择 API Key'
+          />
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              fontSize: 11.5,
+              color: 'var(--fc-text-secondary)',
+              lineHeight: 1.5,
+            }}
+          >
+            <span>模型调用使用所选 Key 的权限，日志记录 Key 名称，不保存密钥值。</span>
+            <span>自动记住本次选择，下次打开继续使用；Key 被停用或删除后需重新选择。</span>
+          </div>
+          {keyWarning ? (
+            <div
+              role='status'
+              className='fc-inner-block'
+              style={{
+                color: keyWarningIsDanger ? 'var(--fc-danger)' : 'var(--fc-text-secondary)',
+                fontSize: 12,
+              }}
+            >
+              {keyWarning}
+            </div>
+          ) : null}
         </div>
 
         {!imageUnavailable ? (
@@ -244,7 +346,10 @@ export function ModelTestSheet({
         <button
           type='button'
           className='fc-btn is-primary'
-          disabled={busy || imageUnavailable || (isImageEdit && !refImages.length)}
+          disabled={
+            busy || imageUnavailable || !keySelectionReady || !selectedKey || !selectedKeyAllowed
+            || (isImageEdit && !refImages.length)
+          }
           onClick={handleRunTest}
         >
           <GlyphIcon name='bolt' size={16} />
@@ -312,6 +417,16 @@ export function ModelTestSheet({
           ) : null}
         </CommonCard>
       ) : null}
+
+      <PickerSheet
+        open={keyPickerOpen}
+        title='选择 API Key'
+        options={keyOptions}
+        value={apiKeyId || ''}
+        emptyTitle='没有可用的 API Key'
+        onSelect={setApiKeyId}
+        onClose={() => setKeyPickerOpen(false)}
+      />
     </BottomSheet>
   )
 }

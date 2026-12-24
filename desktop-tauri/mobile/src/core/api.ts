@@ -798,6 +798,10 @@ export type ModelTestResponse = {
   usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
 }
 
+export function fetchModelApiKeys(signal?: AbortSignal): Promise<unknown> {
+  return apiCall<unknown>('/api/model-access/keys', { signal })
+}
+
 export function testModelOnline(
   payload: {
     provider: string
@@ -818,9 +822,14 @@ export function testModelOnline(
       | 'decisions'
       | 'systemone'
   },
-  signal?: AbortSignal,
+  options?: { signal?: AbortSignal; apiKey?: string },
 ): Promise<ModelTestResponse> {
-  return apiCall<ModelTestResponse>('/api/models/test', { method: 'POST', body: payload, signal })
+  return apiCall<ModelTestResponse>('/api/models/test', {
+    method: 'POST',
+    body: payload,
+    signal: options?.signal,
+    apiKey: options?.apiKey,
+  })
 }
 
 /* ─── 路由与候选队列 ─────────────────────────────────────── */
