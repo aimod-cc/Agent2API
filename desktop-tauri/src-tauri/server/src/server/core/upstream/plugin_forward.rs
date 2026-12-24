@@ -26,9 +26,28 @@ pub(super) async fn forward(
     let model = body["model"].as_str().unwrap_or("");
     loop {
         if telemetry.replay_guard().blocked() { return Err(last_error.unwrap_or_else(super::replay_guard::blocked_error)); }
+        let forward_before = if account.is_empty() {
+            None
+        } else {
+            crate::server::core::blocking::in_place(|| store.credential_stamp(account))
+        };
         let result = adapter.forward_conversation(store, account, body, headers, proxy.clone(), stream, telemetry).await;
         let Err(mut error) = result else { return result; };
         if telemetry.is_cancelled() { return Err(super::cancellation::cancelled_error()); }
+        if !account.is_empty()
+            && crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(
+                error.code.as_deref(),
+            )
+        {
+            crate::server::core::blocking::in_place(|| {
+                crate::server::core::credential_maintenance::note_refresh_failure(
+                    store,
+                    account,
+                    forward_before,
+                    &error,
+                );
+            });
+        }
         let blocked_or_started = telemetry.replay_guard().blocked() || telemetry.response_started();
         let status = u16::try_from(error.status_code).unwrap_or(502);
         let class = adapter.classify_conversation_error(&error);

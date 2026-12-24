@@ -761,15 +761,17 @@ fn account_unusable_reason(account: &Value, rec: &usage_records::UsageRecord) ->
         "账号不符合官方使用资格，自动跳过"
     } else if code == Some("antigravity_service_restricted") {
         "账号已被官方限制服务，自动跳过"
-    } else if matches!(
-        code,
-        Some(
-            "antigravity_scope_relogin"
-                | "refresh_token_expired"
-                | "credential_refresh_unavailable"
-                | "account_origin_authorization_required"
+    } else if crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(code)
+        || matches!(
+            code,
+            Some(
+                "antigravity_scope_relogin"
+                    | "refresh_token_expired"
+                    | "credential_refresh_unavailable"
+                    | "account_origin_authorization_required"
+            )
         )
-    ) {
+    {
         "账号凭证或授权异常，自动跳过"
     } else {
         return None;

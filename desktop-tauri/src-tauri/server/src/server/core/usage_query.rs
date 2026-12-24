@@ -189,6 +189,7 @@ fn no_usage_retry(code: Option<&str>) -> bool {
     recovery::requires_action(code)
         || is_verification_required(code)
         || is_usage_notice_code(code)
+        || crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(code)
         || code.is_some_and(|code| {
             matches!(
                 code,
@@ -198,7 +199,6 @@ fn no_usage_retry(code: Option<&str>) -> bool {
                     | "plugin_busy"
                     | "antigravity_service_restricted"
                     | "accio_auth"
-                    | "accio_refresh_unconfirmed"
             ) || code.starts_with("cline_refresh_")
         })
 }
@@ -295,7 +295,9 @@ async fn query_usage_inner(
                     "余额查询已通过登录鉴权（仅账号验证或资格受限）",
                 );
             }
-            if error.code.as_deref() == Some("accio_refresh_unconfirmed") {
+            if crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(
+                error.code.as_deref(),
+            ) {
                 crate::server::core::credential_maintenance::note_refresh_failure(
                     store,
                     id,
@@ -899,6 +901,10 @@ mod tests {
         assert!(!error_proves_auth_alive(&unauth));
         assert!(no_usage_retry(Some("accio_auth")));
         assert!(no_usage_retry(Some("accio_refresh_unconfirmed")));
+        assert!(no_usage_retry(Some("refresh_outcome_uncertain")));
+        assert!(no_usage_retry(Some("refresh_result_unconfirmed")));
+        assert!(no_usage_retry(Some("qoder_refresh_unconfirmed")));
+        assert!(no_usage_retry(Some("raccoon_refresh_unconfirmed")));
         assert!(!no_usage_retry(Some("accio_quota")));
     }
 }

@@ -103,32 +103,49 @@ pub fn maintenance_lead_ms() -> i64 {
 /// `expiresAt` 或 `updatedAt` **任一**推进都算成功：有些家刷新后只换 token
 /// 不延长有效期（反过来也有），单看一个字段会误判。账号读不到时放行 ——
 /// 那是「记录不存在」的问题，由刷新本身报错，不该在这里编一个。
+/// 判断错误码是否属于「一次性刷新令牌续期结果未确认，禁止自动重放、需重新登录」类错误。
+///
+/// 统一收口各提供商插件的未确认续期错误码，确保凭证维护、余额查询、账号预热与对话转发
+/// 都能同步打上「需要重新登录」标记并停止无效重试。
+pub(crate) fn is_refresh_unconfirmed_code(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "accio_refresh_unconfirmed"
+                | "refresh_outcome_uncertain"
+                | "refresh_result_unconfirmed"
+                | "qoder_refresh_unconfirmed"
+                | "raccoon_refresh_unconfirmed"
+        )
+    )
+}
+
 /// 判断一次凭证刷新失败是否明确代表「登录授权 / 刷新令牌已失效，必须重新登录」。
 ///
 /// 只认明确归类的凭证失效业务码，不把网络超时、代理不可达、上游 5xx / 429、
 /// 官方账号待验证（403）或偶发抖动（如 WorkBuddy 12153）误判成永久失效。
 pub(crate) fn is_relogin_refresh_error(error: &GatewayError) -> bool {
-    matches!(
-        error.code.as_deref(),
-        Some(
-            "refresh_token_expired"
-                | "antigravity_credentials"
-                | "antigravity_scope_relogin"
-                | "codex_relogin_required"
-                | "raccoon_relogin"
-                | "qoder_auth_expired"
-                | "qwenwork_auth_expired"
-                | "atomcode_refresh_expired"
-                | "trae_session_expired"
-                | "trae_device_rejected"
-                | "cline_desktop_relogin_required"
-                | "codearts_refresh_token_missing"
-                | "quwork_model_expired"
-                | "kiro_auth"
-                | "accio_auth"
-                | "accio_refresh_unconfirmed"
+    is_refresh_unconfirmed_code(error.code.as_deref())
+        || matches!(
+            error.code.as_deref(),
+            Some(
+                "refresh_token_expired"
+                    | "antigravity_credentials"
+                    | "antigravity_scope_relogin"
+                    | "codex_relogin_required"
+                    | "raccoon_relogin"
+                    | "qoder_auth_expired"
+                    | "qwenwork_auth_expired"
+                    | "atomcode_refresh_expired"
+                    | "trae_session_expired"
+                    | "trae_device_rejected"
+                    | "cline_desktop_relogin_required"
+                    | "codearts_refresh_token_missing"
+                    | "quwork_model_expired"
+                    | "kiro_auth"
+                    | "accio_auth"
+            )
         )
-    )
 }
 
 /// 续期明确因登录凭证失效失败时，若期间凭证未被重新登录覆盖，则自动打上
@@ -544,6 +561,10 @@ mod tests {
         for (code, status, message) in [
             ("accio_auth", 401, "NOT_LOGIN"),
             ("accio_refresh_unconfirmed", 409, "上次续期结果尚未确认"),
+            ("refresh_outcome_uncertain", 409, "WorkBuddy上次续期结果未确认，未重放一次性刷新令牌，请重新登录"),
+            ("refresh_result_unconfirmed", 409, "上次续期结果尚未确认，不会重复消耗原刷新凭据；请重新登录并更新凭据"),
+            ("qoder_refresh_unconfirmed", 409, "Qoder 上次续期结果未确认"),
+            ("raccoon_refresh_unconfirmed", 409, "小浣熊上次本机续期结果尚未确认"),
         ] {
             let current = store.credential_stamp(id);
             let err = GatewayError::with_status(status, message).with_code(code);
