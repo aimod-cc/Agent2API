@@ -354,6 +354,7 @@ impl AccountStore {
         });
         crate::server::core::account_order::enrich_snapshot(&mut snapshot);
         snapshot["providerGroups"] = json!(*crate::server::config::provider_groups_settings());
+        snapshot["tags"] = json!(*crate::server::config::tags_settings());
         snapshot
     }
 
@@ -714,6 +715,18 @@ impl AccountStore {
                         Value::Bool(super::chatglm_accounts::guest_of_record(record)),
                     );
                 }
+                // 标签（tags）：按账号 id 从 `tags` 配置里取绑定。跨家统一注入 ——
+                // 标签是纯标注，与账号形状由谁拼无关（插件家也要显示）。恒为数组，
+                // 无绑定给空数组，前端不必判「键缺失」。
+                fields.insert(
+                    "tags".to_string(),
+                    Value::Array(
+                        crate::server::config::tag_ids_for("accounts", record.id())
+                            .into_iter()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                );
                 super::credential_version::strip_private(&mut fields);
                 Value::Object(fields)
             }

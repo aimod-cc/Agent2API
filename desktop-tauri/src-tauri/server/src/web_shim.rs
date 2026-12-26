@@ -2132,6 +2132,9 @@ pub fn shim_js() -> &'static str {
     saveAccountSorting: function (payload) { return call('PUT', '/api/accounts/sorting', payload || {}); },
     getProviderGroups: function () { return call('GET', '/api/accounts/provider-groups'); },
     saveProviderGroups: function (payload) { return call('PUT', '/api/accounts/provider-groups', payload || {}); },
+    // 标签（账号 / 提供商 / 模型）：整份读写，与 provider-groups 同形。
+    getTags: function () { return call('GET', '/api/tags'); },
+    saveTags: function (payload) { return call('PUT', '/api/tags', payload || {}); },
     switchAccount: function (id) { return call('POST', '/api/accounts/current', { id: id }); },
     refreshAccountToken: function (id) { return call('POST', '/api/accounts/refresh', id ? { id: id } : {}); },
     removeAccount: function (id) { return call('DELETE', '/api/accounts/' + encodeURIComponent(id)); },

@@ -56,7 +56,7 @@ export type CustomModelContext = { provider: string; locked: boolean }
  */
 export type CapabilityContext = { provider: string; id: string }
 
-type Filters = { provider: string; state: string; search: string; sort: string; visibility: string; source: string }
+type Filters = { provider: string; state: string; search: string; sort: string; visibility: string; source: string; tag: string }
 
 /** 表格现造的绑定（默认绑定 alias == target 由模型行合成，不在 mappings 里另占一格） */
 export type Binding = {
@@ -273,7 +273,7 @@ const CUSTOM_HIDDEN_COLUMNS: ReadonlySet<string> = new Set(['rate', 'source', 'v
 const EMPTY_VIEW: ManageView = { models: [], mappings: [] }
 
 const DEFAULT_FILTERS: Filters = {
-  provider: 'all', state: 'all', search: '', sort: 'default', visibility: 'visible', source: 'all',
+  provider: 'all', state: 'all', search: '', sort: 'default', visibility: 'visible', source: 'all', tag: 'all',
 }
 
 /* ─── 共享快照（外部 store）──────────────────── */
@@ -286,6 +286,8 @@ export type PanelState = {
   visibilityFilter: string
   /** 来源筛选（全部 / 远程 / 内置 / 手动或自定义） */
   sourceFilter: string
+  /** 标签筛选：'all' 或某个标签 id（模型 tags 含该 id 才显示） */
+  tagFilter: string
   search: string
   /** 排序档位（默认 / 倍率升序 / 倍率降序 / 单价升序 / 单价降序），见 MODEL_SORTS */
   sort: string
@@ -316,6 +318,7 @@ function readSavedFilters(): Filters {
     sort: MODEL_SORTS.includes(saved.sort) ? saved.sort : 'default',
     visibility: MODEL_VISIBILITIES.includes(saved.visibility) ? saved.visibility : 'visible',
     source: MODEL_SOURCES.includes(saved.source) ? saved.source : 'all',
+    tag: String(saved.tag || 'all'),
   }
 }
 
@@ -330,6 +333,7 @@ let snapshot: PanelState = {
   stateFilter: initialFilters.state,
   visibilityFilter: initialFilters.visibility,
   sourceFilter: initialFilters.source,
+  tagFilter: initialFilters.tag,
   search: initialFilters.search,
   sort: initialFilters.sort,
   data: null,
@@ -388,10 +392,12 @@ export function restoreSavedFilters(): void {
   const saved = readSavedFilters()
   if (saved.provider !== snapshot.provider || saved.state !== snapshot.stateFilter
     || saved.search !== snapshot.search || saved.sort !== snapshot.sort
-    || saved.visibility !== snapshot.visibilityFilter || saved.source !== snapshot.sourceFilter) {
+    || saved.visibility !== snapshot.visibilityFilter || saved.source !== snapshot.sourceFilter
+    || saved.tag !== snapshot.tagFilter) {
     patch({
       provider: saved.provider, stateFilter: saved.state, search: saved.search,
       sort: saved.sort, visibilityFilter: saved.visibility, sourceFilter: saved.source,
+      tagFilter: saved.tag,
     })
   }
 }
@@ -1017,6 +1023,15 @@ export function setSourceFilter(next: string): void {
   filtersTouched = true
   patch({ sourceFilter: value })
   saveFilters({ source: value })
+}
+
+/** 标签筛选项：'all' 或某个标签 id（模型绑定的 tags 含它才显示） */
+export function setTagFilter(next: string): void {
+  const value = next || 'all'
+  if (value === snapshot.tagFilter) return
+  filtersTouched = true
+  patch({ tagFilter: value })
+  saveFilters({ tag: value })
 }
 
 let searchSaveTimer: ReturnType<typeof setTimeout> | undefined

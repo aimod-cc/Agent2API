@@ -16,6 +16,7 @@ import {
   SelectValue,
 } from '@ui'
 import { t } from '../../i18n'
+import { tagDefinitions } from '../accounts-tags'
 import type { ManageModel } from '../models-custom-source'
 import {
   accept,
@@ -60,24 +61,29 @@ export function ModelsFilterPopover({
   custom,
   visibility,
   source,
+  tag,
   sort,
   onVisibilityChange,
   onSourceChange,
+  onTagChange,
   onSortChange,
   onReset,
 }: {
   custom: boolean
   visibility: string
   source: string
+  tag: string
   sort: string
   onVisibilityChange: (next: string) => void
   onSourceChange: (next: string) => void
+  onTagChange: (next: string) => void
   onSortChange: (next: string) => void
   onReset: () => void
 }) {
   const activeCount =
     (!custom && visibility !== 'visible' ? 1 : 0)
     + (!custom && source !== 'all' ? 1 : 0)
+    + (tag !== 'all' ? 1 : 0)
     + (sort !== 'default' ? 1 : 0)
 
   const visibilityLabel = VISIBILITY_FILTER_OPTIONS.find(o => o.value === visibility)?.label() || t('仅可见（默认）')
@@ -136,6 +142,20 @@ export function ModelsFilterPopover({
               </Select>
             </Field>
           ) : null}
+          <Field>
+            <FieldLabel>{t('标签')}</FieldLabel>
+            <Select value={tag} onValueChange={v => onTagChange(String(v))}>
+              <SelectTrigger className='w-full'>
+                <SelectValue>{tagDefinitions().find(item => item.id === tag)?.name || t('全部标签')}</SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='all'>{t('全部标签')}</SelectItem>
+                {tagDefinitions().map(item => (
+                  <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
           <Field>
             <FieldLabel>{t('列表排序')}</FieldLabel>
             <Select value={sort} onValueChange={v => onSortChange(String(v))}>

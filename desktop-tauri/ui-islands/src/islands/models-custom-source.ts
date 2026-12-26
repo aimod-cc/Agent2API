@@ -48,6 +48,8 @@ export type ManageModel = {
   name: string
   provider: string
   providerLabel: string
+  /** 模型绑定的标签 id 列表（后端 manage_view 注入） */
+  tags?: string[]
   /** 'remote' / 'builtin' / 'manual'；自定义家留空串（那两列按视图隐藏） */
   source: string
   kind?: string

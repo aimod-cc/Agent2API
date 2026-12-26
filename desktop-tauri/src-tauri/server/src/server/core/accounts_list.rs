@@ -26,6 +26,8 @@ pub struct AccountListQuery {
     #[serde(default)] pub group_total_filtered: bool,
     #[serde(default)] pub metadata_only: bool,
     #[serde(default)] pub utc_offset_minutes: i32,
+    /// 标签筛选：任一命中即算匹配（账号的 `tags` 来自公开视图的跨家统一注入）
+    #[serde(default)] pub tags: Vec<String>,
 }
 
 fn default_limit() -> usize { 50 }
@@ -64,6 +66,7 @@ pub fn summary(store: &AccountStore) -> Value {
     }
     snapshot["summary"] = json!(counts);
     snapshot["providerGroups"] = json!(*crate::server::config::provider_groups_settings());
+    snapshot["tags"] = json!(*crate::server::config::tags_settings());
     snapshot
 }
 
@@ -144,7 +147,9 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         };
         let expiry_match = match query.expiry.as_str() { "soon" => soon, "expired" => expired, "longlived" => long_lived, _ => true };
         let limit_match = match query.limit.as_str() { "limited" => enabled && is_limited, "normal" => enabled && !is_limited, _ => true };
-        if search && provider_match && enabled_match && status_match && expiry_match && limit_match
+        let tag_match = query.tags.is_empty() || query.tags.iter().any(|wanted| account
+            .get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|tag| tag.as_str() == Some(wanted.as_str()))));
+        if search && provider_match && enabled_match && status_match && expiry_match && limit_match && tag_match
             && (query.usage.is_empty() || query.usage == "all" || query.usage == usage_state)
             && (ids.is_empty() || ids.contains(routing::account_id(account).unwrap_or(""))) {
             increment(&mut groups[group_index], "matched");

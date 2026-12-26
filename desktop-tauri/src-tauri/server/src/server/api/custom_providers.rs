@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 
 use crate::server::core::api_keys;
 use crate::server::core::capability;
+use crate::server::config;
 use crate::server::core::custom_providers;
 use crate::server::core::model_pricing::{self, ModelPricingSettings};
 use crate::server::core::models::model_id;
@@ -168,6 +169,18 @@ pub async fn get_custom_providers(State(_state): State<ServerState>) -> Response
         let mut providers = custom_providers::list();
         for provider in &mut providers {
             enrich_provider_with(provider, &pricing, now_ms);
+            let id = provider.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some(object) = provider.as_object_mut() {
+                object.insert(
+                    "tags".to_string(),
+                    serde_json::Value::Array(
+                        config::tag_ids_for("providers", &id)
+                            .into_iter()
+                            .map(serde_json::Value::String)
+                            .collect(),
+                    ),
+                );
+            }
         }
         providers
     });

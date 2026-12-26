@@ -4,7 +4,7 @@ import { cachedAccount } from './accounts-list-api'
 import {
   errorMessage, shared, toast, type AccountRecord, type AccountsSnapshot, type AccountSorting,
   type HiddenAccountProvider, type HiddenAccountsSummary,
-  type ProviderCustomGroup, type ProviderGroupsSettings,
+  type ProviderCustomGroup, type ProviderGroupsSettings, type TagsSettings,
 } from './accounts-shared'
 import { t } from '../i18n'
 import {
@@ -68,6 +68,8 @@ export type AccountsStore = {
   sortBusy: boolean
   /** 提供商自定义分组（优先取本地最新保存值，缺省从快照读取） */
   providerGroups: ProviderGroupsSettings | null
+  /** 标签设置（优先本地最新保存值，缺省从快照读取） */
+  tags: TagsSettings | null
 }
 
 /* ─── 跨次启动的记忆键 ───────────────────────── */
@@ -129,7 +131,7 @@ function loadGroupSort(): Record<string, GroupSortRule[]> {
  *     读盘丢弃会让「上次筛的是谁家」无缘无故地丢，而它本来还能自愈。
  */
 function loadFilter(): AccountFilter {
-  const defaults: AccountFilter = { group: 'all', provider: 'all', enabled: 'all', limit: 'all', q: '' }
+  const defaults: AccountFilter = { group: 'all', provider: 'all', enabled: 'all', limit: 'all', q: '', tag: '' }
   const stored = shared().wbFilterMemory?.load(FILTERS_KEY, defaults) || defaults
   return {
     group: String(stored.group || 'all'),
@@ -137,6 +139,7 @@ function loadFilter(): AccountFilter {
     enabled: String(stored.enabled || 'all'),
     limit: String(stored.limit || 'all'),
     q: '',
+    tag: String((stored as { tag?: unknown }).tag || ''),
   }
 }
 
@@ -202,6 +205,7 @@ let store: AccountsStore = {
   sorting: null,
   sortBusy: false,
   providerGroups: null,
+  tags: null,
 }
 
 const listeners = new Set<() => void>()
@@ -457,7 +461,15 @@ function persistFilter(): void {
     provider: store.filter.provider,
     enabled: store.filter.enabled,
     limit: store.filter.limit,
+    tag: store.filter.tag || '',
   })
+}
+/** 标签筛选：传标签 id；默认空串（不筛） */
+export function setTagFilter(value: string): void {
+  const tag = value && value !== 'all' ? value : ''
+  if ((store.filter.tag || '') === tag) return
+  patch({ filter: { ...store.filter, tag } })
+  persistFilter()
 }
 
 /** 搜索框：账号名 / 备注 / 邮箱 / 标识的关键字过滤（不落盘） */
@@ -504,6 +516,7 @@ export function filterActive(): boolean {
     || store.filter.provider !== 'all'
     || store.filter.enabled !== 'all'
     || store.filter.limit !== 'all'
+    || (store.filter.tag || '') !== ''
     || store.filter.q.trim() !== ''
     || store.usageFailedOnly
 }
@@ -516,7 +529,7 @@ export function setUsageFailedOnly(next: boolean): void {
 /** 一键复位：搜索词 + 筛选档位（分组 / 提供商 / 状态 / 限额）。
  *  筛选状态下列表被裁过，顺序拖不动 —— 想调整时点它 */
 export function clearFilter(): void {
-  patch({ filter: { group: 'all', provider: 'all', enabled: 'all', limit: 'all', q: '' }, usageFailedOnly: false })
+  patch({ filter: { group: 'all', provider: 'all', enabled: 'all', limit: 'all', q: '', tag: '' }, usageFailedOnly: false })
   persistFilter()
 }
 

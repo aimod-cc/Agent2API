@@ -579,6 +579,21 @@ where
     }
     // 缺插件的残留账号仍不列，记录留在账号库里等待执行体恢复。
     let _ = account_providers;
+    // 提供商标签：按 provider id 从 `tags` 配置取绑定，恒为数组。
+    // 在这一处统一注入，所有消费方（session / keys / sanitize 的候选表）同口径。
+    for item in &mut list {
+        let Some(object) = item.as_object_mut() else { continue };
+        let id = object.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        object.insert(
+            "tags".to_string(),
+            Value::Array(
+                crate::server::config::tag_ids_for("providers", &id)
+                    .into_iter()
+                    .map(Value::String)
+                    .collect(),
+            ),
+        );
+    }
     list
 }
 

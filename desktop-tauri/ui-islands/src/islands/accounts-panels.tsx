@@ -65,6 +65,7 @@ import { accountReloginText } from './accounts-authorization'
 import { credentialExpiryRowsOf, credentialExpiryText, type CredentialExpiryRow } from '../../../ui-shared/credential-expiry'
 import { balanceWalletOf, creditStatisticsWalletsOf, isSingleScalarBalanceWindows, isSnapshotWallet, isUsageNoQuota, snapshotReadingsOf, usageAggregateOf, usageAvailableViewOf, usageEmptyStateOf, usageHeadlineAmountOf, usageModelQuotasOf, usageSupplementReadingsOf, usageUnitLabel, usageWarningsOf, usageWindowLabel, usageWindowView } from '../../../ui-shared/usage-readings'
 import { LimitDetailButton, limitRowsOf } from './accounts-limit-detail'
+import { tagsOf, tagBadgeVariant } from './accounts-tags'
 import { upstreamCooldownOf, upstreamSuspendedReasonOf } from '../../../ui-shared/account-upstream-state'
 import { LimiterStatus } from './accounts-limiter-status'
 import { limiterHit } from './accounts-limiter-model'
@@ -311,6 +312,17 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
               : <span className='grp-logo-txt'>{String(group.label || '?').trim().slice(0, 1).toUpperCase()}</span>}
           </span>
           <span className='grp-name'>{t(group.label)}</span>
+          {(() => {
+            const providerTags = tagsOf('providers', group.provider)
+            if (!providerTags.length) return null
+            return (
+              <span className='inline-flex items-center gap-1'>
+                {providerTags.map(tag => (
+                  <Badge key={tag.id} variant={tagBadgeVariant(tag.color)} shape='tag'>{tag.name}</Badge>
+                ))}
+              </span>
+            )
+          })()}
           {(() => {
             const customGroup = providerGroupMeta(group.provider)
             if (!customGroup || getStore().filter.group !== 'all') return null
@@ -1573,6 +1585,9 @@ function UsageDetailRowView({ row }: { row: UsageDetailRow }) {
  * 不给「悬停一下就绕过打码」的口子。
  */
 export function AccountCell({ account, namesHidden }: { account: AccountRecord; namesHidden: boolean }) {
+  // 订阅标签设置：在标签管理弹窗保存后（store.tags 变化）重绘标签徽章。
+  React.useSyncExternalStore(subscribe, () => JSON.stringify(tagsOf('accounts', account.id)))
+  const accountTags = tagsOf('accounts', account.id)
   const ident = identifierOf(account)
   const name = displayNameOf(account) || t('未命名账号')
   const email = String(account.email || '').trim()
@@ -1622,6 +1637,13 @@ export function AccountCell({ account, namesHidden }: { account: AccountRecord; 
       {showEmail ? (
         <div className='acct-sub'>
           <span className='acct-email' title={t('账号邮箱')}>{mask(email)}</span>
+        </div>
+      ) : null}
+      {accountTags.length ? (
+        <div className='acct-sub flex flex-wrap gap-1'>
+          {accountTags.map(tag => (
+            <Badge key={tag.id} variant={tagBadgeVariant(tag.color)} shape='tag' title={tag.name}>{tag.name}</Badge>
+          ))}
         </div>
       ) : null}
       {account.needsRelogin ? <div className='acct-note bad'>{accountReloginText(account)}</div> : null}

@@ -462,6 +462,9 @@ const BRIDGE_JS: &str = r#"
     saveAccountSorting: payload => call('PUT', '/api/accounts/sorting', payload || {}),
     getProviderGroups: () => call('GET', '/api/accounts/provider-groups'),
     saveProviderGroups: payload => call('PUT', '/api/accounts/provider-groups', payload || {}),
+    // 标签（账号 / 提供商 / 模型）：整份读写，与 provider-groups 同形。
+    getTags: () => call('GET', '/api/tags'),
+    saveTags: payload => call('PUT', '/api/tags', payload || {}),
     // switchAccount 仅把账号移到全局队列第一位，不改变启用状态
     switchAccount: id => call('POST', '/api/accounts/current', { id }),
     refreshAccountToken: id => call('POST', '/api/accounts/refresh', id ? { id } : {}),

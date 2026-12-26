@@ -18,6 +18,7 @@ export type AccountListQuery = {
   groupTotalFiltered?: boolean
   metadataOnly?: boolean
   utcOffsetMinutes?: number
+  tags?: string[]
 }
 
 export type AccountListSummary = {

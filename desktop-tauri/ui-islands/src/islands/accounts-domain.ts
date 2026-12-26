@@ -833,7 +833,14 @@ export function welfareTodoTitle(state: WelfareState): string {
    其余那几家；账号多了之后，把别家整体请出视野正是筛选该干的事。
    `q` 是搜索框（账号名 / 备注 / 邮箱 / 标识），与另外三维共用同一条可见性口径。 */
 
-export type AccountFilter = { group: string; provider: string; enabled: string; limit: string; q: string }
+export type AccountFilter = { group: string; provider: string; enabled: string; limit: string; q: string; tag?: string }
+
+/** 标签筛选：`filter.tag` 为空即不筛；给了 id 就要账号绑定的标签里有它。 */
+function matchTag(account: AccountRecord, filter: AccountFilter): boolean {
+  const tag = filter.tag || ''
+  if (!tag) return true
+  return Array.isArray(account.tags) && account.tags.includes(tag)
+}
 
 /** 余额读数的查找口（账号 → `usageEntryOf` 的结果）；不传视作「都没有读数」 */
 export type UsageLookup = (account: AccountRecord) => UsageEntry | undefined
@@ -930,6 +937,7 @@ export function matchesFilter(
     && matchEnabled(account, filter)
     && matchLimit(account, filter, usageOf, tokenUsageOf)
     && matchQuery(account, filter)
+    && matchTag(account, filter)
 }
 
 /** 当前筛选条件下的可见账号（各维度同时生效） */

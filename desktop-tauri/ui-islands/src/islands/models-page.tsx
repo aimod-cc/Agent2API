@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
+import { tagsOf, modelTagKey, tagDefinitions } from './accounts-tags'
 import { mountOnPage } from '../island-lazy'
 import { IslandErrorBoundary } from '../island-error-boundary'
 import { createRoot } from 'react-dom/client'
@@ -46,7 +47,7 @@ import {
   expandGroup, getSnapshot, isAllCustomView, isManageLoadActiveOrDone, openAddCustomProvider, openCustomModel, providerLabelOf,
   refreshAll, refreshModels, registerColumnSettings, removeCustomProvider, render, resolveProvider,
   restoreSavedFilters, pruneForeignTableNodes, rowEnabled, rowKeyOf, selectProvider, setSearch, setSort,
-  setSourceFilter, setStateFilter, setVisibilityFilter, setTableEl, toast, visibilityOf, shared, subscribe,
+  setSourceFilter, setStateFilter, setTagFilter, setVisibilityFilter, setTableEl, toast, visibilityOf, shared, subscribe,
   syncHead, viewData, visibleColumns,
 } from './models-panel-state'
 import { t } from '../i18n'
@@ -135,6 +136,7 @@ function matches(
   stateFilter: string,
   visibilityFilter: string,
   sourceFilter: string,
+  tagFilter: string,
 ): boolean {
   if (stateFilter === 'enabled' && !rowEnabled(model)) return false
   if (stateFilter === 'disabled' && rowEnabled(model)) return false
@@ -146,9 +148,11 @@ function matches(
   if (sourceFilter === 'remote' && model.source !== 'remote') return false
   if (sourceFilter === 'builtin' && model.source !== 'builtin') return false
   if (sourceFilter === 'manual' && model.source !== 'manual' && !(!model.source && customSource.isCustom(model.provider))) return false
+  if (tagFilter && tagFilter !== 'all' && !(model.tags || []).includes(tagFilter)) return false
   if (provider !== 'all' && provider !== ALL_CUSTOM && (model.provider || '') !== provider) return false
   if (!keyword) return true
-  const hay = [model.id, model.name, ...(model.aliases || [])].join(' ').toLowerCase()
+  const tagNames = tagsOf('models', modelTagKey(model.provider || '', model.id)).map(tag => tag.name).join(' ')
+  const hay = [model.id, model.name, ...(model.aliases || []), tagNames].join(' ').toLowerCase()
   return hay.includes(keyword)
 }
 
@@ -277,8 +281,8 @@ function ModelsPage() {
   )
   const keyword = deferredSearch.trim().toLowerCase()
   const shown = React.useMemo(() => all.filter(model => matches(
-    model, keyword, provider, state.stateFilter, custom ? 'all' : state.visibilityFilter, custom ? 'all' : state.sourceFilter,
-  )), [all, keyword, provider, state.stateFilter, custom, state.visibilityFilter, state.sourceFilter, state.data])
+    model, keyword, provider, state.stateFilter, custom ? 'all' : state.visibilityFilter, custom ? 'all' : state.sourceFilter, state.tagFilter,
+  )), [all, keyword, provider, state.stateFilter, custom, state.visibilityFilter, state.sourceFilter, state.tagFilter, state.data])
   const sort = state.sort
   const fxRate = pricingSettings?.fx?.rate || 7.2
   const columns = visibleColumns()
@@ -606,6 +610,7 @@ function ModelsPage() {
   const mobileFilterCount = (state.stateFilter !== 'all' ? 1 : 0)
     + (!custom && state.visibilityFilter !== 'visible' ? 1 : 0)
     + (!custom && state.sourceFilter !== 'all' ? 1 : 0)
+    + (state.tagFilter !== 'all' ? 1 : 0)
     + (state.sort !== 'default' ? 1 : 0)
     + (String(state.search || '').trim() ? 1 : 0)
 
@@ -685,6 +690,7 @@ function ModelsPage() {
                   setStateFilter('all')
                   setVisibilityFilter('visible')
                   setSourceFilter('all')
+                  setTagFilter('all')
                   setSort('default')
                   setSearch('')
                 }}>{t('恢复默认')}</Button>}>
@@ -695,13 +701,16 @@ function ModelsPage() {
                     custom={custom}
                     visibility={state.visibilityFilter}
                     source={state.sourceFilter}
+                    tag={state.tagFilter}
                     sort={state.sort}
                     onVisibilityChange={setVisibilityFilter}
                     onSourceChange={setSourceFilter}
+                    onTagChange={setTagFilter}
                     onSortChange={next => { setSort(next); paging.goto(1) }}
                     onReset={() => {
                       setVisibilityFilter('visible')
                       setSourceFilter('all')
+                      setTagFilter('all')
                       setSort('default')
                     }}
                   />
@@ -724,6 +733,17 @@ function ModelsPage() {
                       </SelectTrigger>
                       <SelectContent>
                         {SOURCE_FILTER_OPTIONS.map(o => <SelectItem key={o.value} value={o.value}>{o.label()}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  ) : null}
+                  {tagDefinitions().length ? (
+                    <Select value={state.tagFilter} onValueChange={v => setTagFilter(String(v))}>
+                      <SelectTrigger className='w-full'>
+                        <SelectValue>{tagDefinitions().find(tag => tag.id === state.tagFilter)?.name || t('全部标签')}</SelectValue>
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value='all'>{t('全部标签')}</SelectItem>
+                        {tagDefinitions().map(tag => <SelectItem key={tag.id} value={tag.id}>{tag.name}</SelectItem>)}
                       </SelectContent>
                     </Select>
                   ) : null}
