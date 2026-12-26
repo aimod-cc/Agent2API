@@ -478,10 +478,21 @@ fn collect_models_with_providers(
 pub fn session_models(store: &AccountStore) -> Vec<Value> {
     models_with_provider(store, None).into_iter().map(|(provider, mut item)| {
             let is_default = item.get("is_default").cloned().unwrap_or(Value::Bool(false));
+            let model_key = crate::server::config::tag_model_key(&provider, &model_id(&item));
             if let Some(object) = item.as_object_mut() {
                 object.insert("providerLabel".to_string(), Value::String(super::super::label_of(&provider)));
                 object.insert("provider".to_string(), Value::String(provider));
                 object.insert("isDefault".to_string(), is_default);
+                // 模型标签：按 `provider:model` 从 `tags` 配置取绑定，恒为数组。
+                object.insert(
+                    "tags".to_string(),
+                    Value::Array(
+                        crate::server::config::tag_ids_for("models", &model_key)
+                            .into_iter()
+                            .map(Value::String)
+                            .collect(),
+                    ),
+                );
             }
             item
         }).collect()

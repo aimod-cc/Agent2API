@@ -42,6 +42,7 @@ import {
 import { bindQueueDrag, type QueueDrop } from './accounts-queue-drag'
 import { DesktopLaunchRecovery } from './accounts-desktop-recovery'
 import { AccountsDialogs } from './accounts-dialogs'
+import { TagsDialog } from './accounts-tags-dialog'
 import { AccountWarmupBanner } from './accounts-warmup'
 import { HiddenAccountsDrawer, HiddenAccountsEmptyNote, HiddenAccountsEntry, type HiddenAccountsDrawerHandle } from './accounts-hidden-notice'
 import { activeGroupSortRules, manualOrderBlockedMessage } from './accounts-group-settings'
@@ -279,6 +280,7 @@ function AccountsPage() {
   }, [filterSignature, store.groupTotalFiltered])
   React.useEffect(() => { if (listRef.current) listRef.current.scrollTop = 0 }, [paging.page, paging.size])
   const [groupOrderState, setGroupOrderState] = React.useState<{ open: boolean; focusProvider?: string }>({ open: false })
+  const [tagsOpen, setTagsOpen] = React.useState(false)
   const openGroupOrder = React.useCallback((focusProvider?: string) => {
     setGroupOrderState({ open: true, focusProvider })
   }, [])
@@ -777,6 +779,7 @@ function AccountsPage() {
                 它们与右边那颗「批量操作」（对选中的账号动手）不是一类，所以排在前面 ——
                 批量操作平时不出现，勾了账号才冒出来，扫一眼就知道右边那颗是「现在要做事了」 */}
             <Button variant='outline' disabled={!allProviderSummaries.length && !allGroups.length} onClick={() => openGroupOrder()}>{t('分组与排序')}</Button>
+            <Button variant='outline' onClick={() => setTagsOpen(true)}>{t('标签管理')}</Button>
             <HiddenAccountsEntry hidden={hidden} onOpen={openHiddenAccounts} />
             {/* 折叠是「只看某几家」的入口：一家几十条时，收起不关心的那些比筛选更顺手。
                 「全部」就是全部 —— 作用对象是全部组，不按当前筛选收窄（见 store 里
@@ -878,6 +881,7 @@ function AccountsPage() {
         />
       </Card>
       <AccountsDialogs />
+      {tagsOpen ? <TagsDialog onClose={() => setTagsOpen(false)} /> : null}
       {groupOrderState.open ? (
         <AccountsGroupOrder
           focusProvider={groupOrderState.focusProvider}

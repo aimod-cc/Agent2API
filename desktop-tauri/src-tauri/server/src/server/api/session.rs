@@ -146,6 +146,8 @@ pub async fn get_session(State(state): State<ServerState>, Query(query): Query<s
         "desktopLaunchHost": crate::server::core::plugin_host::wasm::desktop_launch::host_status(),
         "providerIconsRev": provider_icons_rev,
         "pluginStartup": plugin_startup,
+        // 标签定义与绑定（账号 / 提供商 / 模型）：随首屏一起下发，前端不必再拉一次。
+        "tags": serde_json::json!(*config::tags_settings()),
     });
     let rev = session_revision(&mut payload, include_models);
     if icons_unchanged && expected_rev.as_deref() == Some(rev.as_str()) {

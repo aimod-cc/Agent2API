@@ -64,6 +64,7 @@ pub fn summary(store: &AccountStore) -> Value {
     }
     snapshot["summary"] = json!(counts);
     snapshot["providerGroups"] = json!(*crate::server::config::provider_groups_settings());
+    snapshot["tags"] = json!(*crate::server::config::tags_settings());
     snapshot
 }
 

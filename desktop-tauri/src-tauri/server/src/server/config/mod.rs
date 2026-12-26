@@ -61,6 +61,7 @@
 mod accessors;
 mod account_sort;
 mod provider_groups;
+mod tags;
 mod assistant_config;
 pub(crate) mod captcha;
 pub(crate) mod compact_routes;
@@ -104,6 +105,10 @@ pub use account_sort::{
 pub use provider_groups::{
     normalize_and_validate as normalize_provider_groups, provider_groups_settings, save_provider_groups,
     ProviderCustomGroup, ProviderGroupsSettings,
+};
+pub use tags::{
+    model_key as tag_model_key, normalize_and_validate as normalize_tags, save_tags,
+    tag_ids_for, tags_settings, TagDefinition, TagsSettings, KEY_TAGS, MAX_TAGS_PER_TARGET,
 };
 pub use assistant_config::*;
 pub use load::{

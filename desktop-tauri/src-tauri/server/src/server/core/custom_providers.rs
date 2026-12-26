@@ -939,7 +939,12 @@ where
         .filter_map(|item| {
             let id = item.get("id").and_then(Value::as_str)?;
             let label = item.get("name").and_then(Value::as_str).unwrap_or(id);
-            Some(json!({ "id": id, "label": label, "count": count(id) }))
+            Some(json!({
+                "id": id,
+                "label": label,
+                "count": count(id),
+                "tags": crate::server::config::tag_ids_for("providers", id),
+            }))
         })
         .collect()
 }

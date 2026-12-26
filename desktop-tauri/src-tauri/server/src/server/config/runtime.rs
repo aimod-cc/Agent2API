@@ -71,6 +71,7 @@ pub struct RuntimeConfig {
     pub(super) vision_compat: std::sync::Arc<vision_compat::VisionSnapshot>,
     pub(super) account_sort: std::sync::Arc<AccountSortSettings>,
     pub(super) provider_groups: std::sync::Arc<ProviderGroupsSettings>,
+    pub(super) tags: std::sync::Arc<TagsSettings>,
     pub(super) model_rules: std::sync::Arc<crate::server::core::model_rules::ModelRules>,
     pub(super) custom_providers: std::sync::Arc<Vec<Value>>,
     /// 事件日志的保存目录（原始配置值；None = 未设置，用配置目录）。

@@ -1513,5 +1513,18 @@
   "状态：禁用（{n}）": "Status: Disabled ({n})",
   "限额：全部（{n}）": "Limit: All ({n})",
   "限额：正常（{n}）": "Limit: Normal ({n})",
-  "限额：已限流（{n}）": "Limit: Limited ({n})"
+  "限额：已限流（{n}）": "Limit: Limited ({n})",
+  "保存标签失败，请重试": "Failed to save tags. Please try again.",
+  "保存标签失败：{message}": "Failed to save tags: {message}",
+  "先创建标签，再给对象绑定": "Create a tag first, then bind it to objects.",
+  "删除标签 {name}": "Delete tag {name}",
+  "已存在同名标签「{name}」": "A tag named \"{name}\" already exists.",
+  "当前没有可绑定的对象": "There are no objects to bind.",
+  "标签保存接口不可用，请更新网关后重试": "The tag save API is unavailable. Please update the gateway and try again.",
+  "标签名称": "Tag name",
+  "标签定义": "Tag definitions",
+  "标签管理": "Manage tags",
+  "添加标签": "Add tag",
+  "绑定标签": "Bind tags",
+  "还没有标签，先在下面新建一个": "No tags yet. Create one below."
 }

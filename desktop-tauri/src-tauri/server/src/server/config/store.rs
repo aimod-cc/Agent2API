@@ -585,6 +585,9 @@ pub(crate) fn update_raw_field_with(key: &str, mutate: impl FnOnce(&mut Value)) 
         if key == provider_groups::KEY_PROVIDER_GROUPS {
             config.provider_groups = provider_groups::from_raw(&config.raw);
         }
+        if key == tags::KEY_TAGS {
+            config.tags = tags::from_raw(&config.raw);
+        }
         if key == usage_schedule::KEY_USAGE_SCHEDULE {
             config.usage_schedule = usage_schedule::from_raw(&config.raw);
         }

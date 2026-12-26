@@ -237,6 +237,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/session", get(api::session::get_session))
         .route("/api/settings/bootstrap", get(api::settings_bootstrap::get_bootstrap))
         .route("/api/panel/events", get(api::panel_events::events))
+        // 标签（账号 / 提供商 / 模型）：整份读写，与 provider-groups 同形。
+        .route("/api/tags", get(api::tags::get_tags).put(api::tags::save_tags))
         .route(
             "/api/config",
             get(api::config_api::get_config)

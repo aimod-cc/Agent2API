@@ -220,6 +220,8 @@ export type AccountRecord = {
    */
   isGuest?: boolean
   hasBalanceToken?: boolean
+  /** 账号标签 id 列表（后端跨家统一注入，恒为数组） */
+  tags?: string[]
   /**
    * 自定义账号：记录里有没有非空 `apiKey`（设置弹窗据此决定输入框的提示文案与
    * 有无「清除」按钮）。**值本身绝不透出**，后端只给这个布尔。
@@ -299,6 +301,19 @@ export type ProviderGroupsSettings = {
   groups: ProviderCustomGroup[]
   assignments: Record<string, string>
 }
+/** 标签定义（与后端 `config::tags::TagDefinition` 同形） */
+export type TagDefinition = {
+  id: string
+  name: string
+  color: string
+}
+/** 标签定义 + 三类绑定（账号 / 提供商 / 模型），与后端 `config::tags::TagsSettings` 同形 */
+export type TagsSettings = {
+  definitions: TagDefinition[]
+  accounts: Record<string, string[]>
+  providers: Record<string, string[]>
+  models: Record<string, string[]>
+}
 
 export type AccountsSnapshot = {
   accounts?: AccountRecord[]
@@ -307,6 +322,8 @@ export type AccountsSnapshot = {
   summary?: AccountListSummary
   accountFeatures?: Record<string, unknown>
   providerGroups?: ProviderGroupsSettings
+  /** 标签定义与绑定（后端 `/api/session` 与账号列表快照都带） */
+  tags?: TagsSettings
   providerIcons?: Record<string, string>
   providerIconsRev?: string
   providerIconsUnchanged?: boolean
@@ -373,6 +390,8 @@ export type AccountsBridge = {
   saveAccountSorting(payload: { provider: string; rules: GroupSortRule[] | null; onlyIfUnset?: boolean }): Promise<AccountSorting>
   getProviderGroups?(): Promise<ProviderGroupsSettings>
   saveProviderGroups?(payload: ProviderGroupsSettings): Promise<ProviderGroupsSettings>
+  getTags?(): Promise<TagsSettings>
+  saveTags?(payload: TagsSettings): Promise<TagsSettings>
   moveAccount(id: string, direction: 'up' | 'down'): Promise<unknown>
   clearRateLimits(id: string, model?: string | null, includeProvider?: boolean): Promise<unknown>
   revealAccountCredentials?(

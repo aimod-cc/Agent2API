@@ -6,6 +6,7 @@ import { t } from '../i18n'
 import * as customSource from './models-custom-source'
 import type { ManageModel } from './models-custom-source'
 import { bindingReasoningLevel, modelReasoning } from './models-reasoning'
+import { modelTagKey, tagsOf, tagBadgeVariant } from './accounts-tags'
 import { testBlockReason, type ModelTestTarget } from './model-test-dialog'
 import { fingerprintVerdictMeta, useLastFingerprint } from './model-fingerprint-store'
 import { useLastConnectivityTest } from './model-test-store'
@@ -86,6 +87,10 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
   const busyRow = pending.has(rowKeyOf(model))
   const lastFingerprint = useLastFingerprint(model.provider || '', model.id)
   const lastConnectivity = useLastConnectivityTest(model.provider || '', model.id)
+  // 模型标签：订阅标签设置，保存后重绘；按 `provider:model` 取绑定。
+  const modelTagsKey = modelTagKey(model.provider || '', model.id)
+  React.useSyncExternalStore(subscribe, () => JSON.stringify(tagsOf('models', modelTagsKey)))
+  const modelTags = tagsOf('models', modelTagsKey)
   const showRateCol = columns.some(col => col.key === 'rate')
   const showVisibilityCol = columns.some(col => col.key === 'visibility')
   const showSourceCol = columns.some(col => col.key === 'source')
@@ -364,6 +369,10 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
           <TableCell className={cellClass('cell-model', column.align)}>
             <div className='mid'>
               <span className='t' data-copy={row.id} title={t('点击复制：{name}', { name: row.id })}>{row.id}</span>
+              {modelTags.map(tag => (
+                <Badge key={tag.id} variant={tagBadgeVariant(tag.color)} shape='tag'
+                  className='mm-inline-badge' title={tag.name}>{tag.name}</Badge>
+              ))}
               {row.upstreamStatus === 'undeployed' ? (
                 <Badge variant='warning' shape='tag' className='mm-inline-badge'
                   title={t('上游目录列出了这个模型，但推理端尚未识别；保留在清单中，后续探测成功后自动清除标记')}>

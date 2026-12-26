@@ -4,7 +4,7 @@ import { cachedAccount } from './accounts-list-api'
 import {
   errorMessage, shared, toast, type AccountRecord, type AccountsSnapshot, type AccountSorting,
   type HiddenAccountProvider, type HiddenAccountsSummary,
-  type ProviderCustomGroup, type ProviderGroupsSettings,
+  type ProviderCustomGroup, type ProviderGroupsSettings, type TagsSettings,
 } from './accounts-shared'
 import { t } from '../i18n'
 import {
@@ -68,6 +68,8 @@ export type AccountsStore = {
   sortBusy: boolean
   /** 提供商自定义分组（优先取本地最新保存值，缺省从快照读取） */
   providerGroups: ProviderGroupsSettings | null
+  /** 标签设置（优先本地最新保存值，缺省从快照读取） */
+  tags: TagsSettings | null
 }
 
 /* ─── 跨次启动的记忆键 ───────────────────────── */
@@ -202,6 +204,7 @@ let store: AccountsStore = {
   sorting: null,
   sortBusy: false,
   providerGroups: null,
+  tags: null,
 }
 
 const listeners = new Set<() => void>()

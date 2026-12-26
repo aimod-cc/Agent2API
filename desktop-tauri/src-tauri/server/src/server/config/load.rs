@@ -182,6 +182,7 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
         vision_compat: vision_compat::from_raw(&raw),
         account_sort: account_sort::from_raw(&raw),
         provider_groups: provider_groups::from_raw(&raw),
+        tags: tags::from_raw(&raw),
         model_rules: std::sync::Arc::new(crate::server::core::model_rules::ModelRules::from_raw(&raw)),
         custom_providers: std::sync::Arc::new(crate::server::core::custom_providers::parse_items_from_raw(&raw)),
         log_dir: string_field(&raw, KEY_LOG_DIR),
