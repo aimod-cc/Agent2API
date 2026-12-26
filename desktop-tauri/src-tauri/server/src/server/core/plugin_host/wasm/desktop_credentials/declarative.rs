@@ -671,7 +671,13 @@ mod tests {
     #[test]
     fn reads_json_glob_projected_fields_and_sqlite_readonly() {
         let temp = tempfile::tempdir().expect("tempdir");
-        let dir = temp.path().join(".mytool").join("auth");
+        // macOS 的临时目录位于 /var/folders 下，而 /var 是指向 /private/var 的系统符号链接，
+        // 需先规范化测试根目录再交由严禁祖先符号链接的 regular() 校验。
+        #[cfg(not(windows))]
+        let root = std::fs::canonicalize(temp.path()).expect("canonicalize tempdir");
+        #[cfg(windows)]
+        let root = temp.path().to_path_buf();
+        let dir = root.join(".mytool").join("auth");
         std::fs::create_dir_all(&dir).expect("mkdir");
         std::fs::write(
             dir.join("session-001.json"),
@@ -695,14 +701,14 @@ mod tests {
             }),
             fields: vec!["auth.accessToken".into(), "account.email".into()],
         };
-        let (_, projected) = read_source_at(&json_storage, Some(temp.path())).expect("read json glob");
+        let (_, projected) = read_source_at(&json_storage, Some(&root)).expect("read json glob");
         assert_eq!(
             projected,
             json!({ "auth": { "accessToken": "new" }, "account": { "email": "new@x.com" } })
         );
         assert!(projected["auth"].get("secret").is_none());
 
-        let db_path = temp.path().join(".mytool").join("state.sqlite");
+        let db_path = root.join(".mytool").join("state.sqlite");
         let conn = rusqlite::Connection::open(&db_path).expect("create db");
         conn.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)", []).unwrap();
         conn.execute("INSERT INTO kv (k, v) VALUES ('tok', 'abc'), ('other', 'nope')", []).unwrap();
@@ -718,7 +724,7 @@ mod tests {
             value_column: "v".into(),
             keys: vec!["tok".into()],
         };
-        let (_, sql_data) = read_source_at(&sql_storage, Some(temp.path())).expect("read sqlite");
+        let (_, sql_data) = read_source_at(&sql_storage, Some(&root)).expect("read sqlite");
         assert_eq!(sql_data, json!({ "tok": "abc" }));
     }
 }
