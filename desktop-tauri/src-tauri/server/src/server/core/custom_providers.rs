@@ -333,7 +333,10 @@ pub const BALANCE_SCHEMES: &[&str] = &[
 /// 不参与对话转发的长连接口径（egress 的 read_timeout 是给 SSE 的）。
 const FETCH_MODELS_TIMEOUT_MS: u64 = 15_000;
 const MODEL_UPSTREAM_RESPONSE_MARKER: &str = "\n\n[AGENT2API_MODEL_UPSTREAM_RESPONSE_V1]:";
+/// 失败诊断预览上限及非 2xx 错误响应读取上限（16 KiB），避免错误网页撑爆界面或内存。
 const MAX_MODEL_UPSTREAM_RESPONSE_BYTES: usize = 16 * 1024;
+/// 2xx 模型列表响应读取上限（8 MiB）：与失败诊断预览解耦，避免大型模型清单在 JSON 解析前被截断。
+const MAX_MODEL_LIST_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// 读全量条目（容错：非数组 / 坏条目一律丢弃）。
 ///
@@ -1684,6 +1687,30 @@ async fn fetch_upstream_models_with_params(
     proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
     system_proxy_when_unset: bool,
 ) -> Result<Vec<String>, String> {
+    fetch_upstream_models_with_limits(
+        protocol,
+        base_url,
+        api_key,
+        extra_headers,
+        user_agent_override,
+        proxy,
+        system_proxy_when_unset,
+        MAX_MODEL_LIST_RESPONSE_BYTES,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_upstream_models_with_limits(
+    protocol: &str,
+    base_url: &str,
+    api_key: &str,
+    extra_headers: &Map<String, Value>,
+    user_agent_override: &str,
+    proxy: Option<&crate::server::core::proxies::ResolvedProxy>,
+    system_proxy_when_unset: bool,
+    max_list_bytes: usize,
+) -> Result<Vec<String>, String> {
     let base = base_url.trim_end_matches('/');
     let url = if protocol == PROTOCOL_GEMINI {
         crate::server::core::protocol::gemini::models_list_url(base_url)
@@ -1738,9 +1765,16 @@ async fn fetch_upstream_models_with_params(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let (text, body_truncated, response_complete) = read_bounded_model_response(&mut response).await;
+    let is_ok = response_ok(status);
+    let read_cap = if is_ok {
+        max_list_bytes
+    } else {
+        MAX_MODEL_UPSTREAM_RESPONSE_BYTES
+    };
+    let (text, body_truncated, response_complete) =
+        read_bounded_model_response(&mut response, read_cap).await;
     let is_html = crate::server::core::auth_http::looks_like_html(&content_type, &text);
-    if !response_ok(status) {
+    if !is_ok {
         let excerpt = if is_html {
             String::new()
         } else {
@@ -1767,6 +1801,41 @@ async fn fetch_upstream_models_with_params(
             _ => format!("上游返回 HTTP {status}（请求地址：{url}）{excerpt}"),
         };
         return Err(with_model_upstream_response(&message, &text, status, &content_type, api_key, extra_headers, body_truncated, response_complete));
+    }
+    if !response_complete {
+        let message = format!("读取上游响应中断（请求地址：{url}）");
+        return Err(with_model_upstream_response(
+            &message,
+            &text,
+            status,
+            &content_type,
+            api_key,
+            extra_headers,
+            body_truncated,
+            response_complete,
+        ));
+    }
+    if body_truncated {
+        let message = if is_html {
+            format!(
+                "上游返回了 HTML 网页而非模型列表 JSON（请求地址：{url}）：Base URL 可能缺少或多余 /v1，或请求落到了前端页面"
+            )
+        } else {
+            format!(
+                "上游模型列表响应过大（超过 {} 上限，请求地址：{url}）",
+                format_model_list_limit(max_list_bytes)
+            )
+        };
+        return Err(with_model_upstream_response(
+            &message,
+            &text,
+            status,
+            &content_type,
+            api_key,
+            extra_headers,
+            body_truncated,
+            response_complete,
+        ));
     }
     let payload: Value = match serde_json::from_str(&text) {
         Ok(payload) => payload,
@@ -1804,32 +1873,57 @@ async fn fetch_upstream_models_with_params(
     Ok(ids)
 }
 
+fn format_model_list_limit(max_bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if max_bytes >= MIB && max_bytes % MIB == 0 {
+        format!("{} MB", max_bytes / MIB)
+    } else {
+        format!("{max_bytes} 字节")
+    }
+}
 
-/// Read only enough bytes to diagnose a model request. `Response::text()` would otherwise
-/// buffer an untrusted error page of arbitrary size before the diagnostic's display cap runs.
-async fn read_bounded_model_response(response: &mut reqwest::Response) -> (String, bool, bool) {
-    let read_limit = MAX_MODEL_UPSTREAM_RESPONSE_BYTES + 1;
-    let mut bytes = Vec::with_capacity(read_limit);
+/// Read upstream response bytes up to `max_bytes`.
+/// For 2xx model lists we use a multi-MB cap so valid catalogs can be parsed before
+/// any failure diagnostic is trimmed down to `MAX_MODEL_UPSTREAM_RESPONSE_BYTES`.
+async fn read_bounded_model_response(
+    response: &mut reqwest::Response,
+    max_bytes: usize,
+) -> (String, bool, bool) {
+    let read_limit = max_bytes.saturating_add(1);
+    let mut bytes = Vec::with_capacity(max_bytes.min(64 * 1024));
     let mut truncated = false;
     let mut complete = true;
     while bytes.len() < read_limit {
         let chunk = match response.chunk().await {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
-            Err(_) => { complete = false; break; }
+            Err(_) => {
+                complete = false;
+                break;
+            }
         };
         let take = (read_limit - bytes.len()).min(chunk.len());
         bytes.extend_from_slice(&chunk[..take]);
-        if bytes.len() > MAX_MODEL_UPSTREAM_RESPONSE_BYTES {
+        if bytes.len() > max_bytes {
             truncated = true;
-            bytes.truncate(MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+            bytes.truncate(max_bytes);
             break;
         }
     }
-    while std::str::from_utf8(&bytes).is_err() {
-        bytes.pop();
-    }
-    (String::from_utf8(bytes).unwrap_or_default(), truncated, complete)
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => {
+            let utf8_err = err.utf8_error();
+            let mut bytes = err.into_bytes();
+            if truncated && utf8_err.error_len().is_none() {
+                bytes.truncate(utf8_err.valid_up_to());
+                String::from_utf8(bytes).unwrap_or_default()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+        }
+    };
+    (text, truncated, complete)
 }
 
 /// Preserve the actual failed response separately from the human-readable diagnosis.
@@ -1859,13 +1953,11 @@ fn with_model_upstream_response(
         }
     }
     let truncated = response_truncated || safe_body.len() > MAX_MODEL_UPSTREAM_RESPONSE_BYTES;
-    if truncated {
-        let boundary = safe_body
-            .char_indices()
-            .take_while(|(index, _)| *index <= MAX_MODEL_UPSTREAM_RESPONSE_BYTES)
-            .map(|(index, _)| index)
-            .last()
-            .unwrap_or(0);
+    if safe_body.len() > MAX_MODEL_UPSTREAM_RESPONSE_BYTES {
+        let mut boundary = MAX_MODEL_UPSTREAM_RESPONSE_BYTES;
+        while boundary > 0 && !safe_body.is_char_boundary(boundary) {
+            boundary -= 1;
+        }
         safe_body.truncate(boundary);
     }
     let evidence = json!({
@@ -2513,6 +2605,213 @@ mod model_response_error_tests {
         assert!(body.starts_with(shown));
         assert!(value["truncated"].as_bool().unwrap());
         assert_eq!(value["bodyBytes"], body.len());
+    }
+
+    #[test]
+    fn keeps_exact_cap_without_dropping_last_byte() {
+        let exact = "a".repeat(MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        let (_, exact_value) = evidence(with_model_upstream_response(
+            "upstream failed", &exact, 502, "application/json", "", &Map::new(), true, true,
+        ));
+        assert_eq!(exact_value["body"].as_str().unwrap().len(), MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        assert!(exact_value["truncated"].as_bool().unwrap());
+
+        let over = "b".repeat(MAX_MODEL_UPSTREAM_RESPONSE_BYTES + 100);
+        let (_, over_value) = evidence(with_model_upstream_response(
+            "upstream failed", &over, 502, "application/json", "", &Map::new(), false, true,
+        ));
+        assert_eq!(over_value["body"].as_str().unwrap().len(), MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        assert!(over_value["truncated"].as_bool().unwrap());
+        assert_eq!(over_value["bodyBytes"], over.len());
+    }
+
+    async fn spawn_mock_http_server(
+        head: String,
+        body: Vec<u8>,
+        declared_content_length: Option<usize>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut req_buf = Vec::with_capacity(1024);
+            let mut chunk = [0u8; 1024];
+            loop {
+                match stream.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        req_buf.extend_from_slice(&chunk[..n]);
+                        if req_buf.windows(4).any(|w| w == b"\r\n\r\n") || req_buf.len() >= 8192 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let content_length = declared_content_length.unwrap_or(body.len());
+            let response_head = format!(
+                "{head}\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(response_head.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+            let _ = stream.flush().await;
+            let _ = stream.shutdown().await;
+        });
+        (format!("http://{addr}/v1"), handle)
+    }
+
+    #[tokio::test]
+    async fn parses_large_2xx_model_catalog_beyond_diagnostic_cap() {
+        let padding = "x".repeat(1200);
+        let data: Vec<Value> = (0..50)
+            .map(|i| json!({ "id": format!("model-{i:02}"), "description": padding }))
+            .collect();
+        let body = serde_json::to_vec(&json!({ "object": "list", "data": data })).unwrap();
+        assert!(body.len() > 60_000);
+        let (base_url, server) = spawn_mock_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json".to_string(),
+            body,
+            None,
+        )
+        .await;
+        let ids = fetch_upstream_models_with_params(
+            PROTOCOL_CHAT_COMPLETIONS,
+            &base_url,
+            "sk-test-large",
+            &Map::new(),
+            "",
+            None,
+            false,
+        )
+        .await
+        .expect("large 2xx model catalog should parse cleanly");
+        server.await.unwrap();
+        assert_eq!(ids.len(), 50);
+        assert_eq!(ids[0], "model-00");
+        assert_eq!(ids[49], "model-49");
+    }
+
+    #[tokio::test]
+    async fn caps_invalid_large_2xx_diagnostic_and_redacts_key() {
+        let secret = "sk-redact-me-2xx";
+        let body = format!("{{\"broken\":\"{secret}-{}\"", "z".repeat(32 * 1024));
+        let body_len = body.len();
+        let (base_url, server) = spawn_mock_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json".to_string(),
+            body.into_bytes(),
+            None,
+        )
+        .await;
+        let err = fetch_upstream_models_with_params(
+            PROTOCOL_CHAT_COMPLETIONS,
+            &base_url,
+            secret,
+            &Map::new(),
+            "",
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        let (summary, value) = evidence(err);
+        assert!(summary.contains("上游响应不是合法 JSON"));
+        assert_eq!(value["status"], 200);
+        assert_eq!(value["bodyBytes"], body_len);
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["complete"], true);
+        let shown = value["body"].as_str().unwrap();
+        assert!(shown.len() <= MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        assert!(shown.contains("[已脱敏]"));
+        assert!(!shown.contains(secret));
+    }
+
+    #[tokio::test]
+    async fn caps_non_2xx_error_read_at_16kb() {
+        let body = "E".repeat(40 * 1024);
+        let (base_url, server) = spawn_mock_http_server(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain".to_string(),
+            body.into_bytes(),
+            None,
+        )
+        .await;
+        let err = fetch_upstream_models_with_params(
+            PROTOCOL_CHAT_COMPLETIONS,
+            &base_url,
+            "sk-test-502",
+            &Map::new(),
+            "",
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        let (_, value) = evidence(err);
+        assert_eq!(value["status"], 502);
+        assert_eq!(value["bodyBytes"], MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        assert_eq!(value["body"].as_str().unwrap().len(), MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["complete"], true);
+    }
+
+    #[tokio::test]
+    async fn rejects_2xx_response_exceeding_model_list_limit() {
+        let body = format!("{{\"data\":[{{\"id\":\"{}\"}}]}}", "m".repeat(32 * 1024));
+        let (base_url, server) = spawn_mock_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json".to_string(),
+            body.into_bytes(),
+            None,
+        )
+        .await;
+        let err = fetch_upstream_models_with_limits(
+            PROTOCOL_CHAT_COMPLETIONS,
+            &base_url,
+            "sk-test-limit",
+            &Map::new(),
+            "",
+            None,
+            false,
+            24 * 1024,
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        let (summary, value) = evidence(err);
+        assert!(summary.contains("上游模型列表响应过大"));
+        assert!(summary.contains("24576 字节"));
+        assert_eq!(value["status"], 200);
+        assert_eq!(value["bodyBytes"], 24 * 1024);
+        assert_eq!(value["body"].as_str().unwrap().len(), MAX_MODEL_UPSTREAM_RESPONSE_BYTES);
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["complete"], true);
+    }
+
+    #[tokio::test]
+    async fn reports_incomplete_2xx_response_on_connection_drop() {
+        let body = b"{\"data\":[{\"id\":\"partial".to_vec();
+        let (base_url, server) = spawn_mock_http_server(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json".to_string(),
+            body,
+            Some(40_000),
+        )
+        .await;
+        let err = fetch_upstream_models_with_params(
+            PROTOCOL_CHAT_COMPLETIONS,
+            &base_url,
+            "sk-test-drop",
+            &Map::new(),
+            "",
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        let (summary, value) = evidence(err);
+        assert!(summary.contains("读取上游响应中断"));
+        assert_eq!(value["status"], 200);
+        assert_eq!(value["complete"], false);
     }
 }
 
