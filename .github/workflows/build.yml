@@ -141,75 +141,26 @@ jobs:
           echo "sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
           echo "准备派发构建：版本 $VERSION（ref: $REF, commit: $TARGET_SHA）"
 
-      - name: 强制门禁：等待并确认当前提交的前端产物与后端单元测试全部通过
+      - name: 检出目标版本源码
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.meta.outputs.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: 安装 Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: 容器构建上下文预检
+        run: node scripts/check-docker-context.mjs
+
+      - name: 强制门禁：确认前端产物校验与后端单元测试全部满足（支持无代码改动时安全复用）
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ steps.meta.outputs.sha }}
-        run: |
-          set -euo pipefail
-          REQUIRED_WORKFLOWS=("frontend-artifacts.yml" "rust-tests.yml")
-          echo "→ 检查提交 $TARGET_SHA 的前置质量门禁（${REQUIRED_WORKFLOWS[*]}）…"
-
-          for attempt in $(seq 1 240); do
-            ALL_PASSED=true
-            WAIT_REASONS=()
-
-            for wf in "${REQUIRED_WORKFLOWS[@]}"; do
-              RUNS_JSON="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?head_sha=$TARGET_SHA&per_page=20")"
-
-              # 同一个提交可能被 main 与 beta 各自触发一次；只要该提交已有任意一次
-              # 完整通过记录即视为放行，不再被晚几秒启动的另一条分支重复运行拖慢。
-              PASSED_URL="$(jq -r '
-                [.workflow_runs[] | select(.status == "completed" and .conclusion == "success")]
-                | sort_by(.run_number) | last | .html_url // empty
-              ' <<<"$RUNS_JSON")"
-              if [[ -n "$PASSED_URL" ]]; then
-                continue
-              fi
-
-              # 若尚无通过记录，优先看是否仍有运行中的记录（含排队/执行中）
-              ACTIVE_STATUS="$(jq -r '
-                [.workflow_runs[] | select(.status != "completed")]
-                | sort_by(.run_number) | last | .status // empty
-              ' <<<"$RUNS_JSON")"
-              if [[ -n "$ACTIVE_STATUS" ]]; then
-                ALL_PASSED=false
-                WAIT_REASONS+=("$wf($ACTIVE_STATUS)")
-                continue
-              fi
-
-              # 既无通过也无进行中：看是否尚未触发，或全部已以非成功结束
-              LATEST_DONE="$(jq -c '
-                [.workflow_runs[] | select(.status == "completed")]
-                | sort_by(.run_number) | last // empty
-              ' <<<"$RUNS_JSON")"
-              if [[ -z "$LATEST_DONE" ]]; then
-                if [[ "$attempt" -ge 9 ]]; then
-                  echo "::error::未找到提交 $TARGET_SHA 对应的工作流 $wf 运行记录。请先将发布提交推送到 main 或 beta 分支以触发并通过 CI 校验，再推送版本标签。"
-                  exit 1
-                fi
-                ALL_PASSED=false
-                WAIT_REASONS+=("$wf(等待触发)")
-                continue
-              fi
-
-              CONCLUSION="$(jq -r '.conclusion // ""' <<<"$LATEST_DONE")"
-              HTML_URL="$(jq -r '.html_url' <<<"$LATEST_DONE")"
-              echo "::error::发版门禁拦截：工作流 $wf 在提交 $TARGET_SHA 上未通过（结果: $CONCLUSION），已中止向构建仓库派发打包！详情: $HTML_URL"
-              exit 1
-            done
-
-            if [[ "$ALL_PASSED" == "true" ]]; then
-              echo "✅ 提交 $TARGET_SHA 的前端产物一致性校验（frontend-artifacts）与后端单元测试（rust-tests）全部通过，放行发版派发！"
-              exit 0
-            fi
-
-            echo "⏳ [$attempt/240] 等待前置测试完成: ${WAIT_REASONS[*]}（10 秒后复查）…"
-            sleep 10
-          done
-
-          echo "::error::等待提交 $TARGET_SHA 的前置测试工作流超时（40 分钟），已中止发版派发。"
-          exit 1
+        run: node scripts/release-gate.mjs --repo "$GITHUB_REPOSITORY" --sha "$TARGET_SHA"
 
       - name: 派发到构建仓库
         uses: peter-evans/repository-dispatch@v3

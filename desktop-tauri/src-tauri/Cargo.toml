@@ -235,8 +235,19 @@ debug = false
 
 [profile.release]
 panic = "abort"
-# 保持较优体积优化的同时放开并行编译与 ThinLTO，避免巨型单 crate 把单核和链接时间拖到数十分钟
-codegen-units = 8
-lto = "thin"
+# 40 万行单 crate 下 ThinLTO 在 macOS Intel 上单链接阶段即耗时 14 分钟以上；
+# 关闭跨 crate LTO 并恢复 16 路并行编译单元，配合 opt-level = "s" 与 strip = true
+# 在保持安装包体积紧凑的同时显著压缩云端与本机构建耗时。
+codegen-units = 16
+lto = false
 opt-level = "s"
 strip = true
+
+# 本机快速自测打包档位（npm run tauri:build:fast）：降低优化级别并开启增量编译，
+# 仅用于本机快速出包验证，正式发版仍使用上方 release 档位。
+[profile.release-fast]
+inherits = "release"
+opt-level = 1
+codegen-units = 256
+incremental = true
+strip = false
