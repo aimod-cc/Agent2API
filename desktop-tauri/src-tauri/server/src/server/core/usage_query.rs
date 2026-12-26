@@ -105,13 +105,16 @@ pub fn resolve_batch_targets(
     provider: Option<&str>,
     id: Option<&str>,
 ) -> Result<(Vec<Value>, usize), TargetError> {
-    let snapshot = store.list_accounts();
-    let accounts: Vec<Value> = snapshot
-        .get("accounts")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    resolve_batch_targets_from(&accounts, provider, id)
+    let accounts = take_accounts(store.list_accounts());
+    resolve_batch_targets_from(accounts, provider, id)
+}
+
+/// list_accounts 的结果是独占 JSON；直接取出数组而不是逐条深复制。
+fn take_accounts(mut snapshot: Value) -> Vec<Value> {
+    match snapshot.get_mut("accounts").map(Value::take) {
+        Some(Value::Array(accounts)) => accounts,
+        _ => Vec::new(),
+    }
 }
 
 /// 与 [`resolve_batch_targets`] 同一份口径，只是账号集合由调用方给（**不读库**）。
@@ -121,7 +124,7 @@ pub fn resolve_batch_targets(
 /// 读一遍 —— 同一轮里把这份数据读盘解密两遍，账号多、数据大时这不是小开销。
 /// 走快照入口后只剩一次，判定逻辑仍是同一份实现，两条路径不会漂。
 pub fn resolve_batch_targets_from(
-    accounts: &[Value],
+    accounts: Vec<Value>,
     provider: Option<&str>,
     id: Option<&str>,
 ) -> Result<(Vec<Value>, usize), TargetError> {
@@ -142,9 +145,8 @@ pub fn resolve_batch_targets_from(
     };
     if let Some(id) = id.filter(|value| !value.is_empty()) {
         let found: Vec<Value> = accounts
-            .iter()
+            .into_iter()
             .filter(|account| account.get("id").and_then(Value::as_str) == Some(id))
-            .cloned()
             .collect();
         if found.is_empty() {
             return Err(TargetError { message: "账号不存在".to_string(), status_code: 404 });
@@ -154,9 +156,9 @@ pub fn resolve_batch_targets_from(
     // 目标集合 = 范围内全部**可用**账号（不看 enabled，见函数头）；
     // skipped 记的是范围内不可用的数量，供界面说清「为什么少了几行」
     let (mut targets, mut skipped) = (Vec::new(), 0usize);
-    for account in accounts.iter().filter(|account| in_scope(account)) {
-        if is_available(account) {
-            targets.push(account.clone());
+    for account in accounts.into_iter().filter(|account| in_scope(account)) {
+        if is_available(&account) {
+            targets.push(account);
         } else {
             skipped += 1;
         }
@@ -601,12 +603,7 @@ async fn sweep_due(store: &AccountStore) {
         let now = logging::now_ms();
         // 全量账号快照（不看启用 / 可用）：Token 事实表要覆盖所有配了规则的账号，
         // 包括禁用的 —— 用户重新启用时读数已经在，不用等下一轮刷新才生效
-        let all_accounts: Vec<Value> = blocking_store
-            .list_accounts()
-            .get("accounts")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let all_accounts = take_accounts(blocking_store.list_accounts());
         limiter::refresh(&all_accounts);
         limiter::enforce_disable(&blocking_store, &all_accounts);
         let kinds = limiter::enabled_token_kinds(&all_accounts);
@@ -619,8 +616,9 @@ async fn sweep_due(store: &AccountStore) {
             return None;
         }
         let records = usage_records::cached_snapshot();
-        // 复用上面那份快照，不再整表读一遍账号
-        let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets_from(&all_accounts, None, None) {
+        // 移交上面那份快照，不再整表读一遍账号，也不深复制每个可用账号。
+        // 上面限制器仍读取完整账号集合，调度、配额和过滤语义不变。
+        let candidates: Vec<(Value, i64, i64)> = match resolve_batch_targets_from(all_accounts, None, None) {
             Ok((targets, _skipped)) => targets,
             Err(_) => return None, // 目标集合解析失败（库不可用等）：这一轮什么都不做
         }
@@ -643,13 +641,14 @@ async fn sweep_due(store: &AccountStore) {
     .ok()
     .flatten();
     let Some((candidates, now)) = candidates else { return };
-    let due = schedule::select_due(candidates, now);
-    if due.is_empty() {
-        return;
-    }
-    for account in &due {
-        run::start(&store, account, false, false);
-    }
+    // 到期排序及逐项占位同样含同步数据库读写。延续本轮原有发车顺序，
+    // 但在多线程运行时让这段工作退出异步 worker，避免大量到期账号拖慢流式转发。
+    crate::server::core::blocking::in_place(|| {
+        let due = schedule::select_due(candidates, now);
+        for account in &due {
+            run::start(&store, account, false, false);
+        }
+    });
 }
 
 // ─── 快照（前端 20 秒轮询的读点）─────────────────────────────
@@ -826,7 +825,7 @@ mod tests {
             let (from_store, skipped_store) =
                 resolve_batch_targets(&store, provider, None).expect("store 路径应成功");
             let (from_snapshot, skipped_snapshot) =
-                resolve_batch_targets_from(&snapshot, provider, None).expect("快照路径应成功");
+                resolve_batch_targets_from(snapshot.clone(), provider, None).expect("快照路径应成功");
             assert_eq!(skipped_store, skipped_snapshot, "provider={provider:?} 的 skipped 应一致");
             let ids = |accounts: &[Value]| {
                 let mut ids: Vec<String> = accounts
@@ -841,14 +840,32 @@ mod tests {
 
         // 指定 id 的路径同样要等价
         let (from_store, _) = resolve_batch_targets(&store, None, Some("a2")).expect("store 路径应成功");
-        let (from_snapshot, _) = resolve_batch_targets_from(&snapshot, None, Some("a2")).expect("快照路径应成功");
+        let (from_snapshot, _) = resolve_batch_targets_from(snapshot.clone(), None, Some("a2")).expect("快照路径应成功");
         assert_eq!(from_store.len(), 1);
         assert_eq!(from_snapshot.len(), 1);
         assert_eq!(from_snapshot[0].get("id").and_then(Value::as_str), Some("a2"));
 
         // 不存在的 id 两条路径都要报 404
         assert_eq!(resolve_batch_targets(&store, None, Some("nope")).unwrap_err().status_code, 404);
-        assert_eq!(resolve_batch_targets_from(&snapshot, None, Some("nope")).unwrap_err().status_code, 404);
+        assert_eq!(resolve_batch_targets_from(snapshot.clone(), None, Some("nope")).unwrap_err().status_code, 404);
+    }
+
+    #[test]
+    fn owned_snapshot_preserves_filters_and_moves_payload() {
+        let accounts = vec![
+            json!({"id":"a", "provider":"workbuddy", "available":true, "large":"x".repeat(65536)}),
+            json!({"id":"b", "provider":"workbuddy", "available":false}),
+            json!({"id":"c", "provider":"trae", "available":true}),
+        ];
+        let addr = accounts[0]["large"].as_str().unwrap().as_ptr();
+        let mut snapshot = json!({"accounts": []});
+        snapshot["accounts"] = Value::Array(accounts);
+        let (targets, skipped) = resolve_batch_targets_from(take_accounts(snapshot), Some("workbuddy"), None).unwrap();
+        assert_eq!(skipped, 1);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0]["id"], "a");
+        // 字符串分配原址证明两段快照提取/过滤均移动对象而非深复制。
+        assert_eq!(targets[0]["large"].as_str().unwrap().as_ptr(), addr);
     }
 
     fn seed_account(db: &Db, id: &str, provider: &str) {
