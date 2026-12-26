@@ -32,34 +32,26 @@ pub const MAX_SEARCH_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 /// 视觉分析 MCP 的请求体上限：图片可以内联成 data URI，与图片 MCP 同一口径。
 pub const MAX_VISION_REQUEST_BYTES: usize = super::image_input::MAX_REQUEST_BYTES;
 
-fn base_url(headers: &HeaderMap, state: &ServerState) -> String {
+/// 运行时端点均直接挂在网关面，请求 Host 已经是客户端访问的入口地址（直连带端口、
+/// 经反代则可能省略标准端口或映射外部端口），因此直接沿用请求 Host，绝不因分端口
+/// 部署（`panel_port`）而强行替换成内部网关端口；仅在 Host 缺失时回落到本机回环。
+fn base_url(headers: &HeaderMap, port: u16) -> String {
     let host = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
+        .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("127.0.0.1:{}", state.port));
-    let host = if state.panel_port.is_some() { with_port(&host, state.port) } else { host };
+        .unwrap_or_else(|| format!("127.0.0.1:{port}"));
     let scheme = headers
         .get("x-forwarded-proto")
         .and_then(|value| value.to_str().ok())
-        .filter(|value| *value == "https")
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| value.eq_ignore_ascii_case("https"))
+        .map(|_| "https")
         .unwrap_or("http");
     format!("{scheme}://{host}")
-}
-
-fn with_port(host: &str, port: u16) -> String {
-    if let Some(stripped) = host.strip_prefix('[') {
-        if let Some(end) = stripped.find(']') {
-            return format!("[{}]:{port}", &stripped[..end]);
-        }
-    }
-    match host.rsplit_once(':') {
-        Some((name, tail)) if !name.is_empty() && tail.chars().all(|ch| ch.is_ascii_digit()) => {
-            format!("{name}:{port}")
-        }
-        _ => format!("{host}:{port}"),
-    }
 }
 
 fn unauthorized() -> Response {
@@ -115,7 +107,7 @@ pub async fn skill_metadata(State(state): State<ServerState>, headers: HeaderMap
     if !tool_services::is_enabled(tool_services::WEB_SEARCH_SERVICE_ID, "skill") {
         return skill_disabled();
     }
-    let base = base_url(&headers, &state);
+    let base = base_url(&headers, state.port);
     json_response(
         StatusCode::OK,
         json!({
@@ -208,7 +200,7 @@ pub async fn api_metadata(State(state): State<ServerState>, headers: HeaderMap) 
     if !tool_services::is_enabled(tool_services::WEB_SEARCH_SERVICE_ID, "api") {
         return api_disabled();
     }
-    let base = base_url(&headers, &state);
+    let base = base_url(&headers, state.port);
     json_response(
         StatusCode::OK,
         json!({
@@ -294,7 +286,7 @@ async fn mcp_post(state: &ServerState, headers: HeaderMap, body: Bytes, kind: Mc
     let source = if kind == McpServerKind::ImageGeneration {
         crate::server::request_stats::RequestSource { client: "image-generation".into(), ..access.source }
     } else { access.source };
-    let context = McpRequestContext { base_url: base_url(&headers, state), store: state.store().clone(),
+    let context = McpRequestContext { base_url: base_url(&headers, state.port), store: state.store().clone(),
         scope: access.scope, key_source: access.key_source, state: state.clone(), source, owner };
     let response = match tool_services::mcp_dispatch(&payload, kind, &context).await {
         Some(response) => json_response(StatusCode::OK, response),
@@ -362,4 +354,41 @@ pub async fn mcp_unsupported() -> Response {
 /// 便于测试与文档引用：错误码 → HTTP 状态
 pub fn status_for(code: SearchErrorCode) -> u16 {
     code.http_status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn base_url_preserves_reverse_proxy_host_without_injecting_gateway_port() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("api.example.com"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert_eq!(base_url(&headers, 3065), "https://api.example.com");
+
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("HTTPS, http"));
+        assert_eq!(base_url(&headers, 3065), "https://api.example.com");
+
+        headers.insert(header::HOST, HeaderValue::from_static("api.example.com:8443"));
+        assert_eq!(base_url(&headers, 3065), "https://api.example.com:8443");
+    }
+
+    #[test]
+    fn base_url_preserves_direct_host_and_falls_back_when_missing() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("192.168.1.10:3065"));
+        assert_eq!(base_url(&headers, 3065), "http://192.168.1.10:3065");
+
+        headers.insert(header::HOST, HeaderValue::from_static("[::1]:3065"));
+        assert_eq!(base_url(&headers, 3065), "http://[::1]:3065");
+
+        let empty = HeaderMap::new();
+        assert_eq!(base_url(&empty, 3065), "http://127.0.0.1:3065");
+
+        let mut blank = HeaderMap::new();
+        blank.insert(header::HOST, HeaderValue::from_static("   "));
+        assert_eq!(base_url(&blank, 3065), "http://127.0.0.1:3065");
+    }
 }
