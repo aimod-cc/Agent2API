@@ -32,6 +32,7 @@ use super::parallel_exec::{
 };
 use super::payload::ProviderContext;
 use super::provider_loop::{attach_slot, model_of};
+use super::rotate::ParallelCandidate;
 use super::usage::AttemptDetail;
 use super::{account_label, rotate, ForwardOutcome, InFlightGuard, RouteTarget, UpstreamService};
 
@@ -92,8 +93,7 @@ pub(super) async fn try_forward_parallel<'a>(
     )
     .await;
 
-    let usable_count = count_spread_capacity(&initial_plan.candidates, parallel.spread_mode);
-    if usable_count < 2 {
+    if !has_two_usable_candidates(service, &initial_plan.candidates, parallel.spread_mode) {
         return Ok(None);
     }
 
@@ -755,7 +755,7 @@ fn extract_branch_attempt(
 }
 
 /// 评估在给定分布策略下最多能同时并发多少路。
-fn count_spread_capacity(candidates: &[RouteTarget], spread: ParallelSpreadMode) -> usize {
+fn count_spread_capacity(candidates: &[ParallelCandidate], spread: ParallelSpreadMode) -> usize {
     match spread {
         ParallelSpreadMode::CrossProviderOnly => {
             let providers: HashSet<&str> = candidates.iter().map(|c| c.provider.as_str()).collect();
@@ -765,10 +765,39 @@ fn count_spread_capacity(candidates: &[RouteTarget], spread: ParallelSpreadMode)
     }
 }
 
+/// 在启用并行前保留“至少两条仍有凭证的候选”的原有串行回退条件。
+/// 只验证达到门槛所需的账号，不提前构造完整会话或轮转代理。
+fn has_two_usable_candidates(
+    service: &UpstreamService,
+    candidates: &[ParallelCandidate],
+    spread: ParallelSpreadMode,
+) -> bool {
+    if count_spread_capacity(candidates, spread) < 2 {
+        return false;
+    }
+    crate::server::core::blocking::in_place(|| {
+        let mut usable = 0;
+        let mut providers = HashSet::new();
+        for candidate in candidates {
+            if spread == ParallelSpreadMode::CrossProviderOnly && providers.contains(&candidate.provider) {
+                continue;
+            }
+            if service.store.has_route_credentials(&candidate.account_id) {
+                providers.insert(candidate.provider.clone());
+                usable += 1;
+                if usable >= 2 {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
 /// 按候选分布策略挑出下一个候选并原子占住账号并发连接额度。
 fn pick_and_bind_candidate(
     service: &UpstreamService,
-    candidates: &[RouteTarget],
+    candidates: &[ParallelCandidate],
     spread: ParallelSpreadMode,
     in_flight_keys: &HashSet<String>,
     tried_keys: &[String],
@@ -783,65 +812,57 @@ fn pick_and_bind_candidate(
         in_flight_providers,
         excluded_providers,
     );
-    for target in ordered {
-        let limit = target
-            .account
-            .as_ref()
-            .map(crate::server::core::routing::max_concurrent_of)
-            .unwrap_or(0);
-        let rpm_limit = target
-            .account
-            .as_ref()
-            .map(crate::server::core::routing::max_rpm_of)
-            .unwrap_or(0);
+    for candidate in ordered {
+        let limit = crate::server::core::routing::max_concurrent_of(&candidate.account);
+        let rpm_limit = crate::server::core::routing::max_rpm_of(&candidate.account);
         let mut conn = ConnectionGuard::new(service.connections());
-        if conn.try_rebind(target.account_id.clone(), limit) {
-            let rpm_ok = match target.account_id.as_deref() {
-                Some(id) if rpm_limit > 0 => service.rate_limiter().try_acquire(id, rpm_limit).is_ok(),
-                _ => true,
-            };
-            if rpm_ok {
-                return Some((target, conn));
-            }
-            conn.rebind(None);
+        if !conn.try_rebind(Some(candidate.account_id.clone()), limit) {
+            continue;
+        }
+        // 只为有连接额度的候选解析当前会话/代理。若快照过期，Drop 归还连接，
+        // 且尚未消耗 RPM 或补位预算，继续按原排序找下一位。
+        let Some(target) = candidate.materialize(service) else {
+            continue;
+        };
+        if service.rate_limiter().try_acquire(&candidate.account_id, rpm_limit).is_ok() {
+            return Some((target, conn));
         }
     }
     None
 }
 
 /// 纯函数：根据分布策略与当前排除状态排好候选优先顺序。
-fn order_candidates_by_spread(
-    candidates: &[RouteTarget],
+fn order_candidates_by_spread<'a>(
+    candidates: &'a [ParallelCandidate],
     spread: ParallelSpreadMode,
     in_flight_keys: &HashSet<String>,
     tried_keys: &[String],
     in_flight_providers: &HashSet<String>,
     excluded_providers: &HashSet<String>,
-) -> Vec<RouteTarget> {
-    let base: Vec<&RouteTarget> = candidates
+) -> Vec<&'a ParallelCandidate> {
+    let base: Vec<&ParallelCandidate> = candidates
         .iter()
-        .filter(|target| {
-            let key = target.attempt_key().unwrap_or_default();
-            !excluded_providers.contains(&target.provider)
-                && (key.is_empty() || (!in_flight_keys.contains(&key) && !tried_keys.iter().any(|t| t == &key)))
+        .filter(|candidate| {
+            let key = &candidate.attempt_key;
+            !excluded_providers.contains(&candidate.provider)
+                && (key.is_empty() || (!in_flight_keys.contains(key) && !tried_keys.iter().any(|t| t == key)))
         })
         .collect();
 
     match spread {
-        ParallelSpreadMode::QueueOrder => base.into_iter().cloned().collect(),
+        ParallelSpreadMode::QueueOrder => base,
         ParallelSpreadMode::CrossProviderOnly => base
             .into_iter()
-            .filter(|target| !in_flight_providers.contains(&target.provider))
-            .cloned()
+            .filter(|candidate| !in_flight_providers.contains(&candidate.provider))
             .collect(),
         ParallelSpreadMode::PreferCrossProvider => {
             let mut primary = Vec::new();
             let mut secondary = Vec::new();
-            for target in base {
-                if !in_flight_providers.contains(&target.provider) {
-                    primary.push(target.clone());
+            for candidate in base {
+                if !in_flight_providers.contains(&candidate.provider) {
+                    primary.push(candidate);
                 } else {
-                    secondary.push(target.clone());
+                    secondary.push(candidate);
                 }
             }
             primary.extend(secondary);
@@ -865,16 +886,8 @@ fn failure_priority(error: &GatewayError) -> i32 {
 mod tests {
     use super::*;
 
-    fn mock_target(id: &str, provider: &str) -> RouteTarget {
-        RouteTarget {
-            provider: provider.into(),
-            account_id: Some(id.into()),
-            account: Some(json!({ "id": id, "provider": provider })),
-            proxy: None,
-            priority: None,
-            proxy_notice: None,
-            decision: None,
-        }
+    fn mock_target(id: &str, provider: &str) -> ParallelCandidate {
+        ParallelCandidate::new(json!({ "id": id, "provider": provider }), id.into(), Arc::new(json!({})))
     }
 
     #[test]
@@ -894,7 +907,7 @@ mod tests {
             &in_flight_providers,
             &HashSet::new(),
         );
-        let ids: Vec<&str> = ordered.iter().filter_map(|t| t.account_id.as_deref()).collect();
+        let ids: Vec<&str> = ordered.iter().map(|t| t.account_id.as_str()).collect();
         assert_eq!(ids, vec!["wb-2", "tr-1"]);
     }
 
@@ -915,7 +928,7 @@ mod tests {
             &in_flight_providers,
             &HashSet::new(),
         );
-        let ids: Vec<&str> = ordered.iter().filter_map(|t| t.account_id.as_deref()).collect();
+        let ids: Vec<&str> = ordered.iter().map(|t| t.account_id.as_str()).collect();
         assert_eq!(ids, vec!["tr-1", "wb-2"]);
     }
 
@@ -936,7 +949,58 @@ mod tests {
             &in_flight_providers,
             &HashSet::new(),
         );
-        let ids: Vec<&str> = ordered.iter().filter_map(|t| t.account_id.as_deref()).collect();
+        let ids: Vec<&str> = ordered.iter().map(|t| t.account_id.as_str()).collect();
         assert_eq!(ids, vec!["tr-1"]);
+    }
+
+    #[test]
+    fn thousands_of_candidates_are_ordered_by_reference_and_keep_attempt_keys() {
+        let decision = Arc::new(json!({"ordered": [{"id": "first"}]}));
+        let candidates: Vec<_> = (0..5000).map(|i| {
+            let id = format!("account-{i}");
+            let provider = if i == 4999 { "trae" } else { "workbuddy" };
+            ParallelCandidate::new(
+                json!({"id": id, "provider": provider, "routingCandidateId": format!("member-{i}\0{id}")}),
+                id, decision.clone(),
+            )
+        }).collect();
+        let ordered = order_candidates_by_spread(
+            &candidates, ParallelSpreadMode::PreferCrossProvider,
+            &HashSet::from([candidates[0].attempt_key.clone()]),
+            &[candidates[1].attempt_key.clone()],
+            &HashSet::from(["workbuddy".to_string()]), &HashSet::new(),
+        );
+        assert_eq!(ordered.len(), 4998);
+        assert!(std::ptr::eq(ordered[0], &candidates[4999]));
+        assert!(std::ptr::eq(ordered[1], &candidates[2]));
+        assert!(std::ptr::eq(ordered[4997], &candidates[4998]));
+        assert_eq!(Arc::strong_count(&decision), 5001);
+    }
+
+    #[test]
+    fn stale_candidate_is_skipped_without_consuming_connection_or_rpm() {
+        use crate::server::core::auth::AuthService;
+        let (_dir, store, id) = crate::server::db::test_temp::store_with_account("parallel-stale");
+        let service = UpstreamService::new(store.clone(), AuthService::for_store(store));
+        let decision = Arc::new(json!({"orderedTotal": 2, "picked": "original"}));
+        let candidates = vec![
+            ParallelCandidate::new(json!({"id": "missing", "provider": "workbuddy", "maxRpm": 1}),
+                "missing".into(), decision.clone()),
+            ParallelCandidate::new(json!({"id": id, "provider": "workbuddy", "maxRpm": 1}),
+                id.clone(), decision.clone()),
+        ];
+        assert!(!has_two_usable_candidates(&service, &candidates, ParallelSpreadMode::QueueOrder));
+        let (target, connection) = pick_and_bind_candidate(
+            &service, &candidates, ParallelSpreadMode::QueueOrder, &HashSet::new(), &[],
+            &HashSet::new(), &HashSet::new(),
+        ).expect("失效快照后应继续选择可用账号");
+        assert_eq!(target.account_id.as_deref(), Some(id.as_str()));
+        assert_eq!(target.decision.as_ref().unwrap()["picked"], id.as_str());
+        assert_eq!(decision["picked"], "original");
+        assert_eq!(service.rate_limiter().used_snapshot().get("missing"), None);
+        assert_eq!(service.rate_limiter().used_snapshot().get(&id), Some(&1));
+        assert_eq!(service.connections().snapshot(), vec![(id, 1)]);
+        drop(connection);
+        assert!(service.connections().snapshot().is_empty());
     }
 }
