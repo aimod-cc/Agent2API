@@ -684,6 +684,12 @@ impl AccountStore {
         })
     }
 
+    /// 并行选路只判定账号是否仍存在且有凭证，不构造会话、不消耗代理轮换游标。
+    /// 本判据与 get_session_by_id 相同，真正发车时仍需再次校验。
+    pub(crate) fn has_route_credentials(&self, id: &str) -> bool {
+        self.read_record(id).is_some_and(|record| record.has_credentials())
+    }
+
     /// 指定账号的完整会话形态（Node 版 getSessionById）；不存在/无凭证时 None
     ///
     /// 代理走 `resolve_account_proxy_rotating`：转发的每一次选路都从这里取出口，

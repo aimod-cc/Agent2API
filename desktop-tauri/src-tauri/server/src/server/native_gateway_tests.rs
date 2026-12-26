@@ -16,6 +16,7 @@ struct Reply {
     content_type: &'static str,
     body: String,
     fragmented: bool,
+    delay_ms: u64,
 }
 
 impl Reply {
@@ -25,6 +26,7 @@ impl Reply {
             content_type: "application/json",
             body: body.to_string(),
             fragmented: false,
+            delay_ms: 0,
         }
     }
     fn sse(body: String) -> Self {
@@ -33,8 +35,14 @@ impl Reply {
             content_type: "text/event-stream",
             body,
             fragmented: true,
+            delay_ms: 0,
         }
     }
+    fn delayed(mut self, delay_ms: u64) -> Self {
+        self.delay_ms = delay_ms;
+        self
+    }
+
     fn failure(status: u16, body: Value) -> Self {
         Self {
             status,
@@ -78,6 +86,9 @@ impl Mock {
                     let reply = queue.lock().unwrap().pop_front().unwrap_or_else(|| {
                         Reply::failure(500, json!({"error":{"message":"unexpected request"}}))
                     });
+                    if reply.delay_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(reply.delay_ms)).await;
+                    }
                     let body = if reply.fragmented {
                         let chunks: Vec<_> = reply
                             .body
@@ -352,6 +363,95 @@ fn native_gateway_regression_matrix() {
             cases::run(&harness).await;
         });
     });
+}
+
+#[test]
+fn parallel_hedge_keeps_timeout_replay_failure_refill_and_winner_cancellation() {
+    crate::test_support::isolated(
+        concat!(module_path!(), "::parallel_hedge_keeps_timeout_replay_failure_refill_and_winner_cancellation"),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let h = Harness::new();
+                let mock = Mock::new().await;
+                let model = "parallel-lazy-candidate-test";
+                let providers = ["custom-parallel-alpha", "custom-parallel-beta"];
+                for provider in providers {
+                    h.provider(
+                        provider, "chat_completions", &mock,
+                        json!([{"id": model, "enabled": true}]), json!([]),
+                    );
+                }
+                let key = "key-parallel-lazy-test";
+                h.key(key, &providers, &[model]);
+                use config::parallel_policy::{self, ParallelSettings, ParallelSpreadMode, ParallelTriggerMode};
+                let before = parallel_policy::snapshot();
+                let settings = ParallelSettings {
+                    enabled: true,
+                    concurrency: 2,
+                    refill_attempts: 2,
+                    refill_interval_seconds: 0,
+                    trigger_mode: ParallelTriggerMode::Hedged,
+                    hedge_delay_seconds: 1,
+                    spread_mode: ParallelSpreadMode::CrossProviderOnly,
+                    enabled_targets: vec![format!("model:{model}")],
+                    ..Default::default()
+                };
+                // The normal save path refreshes the derived parallel policy; a raw field write
+                // alone would not activate it in an existing runtime snapshot.
+                let saved = parallel_policy::save(settings, &parallel_policy::revision(&before))
+                    .expect("test parallel policy must be applied");
+                assert!(saved.settings.resolve_for(None, model).is_some());
+
+                let reply = |content: &str| Reply::sse(format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"id":"chat_parallel_test","object":"chat.completion.chunk","model":model,
+                        "choices":[{"index":0,"delta":{"content":content},"finish_reason":null}]}),
+                    json!({"id":"chat_parallel_test","object":"chat.completion.chunk","model":model,
+                        "choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                        "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}})
+                ));
+                let request = || json!({
+                    "model": model, "stream": true,
+                    "messages": [{"role": "user", "content": "hello"}]
+                });
+                let trace = || {
+                    let row = h.rows().into_iter().find(|row| row["model"] == model && row["status"] == 200)
+                        .expect("成功请求应已记录");
+                    h.state.request_stats().routing_trace_request(row["id"].as_str().unwrap(), None).unwrap()
+                };
+
+                // 首路延迟，超时阈值之后第二路胜出；输掉的原始分支不是失败。
+                mock.push(reply("slow-original").delayed(4000));
+                mock.push(reply("hedge-winner"));
+                let (status, _, body) = h.call("/v1/chat/completions", key, request()).await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+                assert!(String::from_utf8_lossy(&body).contains("hedge-winner"), "{}", String::from_utf8_lossy(&body));
+                assert_eq!(mock.count(), 2);
+                let hedge = trace();
+                assert_eq!(hedge["route"]["parallel"]["winnerBatch"], "超时补发", "{hedge}");
+                assert_eq!(hedge["route"]["parallel"]["attemptsStarted"], 2);
+                assert_eq!(hedge["route"]["parallel"]["cancelledCount"], 1);
+                assert_eq!(hedge["route"]["parallel"]["failedCount"], 0);
+                assert!(h.state.upstream().connections().snapshot().is_empty());
+
+                // 首路在超时前明确失败，立即补位而不是等计时器，也不算被取消。
+                mock.push(Reply::failure(429, json!({
+                    "error": {"type": "rate_limit_error", "message": "rate limited"}
+                })));
+                mock.push(reply("refill-winner"));
+                let (status, _, body) = h.call("/v1/chat/completions", key, request()).await;
+                assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+                assert!(String::from_utf8_lossy(&body).contains("refill-winner"), "{}", String::from_utf8_lossy(&body));
+                assert_eq!(mock.count(), 4);
+                let refill = trace();
+                assert_eq!(refill["route"]["parallel"]["winnerBatch"], "补位 #1", "{refill}");
+                assert_eq!(refill["route"]["parallel"]["attemptsStarted"], 2);
+                assert_eq!(refill["route"]["parallel"]["failedCount"], 1);
+                assert_eq!(refill["route"]["parallel"]["cancelledCount"], 0);
+                assert!(h.state.upstream().connections().snapshot().is_empty());
+            });
+        },
+    );
 }
 
 #[test]
