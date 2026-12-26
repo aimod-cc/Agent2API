@@ -12,6 +12,7 @@ mod dsh_config;
 mod edit;
 mod gemini;
 mod hermes;
+mod hermes_models;
 mod kimi;
 mod opencode;
 mod readonly;

@@ -14,7 +14,14 @@ use super::super::{
     files::{self, Change},
     validate, Model, Profile,
 };
-use super::{gemini, native_entry, native_id, remove, set};
+use super::{
+    gemini,
+    hermes_models::{
+        collect_model_ids, collect_route_keys, normalize_route_model, provider_matches_route,
+        route_alias_ids,
+    },
+    native_entry, native_id, remove, set,
+};
 
 const STANDALONE_CUSTOM_ID: &str = "custom";
 const CUSTOM_PROVIDER_PREFIX: &str = "custom:";
@@ -25,14 +32,6 @@ fn custom_selector(route: &str) -> String {
     } else {
         format!("{CUSTOM_PROVIDER_PREFIX}{route}")
     }
-}
-
-fn provider_matches_route(active_provider: &str, route: &str) -> bool {
-    let trimmed = active_provider.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    trimmed == route || trimmed.strip_prefix(CUSTOM_PROVIDER_PREFIX) == Some(route)
 }
 
 fn api_mode_of(protocol: &str) -> Option<&'static str> {
@@ -244,10 +243,12 @@ fn parse_provider_entry(
     key: &str,
     entry: &Value,
     env_text: &str,
+    root_value: &Value,
     model_section: &Value,
     active_provider: &str,
     active_model: &str,
     active_base_url: &str,
+    known_routes: &HashSet<String>,
 ) -> Option<Profile> {
     let fields = entry.as_object()?;
     let base_url = first_str(fields, &["base_url", "url", "api", "baseUrl"]);
@@ -268,16 +269,31 @@ fn parse_provider_entry(
         .or_else(|| fields.get("contextLength"))
         .and_then(Value::as_u64);
     profile.models = read_models(fields.get("models"), provider_context);
+    let native_model_ids = collect_model_ids(&profile.models, None);
+
+    for alias_id in route_alias_ids(root_value, key, active_provider, known_routes) {
+        if !profile.models.iter().any(|m| m.id == alias_id) {
+            profile.models.push(Model {
+                id: alias_id,
+                ..Default::default()
+            });
+        }
+    }
 
     let entry_model = first_str(fields, &["model", "default_model", "defaultModel"]);
-    let is_active = provider_matches_route(active_provider, key)
+    let matches_selector = provider_matches_route(active_provider, key);
+    let is_active = matches_selector
         || (active_provider == STANDALONE_CUSTOM_ID
             && !active_base_url.is_empty()
             && normalize_url(active_base_url) == normalize_url(base_url));
     if is_active && !active_model.is_empty() {
-        profile.model = active_model.to_string();
+        profile.model = if matches_selector {
+            normalize_route_model(active_model, key, &native_model_ids)
+        } else {
+            active_model.to_string()
+        };
     } else if !entry_model.is_empty() {
-        profile.model = entry_model.to_string();
+        profile.model = normalize_route_model(entry_model, key, &native_model_ids);
     } else if let Some(first) = profile.models.first() {
         profile.model = first.id.clone();
     }
@@ -309,6 +325,7 @@ pub fn read(path: &Path, value: &Value) -> Result<Vec<Profile>, String> {
     let model_section = value.get("model").cloned().unwrap_or(Value::Null);
     let (active_provider, active_model, active_base_url, active_api_mode, active_context) =
         read_model_section(value);
+    let known_routes = collect_route_keys(value);
 
     let mut profiles = Vec::new();
     let mut seen_keys = HashSet::new();
@@ -319,10 +336,12 @@ pub fn read(path: &Path, value: &Value) -> Result<Vec<Profile>, String> {
                 key,
                 entry,
                 &env_text,
+                value,
                 &model_section,
                 &active_provider,
                 &active_model,
                 &active_base_url,
+                &known_routes,
             ) {
                 seen_keys.insert(key.clone());
                 profiles.push(profile);
@@ -341,10 +360,12 @@ pub fn read(path: &Path, value: &Value) -> Result<Vec<Profile>, String> {
                     key,
                     entry,
                     &env_text,
+                    value,
                     &model_section,
                     &active_provider,
                     &active_model,
                     &active_base_url,
+                    &known_routes,
                 ) {
                     seen_keys.insert(key.clone());
                     profiles.push(profile);
@@ -369,10 +390,12 @@ pub fn read(path: &Path, value: &Value) -> Result<Vec<Profile>, String> {
                     &key,
                     entry,
                     &env_text,
+                    value,
                     &model_section,
                     &active_provider,
                     &active_model,
                     &active_base_url,
+                    &known_routes,
                 ) {
                     seen_keys.insert(key);
                     profiles.push(profile);
@@ -570,6 +593,36 @@ pub fn write(
         .and_then(|providers| providers.get(route.as_str()));
     let mut entry = native_entry(existing, &profile.native.entry)?;
 
+    let (active_provider, _, _, _, _) = read_model_section(value);
+    let mut known_routes = collect_route_keys(value);
+    known_routes.insert(route.clone());
+    let alias_ids: HashSet<String> =
+        route_alias_ids(value, &route, &active_provider, &known_routes)
+            .into_iter()
+            .collect();
+    let existing_native_ids = collect_model_ids(&[], entry.get("models"));
+    let filtered_models: Vec<Model> = profile
+        .models
+        .iter()
+        .filter(|model| {
+            let id = model.id.trim();
+            !alias_ids.contains(id) || existing_native_ids.contains(id)
+        })
+        .cloned()
+        .collect();
+    let candidate_native_ids = collect_model_ids(&filtered_models, entry.get("models"));
+    let default_model = normalize_route_model(&default_model, &route, &candidate_native_ids);
+    let default_context = default_context_of(profile, &default_model).or_else(|| {
+        entry
+            .get("models")
+            .and_then(|models| models.get(&default_model))
+            .and_then(|meta| {
+                meta.get("context_length")
+                    .or_else(|| meta.get("contextLength"))
+                    .and_then(Value::as_u64)
+            })
+    });
+
     let display = profile.name.trim();
     if !display.is_empty() && display != route {
         set(&mut entry, &["name"], json!(display))?;
@@ -585,8 +638,8 @@ pub fn write(
         set(&mut entry, &["model"], json!(&default_model))?;
         remove(&mut entry, &["default_model"]);
     }
-    if !profile.models.is_empty() {
-        let models = model_entries(&profile.models, entry.get("models"))?;
+    if !filtered_models.is_empty() {
+        let models = model_entries(&filtered_models, entry.get("models"))?;
         set(&mut entry, &["models"], models)?;
     }
     if let Some(ctx) = default_context {

@@ -78,7 +78,12 @@ impl AutoCheckin {
             let due = times::retry_due_providers(current, beijing::now(), &today);
             providers.retain(|provider| due.contains(provider));
         }
-        if providers.is_empty() {
+        if providers.is_empty()
+            && !(source == "manual"
+                && schedule_id.is_none()
+                && only.is_none()
+                && retry_round.is_none())
+        {
             return None;
         }
         let fired_scope = providers.clone();
