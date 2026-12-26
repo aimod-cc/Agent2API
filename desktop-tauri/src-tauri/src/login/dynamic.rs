@@ -8,10 +8,10 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use super::{
-    clear_active_login, emit_login_progress, emit_login_progress_detail, kuku_cookie_snapshot,
-    kuku_log_bduss_candidates, kuku_login_url, login_is_current, login_is_current_for,
-    login_window_label, open_in_browser, poll_once, read_window_cookies, result, task_gone,
-    LoginTarget, PollOutcome,
+    clear_active_login, emit_login_progress, emit_login_progress_detail, is_social_identity_host,
+    kuku_cookie_snapshot, kuku_log_bduss_candidates, kuku_login_url, login_is_current,
+    login_is_current_for, login_window_label, open_in_browser, poll_once, read_window_cookies,
+    result, social_restore_script, task_gone, LoginTarget, PollOutcome,
 };
 use crate::login_profile::LoginProfile;
 
@@ -29,6 +29,63 @@ pub(super) struct DynamicNavigation {
     /// 只接受**带显式端口的回环主机**，且必须由插件在 `allowedHosts` 里
     /// 明确申报，不放宽任何非回环地址。
     loopback_pages: Vec<(String, u16)>,
+    allow_https_popups: bool,
+    direct_loopback_callback: bool,
+    social_restore: bool,
+}
+
+/// 读取插件在 `started.login_ui.<key>` 或顶层 `started.<key>` 声明的可选布尔值。
+fn login_ui_bool(started: &Value, key: &str) -> Option<bool> {
+    started
+        .get("login_ui")
+        .and_then(|ui| ui.get(key))
+        .and_then(Value::as_bool)
+        .or_else(|| started.get(key).and_then(Value::as_bool))
+}
+
+/// 专用 Cookie 捕获窗口受宿主机安全策略硬锁定，禁止被插件声明放宽导航或弹窗规则。
+fn is_restricted_cookie_provider(provider: &str) -> bool {
+    matches!(provider, "kuku" | "dumate" | "doubaowork" | "deepseek-web")
+        || crate::server::core::providers::monkeycode::Region::from_provider_id(provider).is_some()
+}
+
+/// 解析插件在 `started.callbackUrls` / `started.callbacks` 显式申报的回调地址列表。
+/// 返回 `Ok(None)` 表示插件未显式申报，可按兼容逻辑回退；`Ok(Some(vec![]))` 表示显式申报为空。
+fn parse_declared_callbacks(started: &Value) -> Result<Option<Vec<url::Url>>, String> {
+    let raw = match started.get("callbackUrls").filter(|value| !value.is_null()) {
+        Some(value) => Some(value),
+        None => started.get("callbacks").filter(|value| !value.is_null()),
+    };
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let items = raw
+        .as_array()
+        .filter(|items| items.len() <= 16)
+        .ok_or_else(|| "登录回调地址列表格式无效".to_string())?;
+    let mut parsed = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| "登录回调地址格式无效".to_string())?;
+        if text.chars().any(|ch| ch <= '\u{20}' || ch == '\u{7f}') {
+            return Err("登录回调地址包含无效字符".to_string());
+        }
+        let url = url::Url::parse(text).map_err(|_| "登录回调地址无效".to_string())?;
+        if matches!(url.scheme(), "file" | "javascript" | "data" | "about" | "blob") {
+            return Err("登录回调地址使用了不允许的协议".to_string());
+        }
+        if url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+            return Err("登录回调地址无效或包含用户信息".to_string());
+        }
+        if url.scheme() == "http" && !url.host_str().is_some_and(is_loopback_host) {
+            return Err("HTTP 登录回调地址仅允许本机回环主机".to_string());
+        }
+        parsed.push(url);
+    }
+    Ok(Some(parsed))
 }
 
 /// `127.0.0.1:1234` / `localhost:1234` / `[::1]:1234` → (host, port)。
@@ -74,6 +131,11 @@ impl DynamicNavigation {
             hosts.push(host);
         }
         let mut callbacks = crate::script_login::loopback_targets(started)?;
+        let declared_callbacks = parse_declared_callbacks(started)?;
+        let has_declared_callbacks = declared_callbacks.is_some();
+        if let Some(declared) = declared_callbacks {
+            callbacks.extend(declared);
+        }
         let mut capture = |key: &str, value: &str| {
             if matches!(key, "redirect_uri" | "redirect" | "redirect_url" | "callback_url"
                 | "auth_callback_url" | "navigate_uri" | "return_url") {
@@ -91,11 +153,52 @@ impl DynamicNavigation {
         }
         if started.get("captureCallback").and_then(Value::as_bool) == Some(false) {
             callbacks.clear();
-        } else if provider == "raccoon" {
+        } else if !has_declared_callbacks && provider == "raccoon" {
             callbacks.push(url::Url::parse("office-raccoon://auth/callback")
                 .map_err(|_| "小浣熊固定回调地址无效")?);
         }
-        Ok(Self { hosts, callbacks, loopback_pages })
+        let restricted = is_restricted_cookie_provider(provider);
+        let allow_https_popups = !restricted
+            && login_ui_bool(started, "allowHttpsPopups").unwrap_or(provider == "officeace");
+        let direct_loopback_callback = !restricted
+            && login_ui_bool(started, "directLoopbackCallback").unwrap_or(provider == "codearts");
+        let social_restore = provider == "workbuddy-intl"
+            && login_ui_bool(started, "socialRestore").unwrap_or(false);
+        Ok(Self {
+            hosts,
+            callbacks,
+            loopback_pages,
+            allow_https_popups,
+            direct_loopback_callback,
+            social_restore,
+        })
+    }
+
+    /// 仅对 WorkBuddy 国际版内嵌窗口生效；优先采用插件声明，未声明时回退前端请求值。
+    pub(super) fn resolve_social_restore(
+        &mut self,
+        provider: &str,
+        mode: &str,
+        started: &Value,
+        requested: bool,
+    ) -> bool {
+        let enabled = mode == "embedded"
+            && provider == "workbuddy-intl"
+            && login_ui_bool(started, "socialRestore").unwrap_or(requested);
+        self.social_restore = enabled;
+        enabled
+    }
+
+    pub(super) fn allow_https_popups(&self) -> bool {
+        self.allow_https_popups
+    }
+
+    pub(super) fn direct_loopback_callback(&self) -> bool {
+        self.direct_loopback_callback
+    }
+
+    pub(super) fn redirect_popups_to_main(&self) -> bool {
+        self.direct_loopback_callback && !self.allow_https_popups
     }
 
     pub(super) fn is_callback(&self, url: &url::Url) -> bool {
@@ -143,7 +246,7 @@ impl DynamicNavigation {
         match url.scheme() {
             "https" => self.hosts.is_empty() || self.hosts.iter().any(|item| {
                 host.eq_ignore_ascii_case(item) || host.to_ascii_lowercase().ends_with(&format!(".{item}"))
-            }),
+            }) || (self.social_restore && is_social_identity_host(host)),
             // HTTP 只用于授权地址实际登记的回环 callback，或插件明确申报的
             // 本机登录页；仅白名单写 localhost 不够。
             "http" => is_loopback_host(host)
@@ -259,18 +362,34 @@ pub(super) fn is_fatal_cookie_read_error(message: &str) -> bool {
 
 /// 动态流程独立于旧 Cookie/自定义协议支路；空 URL 也有流程，只跳过开页。
 pub(super) async fn run_dynamic_login(
-    app: &AppHandle, target: &LoginTarget, provider: &str, flow: &str, auth_url: &str, mode: &str, auto_open_browser: bool,
-    started: &Value, instructions: &str,
+    app: &AppHandle, target: &LoginTarget, provider: &str, flow: &str, auth_url: &str, mode: &str,
+    auto_open_browser: bool, social_restore: bool, started: &Value, instructions: &str,
 ) -> Result<Value, String> {
     let mut profile = None;
     let mut window = None;
     // 果办云端回调页（/v1/claw/auth/callback）授权成功后会倒计时自动 window.close()，
     // 一旦已到达该回调页，关窗不代表用户放弃登录，继续等待后端轮询落库。
     let officeace_callback_reached = Arc::new(AtomicBool::new(false));
+    let webview_capture = if started.get("webviewCapture").is_some_and(|v| !v.is_null()) {
+        Some(agent2api_server::server::core::plugin_host::parse_webview_capture_rule(
+            &started["webviewCapture"],
+        )?)
+    } else {
+        None
+    };
+    let use_declarative_capture = webview_capture.is_some();
+    if use_declarative_capture && mode == "external" {
+        return Err("此网页登录方式需要桌面应用内嵌窗口，请改用内嵌窗口或粘贴凭据".into());
+    }
     // 库库只读取本次独立的官方主站窗口，不接受插件自报 Cookie 捕获配置。
-    let capture_kuku = provider == "kuku";
-    let capture_dumate = provider == "dumate";
-    let monkeycode_region = crate::server::core::providers::monkeycode::Region::from_provider_id(provider);
+    let capture_kuku = !use_declarative_capture && provider == "kuku";
+    let capture_dumate = !use_declarative_capture && provider == "dumate";
+    let capture_doubao = !use_declarative_capture && provider == "doubaowork";
+    let monkeycode_region = if use_declarative_capture {
+        None
+    } else {
+        crate::server::core::providers::monkeycode::Region::from_provider_id(provider)
+    };
     if let Some(region) = monkeycode_region {
         let expected = match region {
             crate::server::core::providers::monkeycode::Region::Cn => "https://monkeycode-ai.com/login",
@@ -292,11 +411,19 @@ pub(super) async fn run_dynamic_login(
             return Err("登录链接包含无效字符".into());
         }
         let auth = url::Url::parse(auth_url).map_err(|_| "登录链接无效")?;
-        let policy = DynamicNavigation::new(provider, &auth, started)?;
+        let mut policy = DynamicNavigation::new(provider, &auth, started)?;
+        let enable_social_restore = !use_declarative_capture
+            && policy.resolve_social_restore(provider, mode, started, social_restore);
         if target.is_remote() && policy.matches_loopback_page(&auth) {
             return Err("此登录方式依赖网关本机回环页面，连接远程服务器时无法直接打开；请改用凭证粘贴或其他登录方式。".into());
         }
-        if !policy.allows(&auth) { return Err("登录链接不是允许的 HTTPS 站点或合法本机回调地址".into()); }
+        if let Some(rule) = &webview_capture {
+            if !rule.allows_start_url(auth_url) {
+                return Err("网页登录起始地址不在声明的目标来源或允许域名内".into());
+            }
+        } else if !policy.allows(&auth) {
+            return Err("登录链接不是允许的 HTTPS 站点或合法本机回调地址".into());
+        }
         if mode == "external" {
             let mut browser_opened = false;
             if auto_open_browser && std::env::var("WORKBUDDY_SKIP_OPEN_BROWSER").as_deref() != Ok("1") {
@@ -325,15 +452,18 @@ pub(super) async fn run_dynamic_login(
             let nav_seen = seen.clone();
             let nav_target = target.clone();
             let popup_target = target.clone();
-            let direct_callback = !target.is_remote() && provider == "codearts";
+            let direct_callback = !target.is_remote() && policy.direct_loopback_callback();
             // 华为云登录页（auth.huaweicloud.com）把 IAM 用户、华为账号、企业联邦等入口
-            // 用 window.open(…, "_blank") 打开：
-            // - CodeArts 依赖主窗口直连本机回环回调，改道在当前窗口打开；
-            // - OfficeAce（果办）依赖原窗口保留 service= 回调链并在登录后跳去云端回调，
-            //   改道覆盖当前窗口会把 service= 冲掉，导致登录成功却一直等待回调，因此放行独立 HTTPS 弹窗。
-            let codearts_login_page = provider == "codearts";
-            let officeace_login_page = provider == "officeace";
-            let capture_doubao = provider == "doubaowork";
+            // 用 window.open(…, "_blank") 打开；通用行为由插件经 `login_ui` / 顶层字段声明：
+            // - directLoopbackCallback：依赖主窗口直连本机回环回调，改道在当前窗口打开；
+            // - allowHttpsPopups：依赖原窗口保留 service= 回调链，放行独立 HTTPS 弹窗。
+            // 未声明的旧版 codearts / officeace 在 DynamicNavigation::new 中保持兼容回退。
+            let redirect_popups_to_main = policy.redirect_popups_to_main();
+            let allow_https_popups = policy.allow_https_popups();
+            let officeace_login_page = !use_declarative_capture && provider == "officeace";
+            let restricted_cookie_window = use_declarative_capture || is_restricted_cookie_provider(provider);
+            let nav_capture = webview_capture.clone();
+            let popup_capture = webview_capture.clone();
             let nav_officeace_reached = officeace_callback_reached.clone();
             let popup_officeace_reached = officeace_callback_reached.clone();
             let close_officeace_reached = officeace_callback_reached.clone();
@@ -348,6 +478,9 @@ pub(super) async fn run_dynamic_login(
                 .title(format!("登录 {} 账号", crate::server::core::providers::label_of(provider)))
                 .inner_size(1100.0, 820.0).min_inner_size(760.0, 560.0).center()
                 .on_navigation(move |url| {
+                    if let Some(rule) = &nav_capture {
+                        return rule.allows_navigation(url);
+                    }
                     if officeace_login_page && is_officeace_cloud_callback(url) {
                         nav_officeace_reached.store(true, Ordering::SeqCst);
                     }
@@ -370,12 +503,18 @@ pub(super) async fn run_dynamic_login(
                     nav_policy.allows(url)
                 })
                 .on_new_window(move |url, _| {
-                    // 华为云等直连回环回调的登录页会把华为账号、IAM、企业联邦与第三方登录通过
-                    // window.open / target="_blank" 打开；仅转发回调 URL 会导致点击这些入口
-                    // 静默无响应。CodeArts 在当前窗口改道以保持回环捕获，OfficeAce 则放行 HTTPS
-                    // 弹窗以保留主窗口的 service= 回调上下文。
-                    if (direct_callback && policy.is_callback(&url))
-                        || (codearts_login_page && url.as_str() != "about:blank" && !policy.is_callback(&url) && policy.allows(&url))
+                    if let Some(rule) = &popup_capture {
+                        if rule.allow_https_popups
+                            && url.scheme() == "https"
+                            && rule.allows_navigation(&url)
+                        {
+                            return tauri::webview::NewWindowResponse::Allow;
+                        }
+                        return tauri::webview::NewWindowResponse::Deny;
+                    }
+                    if !restricted_cookie_window
+                        && ((direct_callback && policy.is_callback(&url))
+                            || (redirect_popups_to_main && url.as_str() != "about:blank" && !policy.is_callback(&url) && policy.allows(&url)))
                     {
                         let handle = app_for_popup.clone();
                         let label = popup_window_label.clone();
@@ -384,8 +523,13 @@ pub(super) async fn run_dynamic_login(
                         });
                         return tauri::webview::NewWindowResponse::Deny;
                     }
-                    if officeace_login_page && url.scheme() == "https" && !policy.is_callback(&url) && policy.allows(&url) {
-                        if is_officeace_cloud_callback(&url) {
+                    if !restricted_cookie_window
+                        && allow_https_popups
+                        && url.scheme() == "https"
+                        && !policy.is_callback(&url)
+                        && policy.allows(&url)
+                    {
+                        if officeace_login_page && is_officeace_cloud_callback(&url) {
                             popup_officeace_reached.store(true, Ordering::SeqCst);
                         }
                         return tauri::webview::NewWindowResponse::Allow;
@@ -417,8 +561,11 @@ pub(super) async fn run_dynamic_login(
                     tauri::webview::NewWindowResponse::Deny
                 });
             // 豆包工作没有协议回跳；只在本家的独立窗口记录原官方请求设备上下文。
-            let built = if provider == "doubaowork" {
+            // WorkBuddy 国际版按声明或用户勾选注入第三方登录入口恢复脚本。
+            let built = if capture_doubao {
                 built.initialization_script(crate::doubaowork_login::capture_script())
+            } else if enable_social_restore {
+                built.initialization_script_for_all_frames(social_restore_script())
             } else { built };
             let built = built.build().map_err(|_| "打开登录窗口失败")?;
             let handle = app.clone();
@@ -454,7 +601,9 @@ pub(super) async fn run_dynamic_login(
     });
     let deadline = tokio::time::Instant::now() + timeout;
     let mut last_hint = None;
-    let capture_cookie = crate::script_login::captures_wps(provider, mode, started);
+    let capture_cookie = !use_declarative_capture
+        && crate::script_login::captures_wps(provider, mode, started);
+    let mut declarative_state = super::webview_capture::CaptureState::default();
     let mut cookie_submitted = false;
     let mut doubao_submitted = false;
     let mut kuku_submitted = false;
@@ -468,8 +617,9 @@ pub(super) async fn run_dynamic_login(
     let window_label_for_loop = login_window_label(flow);
     // 窗口刚创建完成时 WebView2 CookieManager/页面尚未就绪，留出短暂缓冲，避免首拍读窗失败直接关窗。
     if window.is_some()
-        && (capture_cookie
-            || provider == "doubaowork"
+        && (use_declarative_capture
+            || capture_cookie
+            || capture_doubao
             || monkeycode_region.is_some()
             || capture_kuku
             || capture_dumate)
@@ -484,6 +634,37 @@ pub(super) async fn run_dynamic_login(
             && app.get_webview_window(&window_label_for_loop).is_none()
         {
             break Ok(json!({ "ok": false, "canceled": true }));
+        }
+        if let Some(rule) = webview_capture.as_ref().filter(|_| !declarative_state.submitted) {
+            if let Some(window) = &window {
+                match super::webview_capture::poll(window, rule, &mut declarative_state).await {
+                    Ok(Some(payload)) if login_is_current_for(app, flow, target) => {
+                        cookie_read_failures = 0;
+                        // 凭据仅提交一次，未知请求结果继续由原 /wait 确认。
+                        declarative_state.submitted = true;
+                        let _ = target
+                            .call(
+                                "POST",
+                                "/api/session/login/callback",
+                                Some(&json!({ "state": flow, "callbackUrl": payload })),
+                            )
+                            .await;
+                    }
+                    Ok(_) => { cookie_read_failures = 0; }
+                    Err(error) => {
+                        if app.get_webview_window(&window_label_for_loop).is_none()
+                            || !login_is_current_for(app, flow, target)
+                        {
+                            break Ok(json!({ "ok": false, "canceled": true }));
+                        }
+                        cookie_read_failures += 1;
+                        eprintln!("[login] 读取声明式网页登录窗口暂未就绪（第 {cookie_read_failures} 次）: {error}");
+                        if is_fatal_cookie_read_error(&error) || cookie_read_failures >= MAX_COOKIE_READ_FAILURES {
+                            break Err("读取网页登录窗口失败，请重新发起或改用粘贴凭据".into());
+                        }
+                    }
+                }
+            }
         }
         if capture_cookie && !cookie_submitted {
             if let Some(window) = &window {
@@ -510,7 +691,7 @@ pub(super) async fn run_dynamic_login(
                 }
             }
         }
-        if provider == "doubaowork" && !doubao_submitted {
+        if capture_doubao && !doubao_submitted {
             if let Some(window) = &window {
                 match crate::doubaowork_login::cookie(window).await {
                     Ok(Some(cookie)) if login_is_current_for(app, flow, target) => {

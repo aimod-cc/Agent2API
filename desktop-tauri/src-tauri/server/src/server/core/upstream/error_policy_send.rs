@@ -63,7 +63,7 @@ pub(super) async fn send_with_retry(
                     if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(stopped(gateway)); }
                     if budget.take_retry_for(&decision, delay) {
                         let reason = fallback.unwrap_or(error.reason);
-                        note_retry(telemetry, budget.used(), budget.limit_for(&decision), &reason, None, delay);
+                        note_retry(telemetry, budget.used(), budget.limit_for(&decision), &reason, None, delay, Some(&gateway.message));
                         sleep_or_cancel(telemetry, delay).await;
                         last_error = Some(gateway);
                         continue;
@@ -136,7 +136,8 @@ pub(super) async fn send_with_retry(
                     let fallback = network.after_status(status, &body, matches!(class, UpstreamErrorClass::Fatal { .. })).await;
                     if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(failure(class, error, true, policy)); }
                     if budget.take_retry_for(&decision, delay) {
-                        note_retry(telemetry, budget.used(), budget.limit_for(&decision), fallback.as_deref().unwrap_or(&reason), Some(i64::from(status)), delay);
+                        let retry_error = if error.message.trim().is_empty() { detail.message.as_str() } else { error.message.as_str() };
+                        note_retry(telemetry, budget.used(), budget.limit_for(&decision), fallback.as_deref().unwrap_or(&reason), Some(i64::from(status)), delay, Some(retry_error));
                         sleep_or_cancel(telemetry, delay).await;
                         last_error = Some(error);
                         continue;
@@ -159,8 +160,8 @@ fn stopped(error: GatewayError) -> OutboundFailure {
         error, true, ErrorPolicy::default())
 }
 
-fn note_retry(telemetry: &RequestTelemetry, used: usize, total: usize, reason: &str, status: Option<i64>, delay: u64) {
-    telemetry.note_attempt_retry(reason, status, delay);
+fn note_retry(telemetry: &RequestTelemetry, used: usize, total: usize, reason: &str, status: Option<i64>, delay: u64, error: Option<&str>) {
+    telemetry.note_attempt_retry(reason, status, delay, error);
     logging::console_line("[Upstream]", &format!("{reason}，等待 {} 秒（重发 {used}/{total}）", delay as f64 / 1000.0));
 }
 

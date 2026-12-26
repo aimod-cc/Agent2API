@@ -66,7 +66,9 @@ export function ScriptPluginSettings({ pack, recommended, disabled, error, initi
               </div>
               <div className='mt-0.5 break-all font-mono text-[11.5px] text-muted-foreground'>{pack.name}</div>
             </div>
-            <Button variant='outline' size='sm' disabled={disabled} onClick={onReinstall}>{t('更新／重装')}</Button>
+            {pack.source?.kind !== 'uploaded' ? (
+              <Button variant='outline' size='sm' disabled={disabled} onClick={onReinstall}>{t('更新／重装')}</Button>
+            ) : null}
           </div>
           {pack.installedAt ? <div className='text-[11.5px] text-muted-foreground tabular-nums'>
             {t('安装于 {time}', { time: new Date(pack.installedAt).toLocaleString() })}
@@ -75,6 +77,12 @@ export function ScriptPluginSettings({ pack, recommended, disabled, error, initi
             GitHub · {pack.source.repository} · {pack.source.ref || t('默认分支')} · <span className='font-mono'>{pack.source.commit.slice(0, 12)}</span>
           </p> : null}
           {pack.source?.kind === 'magpie' ? <p className='m-0 break-all text-[11.5px] text-muted-foreground'>{t('Magpie 社区分发源')} · SHA-512</p> : null}
+          {pack.source?.kind === 'uploaded' ? <p className='m-0 break-all text-[11.5px] text-muted-foreground'>
+            {t('本地上传')} · <span className='font-mono'>{pack.source.filename}</span>
+          </p> : null}
+          {pack.source?.kind === 'local' ? <p className='m-0 break-all text-[11.5px] text-muted-foreground'>
+            {t('本机路径')} · <span className='font-mono'>{pack.source.path}</span>
+          </p> : null}
         </div>
       </div>
 

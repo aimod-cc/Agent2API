@@ -53,12 +53,89 @@ fn invalidate_cached_active() {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClaimedRecord {
+    #[serde(default)]
+    campaign_id: String,
     code: String,
     invite_url: String,
     claimed_at: i64,
+    #[serde(default)]
+    sponsor_name: String,
+    #[serde(default)]
+    headline: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    image_url: String,
+    #[serde(default)]
+    image_dark_url: String,
+}
+
+fn str_field(obj: &Value, key: &str) -> String {
+    obj.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn enrich_record_from_campaign(record: &mut ClaimedRecord, campaign: &Value) -> bool {
+    let cid = str_field(campaign, "id");
+    if cid.is_empty() || (!record.campaign_id.is_empty() && record.campaign_id != cid) {
+        return false;
+    }
+    let mut changed = false;
+    if record.campaign_id.is_empty() {
+        record.campaign_id = cid;
+        changed = true;
+    }
+    let pairs = [
+        ("sponsorName", &mut record.sponsor_name),
+        ("headline", &mut record.headline),
+        ("description", &mut record.description),
+        ("imageUrl", &mut record.image_url),
+        ("imageDarkUrl", &mut record.image_dark_url),
+    ];
+    for (key, slot) in pairs {
+        let next = str_field(campaign, key);
+        if !next.is_empty() && *slot != next {
+            *slot = next;
+            changed = true;
+        }
+    }
+    let invite = str_field(campaign, "inviteUrl");
+    if record.invite_url.is_empty() && !invite.is_empty() {
+        record.invite_url = invite;
+        changed = true;
+    }
+    changed
+}
+
+fn parse_claimed_record(campaign_id: &str, value: &Value) -> Option<ClaimedRecord> {
+    let mut rec: ClaimedRecord = serde_json::from_value(value.clone()).ok()?;
+    rec.code = rec.code.trim().to_string();
+    if rec.code.is_empty() {
+        return None;
+    }
+    if rec.campaign_id.trim().is_empty() {
+        rec.campaign_id = campaign_id.trim().to_string();
+    }
+    Some(rec)
+}
+
+fn read_claimed_history(db: Option<&Db>) -> Vec<ClaimedRecord> {
+    let map = read_claimed_map(db);
+    let mut items: Vec<ClaimedRecord> = map
+        .iter()
+        .filter_map(|(cid, val)| parse_claimed_record(cid, val))
+        .collect();
+    items.sort_by(|a, b| {
+        b.claimed_at
+            .cmp(&a.claimed_at)
+            .then_with(|| a.campaign_id.cmp(&b.campaign_id))
+    });
+    items
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,7 +290,8 @@ async fn send_website_json(
     Err(last_error)
 }
 
-/// `GET /api/vouchers/active`：联网拉取官网最新状态并短时内存缓存，减少切页重复请求；离线或失败时返回 `active: false`，绝不伪造展示。
+/// `GET /api/vouchers/active`：联网拉取官网最新状态并短时内存缓存，减少切页重复请求；
+/// 即使离线或当前活动已领完，仍返回本机已领取的历史兑换码列表，方便用户随时在「福利与任务」回看与复制。
 pub async fn active(State(state): State<ServerState>) -> Response {
     let data = if let Some(cached) = read_cached_active() {
         cached
@@ -227,25 +305,41 @@ pub async fn active(State(state): State<ServerState>) -> Response {
             Err(err) => {
                 logging::verbose("[Vouchers]", &format!("拉取福利活动失败（默认不展示）：{err}"));
                 store_cached_active(json!({ "active": false }), ACTIVE_ERROR_TTL);
-                return no_store(ok_json(json!({ "active": false })));
+                let history = read_claimed_history(state.db());
+                return no_store(ok_json(json!({
+                    "active": false,
+                    "history": history,
+                })));
             }
         }
     };
     let is_active = data.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
     if !is_active {
-        return no_store(ok_json(json!({ "active": false })));
+        let history = read_claimed_history(state.db());
+        return no_store(ok_json(json!({
+            "active": false,
+            "history": history,
+        })));
     }
     let campaign = data.get("campaign").cloned().unwrap_or(Value::Null);
-    let campaign_id = campaign.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let claimed = if !campaign_id.is_empty() {
-        read_claimed_map(state.db()).get(campaign_id).cloned()
-    } else {
-        None
-    };
+    let campaign_id = str_field(&campaign, "id");
+    let mut claimed: Option<ClaimedRecord> = None;
+    if !campaign_id.is_empty() {
+        if let Some(raw) = read_claimed_map(state.db()).get(&campaign_id) {
+            if let Some(mut rec) = parse_claimed_record(&campaign_id, raw) {
+                if enrich_record_from_campaign(&mut rec, &campaign) {
+                    save_claimed_record(state.db(), &campaign_id, &rec);
+                }
+                claimed = Some(rec);
+            }
+        }
+    }
+    let history = read_claimed_history(state.db());
     no_store(ok_json(json!({
         "active": true,
         "campaign": campaign,
         "claimed": claimed,
+        "history": history,
     })))
 }
 
@@ -257,6 +351,7 @@ pub async fn claim(
     let campaign_id = body
         .map(|Json(b)| b.campaign_id.trim().to_string())
         .unwrap_or_default();
+    let cached_campaign = read_cached_active().and_then(|val| val.get("campaign").cloned());
     let client_id = ensure_client_id(state.db());
     let payload = json!({
         "clientId": client_id,
@@ -267,23 +362,108 @@ pub async fn claim(
         Err(err) => return err_response(StatusCode::BAD_GATEWAY, err),
     };
     invalidate_cached_active();
-    let data = envelope.get("data").cloned().unwrap_or(Value::Null);
+    let mut data = envelope.get("data").cloned().unwrap_or(Value::Null);
     let claimed = data.get("claimed").and_then(|v| v.as_bool()).unwrap_or(false);
     if claimed {
         let code = data.get("code").and_then(|v| v.as_str()).unwrap_or("").trim();
         let cid = data.get("campaignId").and_then(|v| v.as_str()).unwrap_or(&campaign_id).trim();
         let invite_url = data.get("inviteUrl").and_then(|v| v.as_str()).unwrap_or("").trim();
         if !code.is_empty() && !cid.is_empty() {
-            save_claimed_record(
-                state.db(),
-                cid,
-                &ClaimedRecord {
-                    code: code.to_string(),
-                    invite_url: invite_url.to_string(),
-                    claimed_at: logging::now_ms(),
-                },
-            );
+            let existing = read_claimed_map(state.db())
+                .get(cid)
+                .and_then(|raw| parse_claimed_record(cid, raw));
+            let claimed_at = existing
+                .as_ref()
+                .map(|r| r.claimed_at)
+                .filter(|ts| *ts > 0)
+                .unwrap_or_else(logging::now_ms);
+            let mut record = ClaimedRecord {
+                campaign_id: cid.to_string(),
+                code: code.to_string(),
+                invite_url: invite_url.to_string(),
+                claimed_at,
+                sponsor_name: existing.as_ref().map(|r| r.sponsor_name.clone()).unwrap_or_default(),
+                headline: existing.as_ref().map(|r| r.headline.clone()).unwrap_or_default(),
+                description: existing.as_ref().map(|r| r.description.clone()).unwrap_or_default(),
+                image_url: existing.as_ref().map(|r| r.image_url.clone()).unwrap_or_default(),
+                image_dark_url: existing.as_ref().map(|r| r.image_dark_url.clone()).unwrap_or_default(),
+            };
+            if let Some(ref camp) = cached_campaign {
+                enrich_record_from_campaign(&mut record, camp);
+            }
+            save_claimed_record(state.db(), cid, &record);
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("claimedAt".to_string(), json!(record.claimed_at));
+            }
         }
     }
     no_store(ok_json(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enrich_backfills_legacy_claimed_record() {
+        let legacy = json!({
+            "code": "ee0324b47f00cf52100804645e59aaff",
+            "inviteUrl": "https://beichenapi.com/register?aff=QWJJYF7PT8SY",
+            "claimedAt": 1766733000000_i64
+        });
+        let mut rec = parse_claimed_record("beichen-default", &legacy).expect("valid legacy record");
+        assert_eq!(rec.campaign_id, "beichen-default");
+        assert!(rec.sponsor_name.is_empty());
+
+        let campaign = json!({
+            "id": "beichen-default",
+            "sponsorName": "北辰 API",
+            "headline": "限时送体验额度",
+            "description": "领取后去兑换",
+            "inviteUrl": "https://beichenapi.com/register?aff=QWJJYF7PT8SY",
+            "imageUrl": "https://agent2api.dev/ad-assets/beichen.png",
+            "imageDarkUrl": ""
+        });
+        assert!(enrich_record_from_campaign(&mut rec, &campaign));
+        assert_eq!(rec.sponsor_name, "北辰 API");
+        assert_eq!(rec.headline, "限时送体验额度");
+        assert_eq!(rec.image_url, "https://agent2api.dev/ad-assets/beichen.png");
+        assert!(!enrich_record_from_campaign(&mut rec, &campaign));
+    }
+
+    #[test]
+    fn read_claimed_history_sorts_newest_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("open test db");
+        save_claimed_record(
+            Some(&db),
+            "old-camp",
+            &ClaimedRecord {
+                campaign_id: "old-camp".into(),
+                code: "OLD-CODE".into(),
+                invite_url: "https://example.com/old".into(),
+                claimed_at: 1000,
+                sponsor_name: "旧活动".into(),
+                headline: "旧标题".into(),
+                ..Default::default()
+            },
+        );
+        save_claimed_record(
+            Some(&db),
+            "new-camp",
+            &ClaimedRecord {
+                campaign_id: "new-camp".into(),
+                code: "NEW-CODE".into(),
+                invite_url: "https://example.com/new".into(),
+                claimed_at: 2000,
+                sponsor_name: "北辰 API".into(),
+                headline: "限时送体验额度".into(),
+                ..Default::default()
+            },
+        );
+        let history = read_claimed_history(Some(&db));
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].campaign_id, "new-camp");
+        assert_eq!(history[1].campaign_id, "old-camp");
+    }
 }

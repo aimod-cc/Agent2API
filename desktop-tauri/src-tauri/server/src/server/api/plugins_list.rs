@@ -293,6 +293,7 @@ fn build_installed_list(
     result["target"] = json!(plugin_host::host_target());
     result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
     result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+    result["maxScriptPackBytes"] = json!(plugin_host::script::MAX_PACKAGE_BYTES);
     result["supportsPackPreview"] = json!(true);
     result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
     result["updates"] = updates;
@@ -353,6 +354,7 @@ fn build_scoped_list(
         "meta" => Some(finalize_conditional(
             json!({
                 "maxPackBytes": MAX_PACK_BYTES,
+                "maxScriptPackBytes": plugin_host::script::MAX_PACKAGE_BYTES,
                 "supportsPackPreview": true,
             }),
             expected_rev,
@@ -380,6 +382,7 @@ pub(super) fn build_list_response(store: AccountStore, query: ListQuery) -> Valu
     result["target"] = json!(plugin_host::host_target());
     result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
     result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+    result["maxScriptPackBytes"] = json!(plugin_host::script::MAX_PACKAGE_BYTES);
     result["supportsPackPreview"] = json!(true);
     result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
     result["updates"] = merge_updates(&packs, &catalog, &states);

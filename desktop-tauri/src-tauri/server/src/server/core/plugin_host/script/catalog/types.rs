@@ -83,7 +83,7 @@ pub(super) fn repository(value: &Value) -> Option<String> {
 
 pub(super) fn installed_entry<'a>(package: &Package, entries: &'a [Entry]) -> Option<&'a Entry> {
     let matching = |entry: &&Entry| match &package.source {
-        Some(PackageSource::Local { .. }) => false,
+        Some(PackageSource::Local { .. } | PackageSource::Uploaded { .. }) => false,
         Some(PackageSource::Github { repository, .. }) => entry.repository.as_ref()
             .is_some_and(|known| known.eq_ignore_ascii_case(repository)),
         Some(PackageSource::Magpie { .. }) => entry.publisher != "third-party",

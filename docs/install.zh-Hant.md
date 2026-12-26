@@ -46,7 +46,7 @@
 
 關閉視窗預設最小化到系統匣，閘道繼續在背景轉發；徹底結束請在系統匣圖示按右鍵選「結束」。
 
-> **macOS 首次開啟**：dmg 裡的應用程式未做 Apple 程式碼簽章與公證（簽章需要付費的 Apple Developer 帳號，見 `.github/workflows/build.yml` 的說明），Gatekeeper 會攔下首次啟動 —— 到「系統設定 → 隱私權與安全性」手動放行一次即可。
+> **macOS 首次開啟與區域網路權限**：dmg 裡的應用程式預設採用臨時簽章（ad-hoc），未做付費 Apple Developer ID 簽章與公證，Gatekeeper 會攔下首次啟動 —— 到「系統設定 → 隱私權與安全性」手動放行一次即可。macOS 15+ 首次連線區域網路服務時會彈出區域網路權限提示，允許即可；由於臨時簽章指紋會隨版本變動，覆蓋升級後若區域網路連線被攔截，可在「系統設定 → 隱私權與安全性 → 區域網路」把 Agent2API 開關先關閉再重新打開。
 >
 > **Linux 桌面端**：系統匣依賴 `libayatana-appindicator3`（多數桌面環境已內建）；若圖示不顯示，裝 `libayatana-appindicator3-1` 後重開即可。AppImage 首次執行前需要可執行位（`chmod +x`，程式在「開啟安裝包」時會自動補）。更新方式：deb 走系統安裝器（安裝時會問一次密碼），AppImage 是換檔案即升級。
 >
@@ -224,7 +224,7 @@ services:
 | `AGENT2API_PANEL_PORT` | 面板分連接埠：設定後面板（介面 + `/api/*`）單獨監聽該連接埠，公網只映射主連接埠即可把管理面留在內網（面板連接埠綁定迴環位址，寫 `127.0.0.1:3066:3066`） |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 憑證鏈和未加密私密金鑰路徑。同時設定後，閘道和面板都使用 HTTPS，連接埠不變。兩者皆空時使用 HTTP，缺一項或載入失敗時拒絕啟動。 |
-| `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 `127.0.0.1/32,10.0.0.0/8`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP |
+| `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 Docker 預設橋接 `172.17.0.1/32` 或內網段 `172.16.0.0/12`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP。經 Nginx 等反向代理存取時務必設定，避免登入防爆破將橋接 IP 一併封鎖 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 設 `1` 關閉 fail-closed（未設 Key 也放行 `/v1`，僅限純內網） |
 | `AGENT2API_CAPTCHA_ENABLED` | 登入頁人機驗證元件：預設 `1` 開啟，`0` 關閉 |
@@ -313,7 +313,7 @@ print(resp.choices[0].message.content)
 
 - **面板即時推送（`/api/panel/events`）必須關閉緩衝與 gzip 壓縮**：伺服器每 15 秒發送一次心跳，並已附上 `X-Accel-Buffering: no` 與 `Cache-Control: no-cache, no-store, no-transform`，但若 Nginx 啟用了 `gzip on`（或前置 CDN / 反向代理啟用了回應緩衝與壓縮），小塊事件串流仍會被滯留在緩衝區中，導致前端逾時反覆重連。
 - **保持 `/health` 原樣轉發**：面板會定期偵測 `/health` 回傳的 JSON 狀態；若反向代理攔截、改寫或未轉發 `/health`，頂部會反覆提示「未連上伺服器」。拆連接埠部署（設定 `AGENT2API_PANEL_PORT`）時，面板連接埠同樣提供 `/health`（`3.6.3` 及更早版本未在面板連接埠掛載此路徑，需在面板反向代理中將 `location = /health` 單獨轉發至閘道連接埠）。
-- **透傳真實用戶端 IP（按需開啟）**：閘道預設只讀取直連對端 IP，絕不預設信任 `X-Forwarded-For` 等請求標頭以防偽造；經同機或內網 Nginx 反向代理時，可為閘道行程設定 `AGENT2API_TRUSTED_PROXIES`（例如同機填 `127.0.0.1/32`，容器橋接依實際代理 IP/CIDR 填寫，多層代理依白名單由右向左剝離，不單獨讀取 `X-Real-IP`）。僅將確認受控的反向代理位址加入白名單。
+- **透傳真實用戶端 IP（反向代理部署務必設定）**：閘道預設只讀取直連對端 IP，絕不預設信任 `X-Forwarded-For` 等請求標頭以防偽造；同時面板預設開啟連續登入失敗自動封鎖（僅豁免本機迴環 `127.0.0.1` / `::1`）。在 **Docker 橋接網路 + Nginx 反向代理** 下若未設定白名單，所有訪客流量都會落到容器橋接位址（如 `172.17.0.1`），一旦觸發連續失敗封鎖，會將包含管理員在內的所有經反代存取者一併攔下。請為閘道設定 `AGENT2API_TRUSTED_PROXIES`（同機反代填 `127.0.0.1/32`，Docker 預設橋接填 `172.17.0.1/32`，自訂容器網路依實際代理 IP/CIDR 填寫；多層代理依白名單由右向左剝離，不單獨讀取 `X-Real-IP`），並確保 Nginx 透傳 `X-Forwarded-For`。僅將確認受控的反向代理位址加入白名單，切勿填寫 `0.0.0.0/0`。
 
 參考設定：
 
@@ -349,6 +349,19 @@ location = /api/panel/events {
 ```
 
 > 若 Nginx 前方還有 CDN、WAF 或多層反向代理，同樣需要為 `/api/panel/events`（以及 `/v1/` 串流介面）關閉緩衝與壓縮。
+>
+> **Docker 反向代理下橋接 IP 已被誤封怎麼自救解封？**
+>
+> 1. **推薦（無需動資料庫）**：依上文為容器補上 `AGENT2API_TRUSTED_PROXIES`（例如 `172.17.0.1/32`）並確認 Nginx 已透傳 `X-Forwarded-For`，重啟容器後閘道會識別到你的真實訪客 IP，即可直接登入並在「設定 → 安全 → IP 黑名單與防爆破」中手動解封舊的橋接 IP。
+> 2. **應急清空黑名單**：IP 黑名單會持久化保存在 `agent2api.db` 的 `kv` 表（鍵名 `panelIpBlacklist`）中，單純重啟不會清空。若暫時無法調整反向代理，可先停止容器／服務，刪除該紀錄後再重啟（不影響帳號、閘道 Key 與日誌）：
+>
+>    ```bash
+>    docker compose stop
+>    sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpBlacklist';"
+>    docker compose start
+>    ```
+>
+>    應急解封後仍請儘快補齊 `AGENT2API_TRUSTED_PROXIES`，避免再次觸發誤封。
 
 ## 手機端
 

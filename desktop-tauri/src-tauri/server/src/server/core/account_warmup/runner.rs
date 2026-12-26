@@ -754,28 +754,15 @@ fn account_unusable_reason(account: &Value, rec: &usage_records::UsageRecord) ->
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    let code = rec.code.as_deref();
-    let label = if usage_query::is_verification_required(code) {
-        "账号待完成官方验证，自动跳过"
-    } else if code == Some("antigravity_eligibility") {
-        "账号不符合官方使用资格，自动跳过"
-    } else if code == Some("antigravity_service_restricted") {
-        "账号已被官方限制服务，自动跳过"
-    } else if crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(code)
-        || matches!(
-            code,
-            Some(
-                "antigravity_scope_relogin"
-                    | "refresh_token_expired"
-                    | "credential_refresh_unavailable"
-                    | "account_origin_authorization_required"
-            )
-        )
-    {
-        "账号凭证或授权异常，自动跳过"
-    } else {
-        return None;
-    };
+    let provider = account
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let label = crate::server::core::account_error_semantics::warmup_skip_label(
+        provider,
+        rec.code.as_deref(),
+    )?;
     Some(format!("{label}：{}", maint_types::safe_message(err_msg)))
 }
 

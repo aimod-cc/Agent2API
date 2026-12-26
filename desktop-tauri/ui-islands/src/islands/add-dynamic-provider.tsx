@@ -33,7 +33,7 @@ import {
 import { ZcodeSwitchImportPanel } from './add-zcode-switch-import'
 import { buildRemoteLocalDesktopPayload, canImportRemoteLocalDesktop, filterDynamicLoginMethods } from './remote-desktop-import'
 import {
-  buildCredentialAccountPayload, finalizeBatchImport, isProviderFirstAccount,
+  buildCredentialAccountPayload, finalizeBatchImport,
   resolveBatchImportItems, runCredentialBatchImport,
   type BatchImportFailure, type BatchImportProgress,
 } from './add-dynamic-batch'
@@ -527,7 +527,7 @@ export function DynamicProviderBlock({
     const nickname = textOf(result.session?.nickname)
     const combinedWarning = [result.warning, extraWarning, modelWarning].filter(Boolean).join('\n')
     const mergedResult = combinedWarning ? { ...result, warning: combinedWarning } : result
-    await afterAdd(addedLabelOf(result.account) || nickname, label, mergedResult, provider)
+    await afterAdd(addedLabelOf(result.account) || nickname, label, mergedResult)
     if (combinedWarning) toast(t('账号已添加，但请留意：{warning}', { warning: combinedWarning }), 'warn')
   }
 
@@ -564,7 +564,6 @@ export function DynamicProviderBlock({
       const isBatch = batchItems.length > 1 || batchItems.some(item => item.exportKind === 'multi')
       if (isBatch) {
         const otherFields = Object.fromEntries(Object.entries(fields).filter(([key]) => key !== fileField && key !== 'name'))
-        const wasFirstAccount = isProviderFirstAccount(provider)
         savingRef.current = true
         setSaving(true)
         proxy.setBusy(true)
@@ -588,7 +587,7 @@ export function DynamicProviderBlock({
           return
         }
         await finalizeBatchImport({
-          provider, label, wasFirstAccount, itemsCount: batchItems.length, uploads, outcome,
+          label, itemsCount: batchItems.length, uploads, outcome,
           onClearAll: () => {
             setValues({}); setUploads([]); setBundlePassword(''); setName(''); setBatchFailures([]); setImportProgress(null)
             settings.resetAll(); setError('')
@@ -932,7 +931,7 @@ export function DynamicProviderBlock({
         await afterAdd('', label, {
           account: importedAccount || undefined,
           ...(extraWarning ? { warning: extraWarning } : {}),
-        }, provider)
+        })
         if (extraWarning) toast(extraWarning, 'warn')
       }} t={t} /> : null}
     {(progress.active && progress.state) || (methodAvailable && method.type === 'sms' && Boolean(method.sms) && !method.reason)

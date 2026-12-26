@@ -212,6 +212,7 @@ fn limit_error(event: &Value, status: u16, header_reset: Option<i64>) -> Option<
             reset_at,
             credential_scope: Some(scope.into()),
             provider_code: Some(code.into()),
+            account_semantic: None,
         });
     }
     Some(retry_after::with_reset(error, reset_at))

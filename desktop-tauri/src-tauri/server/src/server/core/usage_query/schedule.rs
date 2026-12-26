@@ -211,6 +211,9 @@ pub(super) fn select_due_with_settings(
     let mut egress_counts: HashMap<(String, String), usize> = HashMap::new();
     let keyed: Vec<(Value, i64, i64, (String, String), UsageScheduleMode)> = candidates
         .into_iter()
+        .filter(|(account, _, _)| {
+            account.get("needsRelogin").and_then(Value::as_bool) != Some(true)
+        })
         .map(|(account, interval, last_attempt)| {
             let key = (provider_of(&account), egress_identity(&account));
             let mode = query_schedule_mode_of(&account);
@@ -555,5 +558,32 @@ mod tests {
         );
         assert_eq!(second.len(), 1);
         assert_eq!(second[0]["id"], "glm-stagger-2");
+    }
+
+    #[test]
+    fn needs_relogin_accounts_are_skipped_by_usage_schedule() {
+        let settings = UsageScheduleSettings::default();
+        let now = 40_000_000i64;
+        let old = now - 7_200_000;
+        let relogin_fixed = json!({
+            "id": "wb-relogin-sched",
+            "provider": "workbuddy",
+            "enabled": true,
+            "needsRelogin": true,
+            "usageQuery": { "enabled": true, "interval": 60, "scheduleMode": "fixed" }
+        });
+        let healthy = json!({
+            "id": "wb-healthy-sched",
+            "provider": "workbuddy",
+            "enabled": true,
+            "needsRelogin": false
+        });
+        let picked = select_due_with_settings(
+            vec![(relogin_fixed, 60, old), (healthy, 600, old)],
+            now,
+            settings,
+        );
+        let ids: Vec<&str> = picked.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(ids, vec!["wb-healthy-sched"]);
     }
 }

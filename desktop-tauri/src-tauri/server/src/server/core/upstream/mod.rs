@@ -64,6 +64,7 @@ pub mod stream_timing;
 pub mod native;
 mod native_payload;
 mod payload;
+mod stop_normalize;
 mod parallel_exec;
 mod parallel_loop;
 mod provider_loop;

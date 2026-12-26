@@ -82,7 +82,7 @@ pub(super) fn ecosystem_counts(installed: &[Package]) -> (usize, usize, usize, u
                 return false;
             }
             match &pack.source {
-                Some(PackageSource::Local { .. }) => false,
+                Some(PackageSource::Local { .. } | PackageSource::Uploaded { .. }) => false,
                 Some(PackageSource::Github { repository, .. }) => entry
                     .repository
                     .as_ref()

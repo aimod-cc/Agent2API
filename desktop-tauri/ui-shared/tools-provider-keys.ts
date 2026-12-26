@@ -41,6 +41,7 @@ export type SearchProviderRow = {
   account_name?: string
   accounts?: Array<{ id: string; name: string; enabled: boolean }>
   max_query_chars?: number | null
+  max_fetch_urls?: number | null
   unavailable_reason?: string | null
 }
 

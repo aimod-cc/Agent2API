@@ -318,6 +318,83 @@ fn warm_from_known_sources() {
     }
 }
 
+/// 校验 provider_id：非空、长度 ≤ 64、仅允许 ASCII 小写字母、数字、`-`、`_`。
+pub(crate) fn valid_provider_id(provider_id: &str) -> bool {
+    !provider_id.is_empty()
+        && provider_id.len() <= 64
+        && provider_id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_')
+}
+
+fn resolve_icon_ref(icon: &str) -> Option<(Arc<[u8]>, &'static str)> {
+    if icon.starts_with("data:image/") {
+        let url = url_from_data_uri(icon)?;
+        let file = url.strip_prefix("/plugins/pack-icons/")?;
+        return lookup_cached(file);
+    }
+    if let Some(file) = icon.strip_prefix("/plugins/pack-icons/") {
+        if !valid_filename(file) {
+            return None;
+        }
+        return lookup_cached(file);
+    }
+    None
+}
+
+fn read_provider_icon_from_packs(
+    provider_id: &str,
+    packs: &[super::PackSummary],
+) -> Option<(Arc<[u8]>, &'static str)> {
+    if !valid_provider_id(provider_id) {
+        return None;
+    }
+    let base_id = provider_id
+        .strip_suffix("-intl")
+        .or_else(|| provider_id.strip_suffix("-cn"))
+        .filter(|base| !base.is_empty());
+    let mut candidates: Vec<((bool, bool, bool, bool), &str)> = Vec::new();
+    for pack in packs {
+        let Some(icon) = pack.icon.as_deref().filter(|raw| !raw.is_empty()) else {
+            continue;
+        };
+        let matched = pack
+            .providers
+            .iter()
+            .find(|item| item.id == provider_id)
+            .map(|item| (true, item))
+            .or_else(|| {
+                base_id.and_then(|base| {
+                    pack.providers
+                        .iter()
+                        .find(|item| item.id == base)
+                        .map(|item| (false, item))
+                })
+            });
+        let Some((exact, provider)) = matched else {
+            continue;
+        };
+        let active = pack.enabled && provider.enabled && provider.overridden_by.is_none();
+        candidates.push(((exact, active, provider.loaded, pack.providers.len() == 1), icon));
+    }
+    candidates.sort_by(|left, right| right.0.cmp(&left.0));
+    for (_, icon) in candidates {
+        if let Some(found) = resolve_icon_ref(icon) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// 读取已安装插件包自带的提供商图标（优先复用 `list_packs()` 摘要与内容寻址缓存）。
+pub(crate) fn read_provider_icon(provider_id: &str) -> Option<(Arc<[u8]>, &'static str)> {
+    if !valid_provider_id(provider_id) {
+        return None;
+    }
+    let packs = super::list_packs();
+    read_provider_icon_from_packs(provider_id, &packs)
+}
+
 /// 读取内容寻址的插件包/商店图标；未命中时做一次节流预热以兼容服务重启后的旧浏览器缓存。
 pub(crate) fn read(file: &str) -> Option<(Arc<[u8]>, &'static str)> {
     if !valid_filename(file) {
@@ -328,4 +405,147 @@ pub(crate) fn read(file: &str) -> Option<(Arc<[u8]>, &'static str)> {
     }
     warm_from_known_sources();
     lookup_cached(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::plugin_host::{
+        PackInstallSource, PackProviderSummary, PackSummary, PackSupportState, ProviderCategory,
+    };
+
+    fn make_pack(
+        id: &str,
+        enabled: bool,
+        icon: Option<String>,
+        providers: Vec<PackProviderSummary>,
+    ) -> PackSummary {
+        PackSummary {
+            id: id.to_string(),
+            name: id.to_string(),
+            description: None,
+            version: "0.1.0".to_string(),
+            support_state: PackSupportState::Supported,
+            required_version: None,
+            update_required: false,
+            compatibility_error: None,
+            unavailable_reason: None,
+            enabled,
+            signed: false,
+            installed_at: 0,
+            providers,
+            host: None,
+            startup: None,
+            provider_category: ProviderCategory::Agent,
+            entry_present: true,
+            protocol: 1,
+            homepage: None,
+            icon,
+            source: PackInstallSource::Local,
+            wasm_origins: Vec::new(),
+            wasm_requires: Vec::new(),
+            ui: Vec::new(),
+        }
+    }
+
+    fn make_provider(id: &str, enabled: bool, loaded: bool) -> PackProviderSummary {
+        PackProviderSummary {
+            id: id.to_string(),
+            label: id.to_string(),
+            enabled,
+            loaded,
+            overridden_by: None,
+        }
+    }
+
+    fn svg_data_uri(tag: &str) -> (String, Vec<u8>) {
+        let raw = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><title>{tag}</title></svg>")
+            .into_bytes();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&raw);
+        (format!("data:image/svg+xml;base64,{encoded}"), raw)
+    }
+
+    #[test]
+    fn valid_provider_id_rejects_traversal_and_invalid_chars() {
+        assert!(valid_provider_id("workbuddy"));
+        assert!(valid_provider_id("minimax-code_2"));
+        assert!(!valid_provider_id(""));
+        assert!(!valid_provider_id(&"a".repeat(65)));
+        assert!(!valid_provider_id("WorkBuddy"));
+        assert!(!valid_provider_id("../workbuddy"));
+        assert!(!valid_provider_id("foo/bar"));
+        assert!(!valid_provider_id("foo\\bar"));
+        assert!(!valid_provider_id("foo.bar"));
+    }
+
+    #[test]
+    fn read_provider_icon_from_packs_supports_data_uri_url_and_region_suffix() {
+        let (data_uri, svg_bytes) = svg_data_uri("dynamic-exact");
+        let cached_url = url_from_data_uri(&data_uri).unwrap_or_default();
+        assert!(cached_url.starts_with("/plugins/pack-icons/"));
+
+        let (base_uri, base_bytes) = svg_data_uri("dynamic-base");
+        let (intl_uri, intl_bytes) = svg_data_uri("dynamic-intl");
+
+        let packs = vec![
+            make_pack(
+                "pack-url",
+                true,
+                Some(cached_url),
+                vec![make_provider("community-url", true, true)],
+            ),
+            make_pack(
+                "pack-base",
+                true,
+                Some(base_uri),
+                vec![make_provider("demo-region", true, true)],
+            ),
+            make_pack(
+                "pack-intl",
+                true,
+                Some(intl_uri),
+                vec![make_provider("demo-exact-intl", true, true)],
+            ),
+            make_pack(
+                "pack-intl-base",
+                true,
+                Some(svg_data_uri("dynamic-intl-base").0),
+                vec![make_provider("demo-exact", true, true)],
+            ),
+        ];
+
+        // 已注册 /plugins/pack-icons/... 命中
+        let url_hit = read_provider_icon_from_packs("community-url", &packs);
+        assert_eq!(
+            url_hit.as_ref().map(|(bytes, mime)| (bytes.as_ref(), *mime)),
+            Some((svg_bytes.as_slice(), "image/svg+xml"))
+        );
+
+        // 去掉 -intl / -cn 地区后缀匹配基础 id
+        let suffix_hit = read_provider_icon_from_packs("demo-region-intl", &packs);
+        assert_eq!(
+            suffix_hit
+                .as_ref()
+                .map(|(bytes, mime)| (bytes.as_ref(), *mime)),
+            Some((base_bytes.as_slice(), "image/svg+xml"))
+        );
+        let cn_hit = read_provider_icon_from_packs("demo-region-cn", &packs);
+        assert_eq!(
+            cn_hit.as_ref().map(|(bytes, mime)| (bytes.as_ref(), *mime)),
+            Some((base_bytes.as_slice(), "image/svg+xml"))
+        );
+
+        // 精确匹配优先于基础 id 匹配
+        let exact_hit = read_provider_icon_from_packs("demo-exact-intl", &packs);
+        assert_eq!(
+            exact_hit
+                .as_ref()
+                .map(|(bytes, mime)| (bytes.as_ref(), *mime)),
+            Some((intl_bytes.as_slice(), "image/svg+xml"))
+        );
+
+        // 非法 id 与未命中均返回 None
+        assert!(read_provider_icon_from_packs("../pack-url", &packs).is_none());
+        assert!(read_provider_icon_from_packs("not-installed", &packs).is_none());
+    }
 }

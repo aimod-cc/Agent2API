@@ -1,0 +1,189 @@
+/* ── 手机端签到中心合作福利浮卡（仅联网有库存时显示）── */
+.fc-voucher-card {
+  --fc-voucher-gold: #986719;
+  --fc-voucher-gold-soft: rgba(214, 161, 62, 0.12);
+  --fc-voucher-gold-line: rgba(206, 152, 46, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 15px;
+  border-radius: var(--fc-r-lg, 20px);
+  border: 1px solid var(--fc-voucher-gold-line);
+  background: var(--fc-card);
+  box-shadow: var(--fc-shadow-card);
+}
+
+[data-theme="dark"] .fc-voucher-card {
+  --fc-voucher-gold: #f1c86d;
+  --fc-voucher-gold-soft: rgba(232, 191, 101, 0.14);
+  --fc-voucher-gold-line: rgba(232, 191, 101, 0.44);
+}
+
+.fc-voucher-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fc-voucher-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fc-voucher-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.fc-voucher-logo-img {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  display: block;
+}
+
+.fc-voucher-logo-dark {
+  display: none;
+}
+
+[data-theme="dark"] .fc-voucher-logo-light {
+  display: none;
+}
+
+[data-theme="dark"] .fc-voucher-logo-dark {
+  display: block;
+}
+
+.fc-voucher-logo-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--fc-voucher-gold-soft);
+  color: var(--fc-voucher-gold);
+  flex-shrink: 0;
+}
+
+.fc-voucher-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-voucher-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--fc-r-full);
+  border: 1px solid var(--fc-voucher-gold-line);
+  background: var(--fc-voucher-gold-soft);
+  color: var(--fc-voucher-gold);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.fc-voucher-close {
+  border: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: var(--fc-r-full);
+  background: transparent;
+  color: var(--fc-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fc-voucher-close:active {
+  background: var(--fc-block);
+}
+
+.fc-voucher-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--fc-voucher-gold);
+  line-height: 1.4;
+}
+
+.fc-voucher-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--fc-text-secondary);
+}
+
+.fc-voucher-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  border: 1px dashed var(--fc-voucher-gold-line);
+  background: var(--fc-block);
+}
+
+.fc-voucher-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--fc-text-secondary);
+}
+
+.fc-voucher-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fc-voucher-gold);
+  cursor: pointer;
+}
+
+.fc-voucher-code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--fc-divider);
+  background: var(--fc-card);
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--fc-text);
+  cursor: pointer;
+  user-select: all;
+  word-break: break-all;
+}
+
+.fc-voucher-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.fc-voucher-primary {
+  flex: 1;
+}

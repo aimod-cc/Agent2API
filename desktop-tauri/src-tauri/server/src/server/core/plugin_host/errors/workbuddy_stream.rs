@@ -57,7 +57,7 @@ fn project(mut error: GatewayError, reset: Option<i64>) -> GatewayError {
     let reset_at = reset.filter(|at| bounded_reset(*at, now));
     error.retry_after_secs = reset_at.and_then(|at| u64::try_from(at.saturating_sub(now)).ok()).map(|ms| ms.div_ceil(1000));
     error.plugin_metadata = Some(PluginErrorMetadata {
-        reset_at, credential_scope: None, provider_code: error.code.clone(),
+        reset_at, credential_scope: None, provider_code: error.code.clone(), account_semantic: None,
     });
     error
 }
@@ -123,7 +123,7 @@ pub(in crate::server::core::plugin_host) fn merge(previous: &mut GatewayError, n
     if previous.upstream_code.is_none() { previous.upstream_code = next.upstream_code; }
     let next_code = provider_code(&next).filter(|code| bounded_code(code)).map(str::to_string);
     let previous_meta = previous.plugin_metadata.get_or_insert_with(|| PluginErrorMetadata {
-        reset_at: None, credential_scope: None, provider_code: None,
+        reset_at: None, credential_scope: None, provider_code: None, account_semantic: None,
     });
     if previous_meta.reset_at.is_none() { previous_meta.reset_at = next.plugin_metadata.as_ref().and_then(|metadata| metadata.reset_at); }
     if previous_meta.provider_code.is_none() { previous_meta.provider_code = next_code; }

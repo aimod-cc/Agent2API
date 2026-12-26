@@ -4,7 +4,9 @@ import { CheckinRow } from './checkin-row'
 import { OfficeaceSubscriptionRow } from './checkin-officeace-row'
 import { PlansSection, type ListSlice, type PlansCounts } from './checkin-plans-section'
 import { CheckinPluginTasks } from './checkin-plugin-tasks'
+import { PartnerVoucherSection } from './checkin-partner-voucher'
 import { DetailLine, TaskTick, type StatusFilter } from './checkin-shared'
+import type { PartnerVoucherItem } from '../../../ui-shared/checkin-voucher'
 import {
   claimOnboarding, claimOnboardingBatch, onboardingClaimable, onboardingOf, queryOnboarding, queryOnboardingBatch,
 } from './checkin-onboarding'
@@ -255,6 +257,8 @@ export function BenefitsPanel({
   filter,
   onFilterChange,
   benefitKind,
+  partnerItems = [],
+  partnerFocused = false,
   onboardingRows,
   onboardingBusy,
   growthRows,
@@ -268,6 +272,8 @@ export function BenefitsPanel({
   filter: StatusFilter
   onFilterChange: (next: StatusFilter) => void
   benefitKind: BenefitKind
+  partnerItems?: PartnerVoucherItem[]
+  partnerFocused?: boolean
   onboardingRows: OnboardingEntry[]
   onboardingBusy: boolean
   growthRows: GrowthEntry[]
@@ -276,14 +282,17 @@ export function BenefitsPanel({
   onPlansCountsChange: (counts: PlansCounts) => void
   slices?: BenefitsSlices
 }): React.ReactElement {
-  const showOnboarding = benefitKind === 'all' || benefitKind === 'onboarding'
-  const showActivity = benefitKind === 'all' || benefitKind === 'activity'
-  const showGrowth = benefitKind === 'all' || benefitKind === 'growth'
+  const showPartner = (benefitKind === 'all' || benefitKind === 'partner') && partnerItems.length > 0
+  const showOnboarding = !partnerFocused && (benefitKind === 'all' || benefitKind === 'onboarding')
+  const showActivity = !partnerFocused && (benefitKind === 'all' || benefitKind === 'activity')
+  const showGrowth = !partnerFocused && (benefitKind === 'all' || benefitKind === 'growth')
 
   const campaigns = center.extras.campaigns ?? []
   const plans = center.extras.plans
-  const scopedActivityCount = campaigns.filter(row => !providerId || row.provider === providerId).length
-    + plans.filter(row => !providerId || row.provider === providerId).length
+  const scopedActivityCount = partnerFocused
+    ? 0
+    : campaigns.filter(row => !providerId || row.provider === providerId).length
+      + plans.filter(row => !providerId || row.provider === providerId).length
   const pagedOnboarding = slices ? onboardingRows.slice(slices.onboarding.start, slices.onboarding.end) : onboardingRows
   const pagedGrowth = slices ? growthRows.slice(slices.growth.start, slices.growth.end) : growthRows
   const hasOnboardingVisible = showOnboarding && onboardingRows.length > 0
@@ -298,29 +307,37 @@ export function BenefitsPanel({
   const hasGrowthVisible = showGrowth && growthRows.length > 0
   const hasGrowthOnPage = showGrowth && pagedGrowth.length > 0
 
-  const taskCategories = benefitKind === 'activity'
-    ? ['rewards']
-    : benefitKind === 'growth'
-      ? ['growth']
-      : benefitKind === 'onboarding'
-        ? []
-        : ['rewards', 'growth']
-  const visiblePluginTasks = (center.pluginTasks ?? []).filter(
-    row => (!providerId || row.provider === providerId) && taskCategories.includes(row.category),
-  )
+  const taskCategories = partnerFocused
+    ? []
+    : benefitKind === 'activity'
+      ? ['rewards']
+      : benefitKind === 'growth'
+        ? ['growth']
+        : benefitKind === 'onboarding' || benefitKind === 'partner'
+          ? []
+          : ['rewards', 'growth']
+  const visiblePluginTasks = taskCategories.length === 0
+    ? []
+    : (center.pluginTasks ?? []).filter(
+      row => (!providerId || row.provider === providerId) && taskCategories.includes(row.category),
+    )
 
   const emptyMessage = filter === 'done'
-    ? t('暂无已完成或已领取的账号，切到「全部」查看。')
+    ? t('暂无已完成或已领取的条目，切到「全部」查看。')
     : filter === 'pending'
-      ? t('当前没有待处理的账号。')
+      ? t('当前没有待处理的条目。')
       : t('没有支持福利与任务的账号，请添加账号并更新提供商插件。')
 
-  const isAllEmpty = !hasOnboardingVisible && !hasActivityVisible && !hasGrowthVisible && visiblePluginTasks.length === 0
+  const isAllEmpty = !showPartner && !hasOnboardingVisible && !hasActivityVisible && !hasGrowthVisible && visiblePluginTasks.length === 0
 
   return (
     <div className='flex flex-col'>
+      {showPartner ? (
+        <PartnerVoucherSection items={partnerItems} focused={partnerFocused} />
+      ) : null}
+
       {hasOnboardingOnPage ? (
-        <div className='pb-1'>
+        <div className={cn('pb-1', showPartner && 'border-t border-hairline')}>
           <BenefitGroupHeader
             title={`${t('新手福利')}${slices && slices.onboarding.start > 0 ? t('（续）') : ''}`}
             count={onboardingRows.length}
@@ -354,11 +371,11 @@ export function BenefitsPanel({
           <PlansSection
             campaigns={campaigns}
             plans={plans}
-            providerId={providerId}
+            providerId={partnerFocused ? '__partner_only__' : providerId}
             filter={filter}
             onFilterChange={onFilterChange}
             onCountsChange={onPlansCountsChange}
-            topDivider={hasOnboardingOnPage}
+            topDivider={showPartner || hasOnboardingOnPage}
             campaignSlice={showActivity ? slices?.campaigns : { start: 0, end: 0 }}
             planSlice={showActivity ? slices?.plans : { start: 0, end: 0 }}
             embedded
@@ -368,7 +385,7 @@ export function BenefitsPanel({
       ) : null}
 
       {hasGrowthOnPage ? (
-        <div className={cn('pb-1', (hasOnboardingOnPage || hasActivityOnPage) && 'border-t border-hairline')}>
+        <div className={cn('pb-1', (showPartner || hasOnboardingOnPage || hasActivityOnPage) && 'border-t border-hairline')}>
           <BenefitGroupHeader
             title={`${t('成长任务')}${slices && slices.growth.start > 0 ? t('（续）') : ''}`}
             count={growthRows.length}
@@ -400,7 +417,7 @@ export function BenefitsPanel({
       ) : null}
 
       {visiblePluginTasks.length > 0 ? (
-        <div className={cn('px-4 py-3', (hasOnboardingOnPage || hasActivityOnPage || hasGrowthOnPage) && 'border-t border-hairline')}>
+        <div className={cn('px-4 py-3', (showPartner || hasOnboardingOnPage || hasActivityOnPage || hasGrowthOnPage) && 'border-t border-hairline')}>
           <CheckinPluginTasks center={center} provider={providerId} categories={taskCategories} />
         </div>
       ) : null}

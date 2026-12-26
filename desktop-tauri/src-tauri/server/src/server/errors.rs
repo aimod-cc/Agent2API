@@ -65,6 +65,8 @@ pub(crate) struct PluginErrorMetadata {
     pub credential_scope: Option<String>,
     /// 有界文本业务码；与防重放标记及数字upstream_code分开保存。
     pub provider_code: Option<String>,
+    /// 插件显式申报的标准账户 / 凭证 / 用量错误语义。
+    pub account_semantic: Option<crate::server::core::account_error_semantics::AccountErrorSemantic>,
 }
 
 impl GatewayError {
@@ -148,6 +150,30 @@ impl GatewayError {
         if let Some(code) = code {
             self.upstream_code = Some(code);
         }
+        self
+    }
+
+    /// 读取插件显式申报的标准账户 / 凭证 / 用量错误语义。
+    pub(crate) fn account_semantic(
+        &self,
+    ) -> Option<crate::server::core::account_error_semantics::AccountErrorSemantic> {
+        self.plugin_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.account_semantic)
+    }
+
+    /// 挂上标准账户 / 凭证 / 用量错误语义（保留已有插件元数据字段）。
+    pub(crate) fn with_account_semantic(
+        mut self,
+        semantic: crate::server::core::account_error_semantics::AccountErrorSemantic,
+    ) -> Self {
+        let metadata = self.plugin_metadata.get_or_insert_with(|| PluginErrorMetadata {
+            reset_at: None,
+            credential_scope: None,
+            provider_code: None,
+            account_semantic: None,
+        });
+        metadata.account_semantic = Some(semantic);
         self
     }
 

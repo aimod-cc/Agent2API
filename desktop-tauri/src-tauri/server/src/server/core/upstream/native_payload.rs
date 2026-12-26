@@ -76,6 +76,14 @@ pub(super) fn prepare(
     degraded: bool,
 ) -> Result<super::payload::SendBody<'static>, GatewayError> {
     let mut body = native.routed(ctx.body);
+    if native.protocol == WireProtocol::Chat
+        && super::stop_normalize::normalize_stop_in_place(&mut body)
+    {
+        crate::server::logging::verbose(
+            "[Upstream]",
+            &format!("停止词形态归一：已将原生 Chat 顶层 stop 整理为上游兼容形态 provider={provider}"),
+        );
+    }
     if ctx.compact_routed || ctx.title_routed {
         crate::server::core::compact_routing::parameters::clear_source_reasoning(&mut body);
     }

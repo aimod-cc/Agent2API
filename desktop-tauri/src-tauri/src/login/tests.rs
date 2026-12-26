@@ -307,4 +307,197 @@ use super::*;
         assert!(kuku_login_url(&url::Url::parse("https://wk.baidu.com/").unwrap()));
         assert!(!kuku_login_url(&url::Url::parse("https://evilbaidu.com/").unwrap()));
     }
+
+    #[test]
+    fn dynamic_navigation_enforces_allowed_hosts() {
+        let auth = url::Url::parse("https://app.example.com/authorize").unwrap();
+        let restricted = DynamicNavigation::new(
+            "custom-plugin",
+            &auth,
+            &json!({ "allowedHosts": ["*.example.com", "sso.vendor.org"] }),
+        )
+        .unwrap();
+        assert!(restricted.allows(&url::Url::parse("https://app.example.com/step1").unwrap()));
+        assert!(restricted.allows(&url::Url::parse("https://login.sso.vendor.org/auth").unwrap()));
+        assert!(!restricted.allows(&url::Url::parse("https://evil.org/phish").unwrap()));
+        assert!(!restricted.allows(&url::Url::parse("https://user:pass@app.example.com/").unwrap()));
+        assert!(!restricted.allows(&url::Url::parse("http://app.example.com/callback").unwrap()));
+
+        let open_https = DynamicNavigation::new("custom-plugin", &auth, &json!({})).unwrap();
+        assert!(open_https.allows(&url::Url::parse("https://accounts.google.com/o/oauth2/auth").unwrap()));
+        assert!(!open_https.allows(&url::Url::parse("http://127.0.0.1:43210/callback").unwrap()));
+        assert!(!open_https.allows(&url::Url::parse("file:///etc/passwd").unwrap()));
+    }
+
+    #[test]
+    fn dynamic_navigation_supports_declared_callbacks_and_rejects_dangerous_schemes() {
+        let auth = url::Url::parse("https://auth.vendor.com/login").unwrap();
+        let policy = DynamicNavigation::new(
+            "custom-plugin",
+            &auth,
+            &json!({
+                "allowedHosts": ["vendor.com"],
+                "callbackUrls": [
+                    "myapp://auth/callback",
+                    "http://127.0.0.1:45678/oauth/cb"
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(policy.has_local_callback());
+        assert!(policy.is_callback(&url::Url::parse("myapp://AUTH/callback?code=123").unwrap()));
+        assert!(policy.is_callback(&url::Url::parse("http://localhost:45678/oauth/cb?code=123").unwrap()));
+        assert!(!policy.is_callback(&url::Url::parse("office-raccoon://auth/callback?code=123").unwrap()));
+
+        let alias_policy = DynamicNavigation::new(
+            "custom-plugin",
+            &auth,
+            &json!({ "callbacks": ["orcaterm://oauth_callback"] }),
+        )
+        .unwrap();
+        assert!(alias_policy.is_callback(&url::Url::parse("orcaterm://oauth_callback?session_id=abc").unwrap()));
+
+        let suppressed = DynamicNavigation::new(
+            "custom-plugin",
+            &auth,
+            &json!({
+                "callbackUrls": ["myapp://auth/callback"],
+                "captureCallback": false
+            }),
+        )
+        .unwrap();
+        assert!(!suppressed.is_callback(&url::Url::parse("myapp://auth/callback?code=1").unwrap()));
+
+        for bad in [
+            "file:///tmp/callback",
+            "javascript:alert(1)",
+            "data:text/html,<script>",
+            "about:blank",
+            "blob:https://vendor.com/1234",
+            "myapp://user:pass@auth/callback",
+            "https://user@vendor.com/callback",
+            "http://evil.example.com/callback",
+            "myapp:///no-host",
+            "not-a-url",
+        ] {
+            let err = DynamicNavigation::new("custom-plugin", &auth, &json!({ "callbackUrls": [bad] }));
+            assert!(err.is_err(), "expected callback url to be rejected: {bad}");
+        }
+        assert!(DynamicNavigation::new("custom-plugin", &auth, &json!({ "callbackUrls": [123] })).is_err());
+        let too_many: Vec<String> = (0..17).map(|idx| format!("myapp://cb-{idx}/done")).collect();
+        assert!(DynamicNavigation::new("custom-plugin", &auth, &json!({ "callbackUrls": too_many })).is_err());
+    }
+
+    #[test]
+    fn dynamic_navigation_preserves_raccoon_legacy_callback_fallback() {
+        let auth = url::Url::parse("https://xiaohuanxiong.com/code/authorize").unwrap();
+        let legacy = DynamicNavigation::new("raccoon", &auth, &json!({})).unwrap();
+        assert!(legacy.is_callback(&url::Url::parse("office-raccoon://auth/callback?code=1&state=2").unwrap()));
+
+        let declared = DynamicNavigation::new(
+            "raccoon",
+            &auth,
+            &json!({ "callbackUrls": ["new-raccoon://oauth/done"] }),
+        )
+        .unwrap();
+        assert!(declared.is_callback(&url::Url::parse("new-raccoon://oauth/done?code=1").unwrap()));
+        assert!(!declared.is_callback(&url::Url::parse("office-raccoon://auth/callback?code=1").unwrap()));
+
+        let explicit_empty = DynamicNavigation::new("raccoon", &auth, &json!({ "callbackUrls": [] })).unwrap();
+        assert!(!explicit_empty.is_callback(&url::Url::parse("office-raccoon://auth/callback?code=1").unwrap()));
+    }
+
+    #[test]
+    fn dynamic_navigation_handles_login_ui_flags_and_locks_cookie_providers() {
+        let auth = url::Url::parse("https://auth.example.com/login").unwrap();
+
+        let declared = DynamicNavigation::new(
+            "custom-plugin",
+            &auth,
+            &json!({
+                "allowHttpsPopups": false,
+                "login_ui": { "allowHttpsPopups": true, "directLoopbackCallback": true }
+            }),
+        )
+        .unwrap();
+        assert!(declared.allow_https_popups());
+        assert!(declared.direct_loopback_callback());
+        assert!(!declared.redirect_popups_to_main());
+
+        let direct_only = DynamicNavigation::new(
+            "custom-plugin",
+            &auth,
+            &json!({ "directLoopbackCallback": true }),
+        )
+        .unwrap();
+        assert!(direct_only.direct_loopback_callback());
+        assert!(!direct_only.allow_https_popups());
+        assert!(direct_only.redirect_popups_to_main());
+
+        let legacy_codearts = DynamicNavigation::new("codearts", &auth, &json!({})).unwrap();
+        assert!(legacy_codearts.direct_loopback_callback());
+        assert!(legacy_codearts.redirect_popups_to_main());
+        assert!(!legacy_codearts.allow_https_popups());
+
+        let codearts_override = DynamicNavigation::new(
+            "codearts",
+            &auth,
+            &json!({ "login_ui": { "directLoopbackCallback": false, "allowHttpsPopups": true } }),
+        )
+        .unwrap();
+        assert!(!codearts_override.direct_loopback_callback());
+        assert!(codearts_override.allow_https_popups());
+
+        let legacy_officeace = DynamicNavigation::new("officeace", &auth, &json!({})).unwrap();
+        assert!(legacy_officeace.allow_https_popups());
+        assert!(!legacy_officeace.direct_loopback_callback());
+
+        for protected in ["kuku", "dumate", "doubaowork", "monkeycode", "monkeycode-intl", "deepseek-web"] {
+            let mut locked = DynamicNavigation::new(
+                protected,
+                &auth,
+                &json!({
+                    "allowedHosts": ["example.com"],
+                    "login_ui": {
+                        "allowHttpsPopups": true,
+                        "directLoopbackCallback": true,
+                        "socialRestore": true
+                    }
+                }),
+            )
+            .unwrap();
+            assert!(!locked.allow_https_popups(), "must lock popups for {protected}");
+            assert!(!locked.direct_loopback_callback(), "must lock direct callback for {protected}");
+            assert!(!locked.resolve_social_restore(protected, "embedded", &json!({ "socialRestore": true }), true));
+            assert!(!locked.allows(&url::Url::parse("https://accounts.google.com/").unwrap()));
+        }
+    }
+
+    #[test]
+    fn dynamic_navigation_social_restore_and_host_policy_work_as_declared() {
+        let auth = url::Url::parse("https://www.workbuddy.ai/login").unwrap();
+        let mut policy = DynamicNavigation::new(
+            "workbuddy-intl",
+            &auth,
+            &json!({ "allowedHosts": ["workbuddy.ai"] }),
+        )
+        .unwrap();
+        assert!(!policy.allows(&url::Url::parse("https://accounts.google.com/o/oauth2/auth").unwrap()));
+        assert!(policy.resolve_social_restore("workbuddy-intl", "embedded", &json!({}), true));
+        assert!(policy.allows(&url::Url::parse("https://accounts.google.com/o/oauth2/auth").unwrap()));
+        assert!(!policy.resolve_social_restore(
+            "workbuddy-intl",
+            "embedded",
+            &json!({ "login_ui": { "socialRestore": false } }),
+            true
+        ));
+        assert!(!policy.allows(&url::Url::parse("https://accounts.google.com/o/oauth2/auth").unwrap()));
+        assert!(!policy.resolve_social_restore("workbuddy-intl", "external", &json!({ "socialRestore": true }), true));
+        assert!(!policy.resolve_social_restore("workbuddy", "embedded", &json!({ "socialRestore": true }), true));
+
+        assert!(host_allowed(&url::Url::parse("https://chat.deepseek.com/").unwrap(), HostPolicy::DeepSeek));
+        assert!(!host_allowed(&url::Url::parse("https://evil.example.com/").unwrap(), HostPolicy::DeepSeek));
+        assert!(host_allowed(&url::Url::parse("http://127.0.0.1:12345/cb").unwrap(), HostPolicy::Unrestricted));
+        assert!(!host_allowed(&url::Url::parse("javascript:alert(1)").unwrap(), HostPolicy::Unrestricted));
+    }
 }

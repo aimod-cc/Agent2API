@@ -496,6 +496,18 @@ fn select_target_account_sync(
             "所有账号均已禁用，无账号可转发：请在账号页启用至少一个账号",
         ).with_route_snapshot(decision.clone()));
     }
+    if pinned.is_none()
+        && enabled
+            .iter()
+            .all(|account| matches!(account.get("needsRelogin"), Some(Value::Bool(true))))
+    {
+        return Err(GatewayError::with_status(
+            401,
+            "所有启用中的账号登录凭证均已失效，需要重新登录：请在账号页重新登录至少一个账号",
+        )
+        .with_code("relogin_required")
+        .with_route_snapshot(decision.clone()));
+    }
 
     let busy = super::account_admission::inspect_busy(
         &candidates,
@@ -523,7 +535,12 @@ fn select_target_account_sync(
             .with_code("image_account_unavailable").with_route_snapshot(decision.clone()));
     }
     if pinned.is_none() {
-        let earliest = enabled.iter().map(|account| routing::rate_limit_reset_at(account, keys, now)).filter(|at| *at > now).min();
+        let earliest = enabled
+            .iter()
+            .filter(|account| !matches!(account.get("needsRelogin"), Some(Value::Bool(true))))
+            .map(|account| routing::rate_limit_reset_at(account, keys, now))
+            .filter(|at| *at > now)
+            .min();
         if let Some(at) = earliest {
             return Err(GatewayError::with_status(429, format!("当前路由对象处于冷却期，最早 {} 恢复；未提前重发", errors::format_reset_at_text(at)))
                 .with_code("routing_cooldown").with_retry_after_seconds(at.saturating_sub(now).max(0) as u64 / 1000 + 1)
@@ -537,6 +554,11 @@ fn select_target_account_sync(
         let Some(id) = routing::account_id(account) else {
             continue;
         };
+        if pinned.is_none()
+            && matches!(account.get("needsRelogin"), Some(Value::Bool(true)))
+        {
+            continue;
+        }
         if tried_ids.iter().any(|tried| tried == &crate::server::core::routing_groups::attempt_key(account)) {
             continue;
         }
@@ -1018,7 +1040,10 @@ pub(super) fn earliest_limit_reset_at(
     let now = logging::now_ms();
     let accounts: Vec<Value> = scoped_accounts(service, providers, keys.request_model(), None, None)
         .into_iter()
-        .filter(|account| !matches!(account.get("enabled"), Some(Value::Bool(false))))
+        .filter(|account| {
+            !matches!(account.get("enabled"), Some(Value::Bool(false)))
+                && !matches!(account.get("needsRelogin"), Some(Value::Bool(true)))
+        })
         .collect();
     earliest_limit_reset_at_in(&accounts, keys, now)
 }

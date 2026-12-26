@@ -82,10 +82,17 @@ pub struct PluginErrorClassification {
     pub hard_stop: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginErrorSemantic {
+    pub semantic: crate::server::core::account_error_semantics::AccountErrorSemantic,
+    pub codes: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclaredErrorPolicy {
     pub rules: Vec<PluginErrorRule>,
     pub classifications: Vec<PluginErrorClassification>,
+    pub semantics: Vec<PluginErrorSemantic>,
 }
 
 /// 换账号上限的上界：与转发层 `MAX_ROUTE_ATTEMPTS` 对齐。

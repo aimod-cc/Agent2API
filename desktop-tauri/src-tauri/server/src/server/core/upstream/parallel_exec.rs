@@ -501,14 +501,15 @@ pub(super) async fn execute_single_target_for_parallel(
                                 .await
                         {
                             branch_telemetry
-                                .note_attempt_retry("登录凭证已刷新，在原账号重试一次", Some(401), 0);
+                                .note_attempt_retry("登录凭证已刷新，在原账号重试一次", Some(401), 0, Some(&failure.error.message));
                             session = fresh;
                             continue;
                         }
                     } else if let Err(refresh_error) = &refresh_result {
                         crate::server::core::blocking::in_place(|| {
-                            crate::server::core::credential_maintenance::note_refresh_failure(
+                            crate::server::core::credential_maintenance::note_refresh_failure_for(
                                 &service.store,
+                                Some(provider_id),
                                 &account_id,
                                 refresh_before,
                                 refresh_error,

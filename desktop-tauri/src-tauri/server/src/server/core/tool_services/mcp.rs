@@ -217,7 +217,7 @@ async fn call_tool(
                     .await
                     .map(|run| (run.payload, run.successful))
             } else {
-                super::run_fetch(items.clone())
+                super::run_fetch(&ctx.store, ctx.scope.as_ref(), items.clone())
                     .await
                     .map(|run| (run.payload, run.successful))
             };

@@ -110,6 +110,15 @@ impl RequestStats {
             })
         };
         if let Some((_, _, terminal_exists, did_trim)) = outcome {
+            if !terminal_exists
+                && !record.is_test
+                && !record.account_id.is_empty()
+                && (record.status == 0
+                    || (200..400).contains(&record.status)
+                    || record.total_tokens > 0)
+            {
+                crate::server::core::credit_expiry::note_real_request(&record.account_id, record.ts);
+            }
             if did_trim {
                 self.origin_daily_cache.invalidate();
             } else if !terminal_exists {

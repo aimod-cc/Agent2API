@@ -157,7 +157,15 @@ impl Receipt {
 }
 
 pub(super) fn applies(provider: &str, method: u64) -> bool {
-    provider == "kiro" && method == 0
+    provider == "kiro"
+        && method == 0
+        && super::uses_legacy_loopback(
+            provider,
+            &[
+                crate::server::core::plugin_host::wasm::managed_policy::KIRO_PORTAL_PROFILE,
+                crate::server::core::plugin_host::wasm::managed_policy::KIRO_AWS_PROFILE,
+            ],
+        )
 }
 fn invalid() -> GatewayError {
     GatewayError::bad_request("Kiro 授权地址或阶段材料不属于本次登录，未继续")

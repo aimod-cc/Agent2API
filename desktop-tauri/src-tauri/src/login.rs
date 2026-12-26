@@ -63,6 +63,7 @@ mod state;
 mod target;
 #[cfg(test)]
 mod tests;
+mod webview_capture;
 
 pub(crate) use target::LoginTarget;
 
@@ -70,20 +71,17 @@ pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub use embedded::open_in_browser;
-pub(crate) use embedded::{read_window_cookies, run_cookie_login, run_cookie_login_with_proxy};
+pub(crate) use embedded::{read_window_cookies, run_cookie_login_with_proxy};
 pub use kuku::{start_kuku_sms, submit_kuku_sms_code};
 pub(crate) use providers::start_provider_login;
-#[allow(unused_imports)]
-pub use providers::{start, start_autoclaw_oauth, start_with_options};
+pub use providers::{start_autoclaw_oauth, start_with_options};
 pub(crate) use state::abort_active_for_session_change;
 pub use state::{cancel, current_login, LoginState};
 
 use dynamic::{is_loopback_host, run_dynamic_login, DynamicNavigation};
-#[allow(unused_imports)]
-use embedded::{open_external, run_embedded, run_embedded_with_proxy};
+use embedded::{open_external, run_embedded};
 use kuku::{kuku_cookie_header, kuku_cookie_snapshot, kuku_log_bduss_candidates, kuku_login_url, kuku_sms_script, submit_kuku_login};
-#[allow(unused_imports)]
-use policy::{host_allowed, is_login_callback, normalize_provider, social_restore_script};
+use policy::{host_allowed, is_social_identity_host, social_restore_script, HostPolicy};
 use state::{
     clear_active_login, emit_login_progress, emit_login_progress_detail,
     emit_login_state, login_is_current, login_is_current_for, login_window_label, poll_once,

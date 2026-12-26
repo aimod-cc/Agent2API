@@ -425,17 +425,53 @@ pub struct FetchRun {
     pub successful: usize,
 }
 
-/// 执行一次批量抓取
-pub async fn run_fetch(urls: Vec<String>) -> Result<FetchRun, SearchError> {
-    let provider = super::load().selection.fetch;
-    if !super::is_fetch_provider(&provider) || !super::configured_provider(&provider) {
-        return Err(SearchError::new(
-            SearchErrorCode::Configuration,
-            format!(
-                "Configured fetch provider \"{provider}\" is not enabled or not configured with an API key"
-            ),
-        ));
-    }
+/// 执行一次批量抓取（同时支持内置 API Key 提供商与声明了 `fetch: true` 的账号型提供商插件）
+pub async fn run_fetch(
+    store: &AccountStore,
+    scope: Option<&KeyScope>,
+    urls: Vec<String>,
+) -> Result<FetchRun, SearchError> {
+    let config = super::load();
+    let provider = config.selection.fetch;
+    let is_api_key = super::API_KEY_PROVIDERS.contains(&provider.as_str());
+    let account_source = if is_api_key {
+        if !super::configured_provider(&provider) {
+            return Err(SearchError::new(
+                SearchErrorCode::Configuration,
+                format!(
+                    "Configured fetch provider \"{provider}\" is not enabled or not configured with an API key"
+                ),
+            ));
+        }
+        None
+    } else {
+        if !super::is_fetch_provider(&provider) {
+            return Err(SearchError::new(
+                SearchErrorCode::Configuration,
+                format!(
+                    "{} 未安装、未启用或不支持账号网页抓取",
+                    super::provider_display_name(&provider)
+                ),
+            ));
+        }
+        let entry = config.providers.get(&provider).cloned().unwrap_or_default();
+        if !entry.enabled {
+            return Err(SearchError::new(
+                SearchErrorCode::Configuration,
+                format!("网页抓取提供商 {} 未启用", super::provider_display_name(&provider)),
+            ));
+        }
+        if !key_scope::allows_provider(scope, &provider) {
+            return Err(SearchError::new(
+                SearchErrorCode::PermissionDenied,
+                format!(
+                    "{}: 当前网关 Key 未获准使用该提供商",
+                    super::provider_display_name(&provider)
+                ),
+            ));
+        }
+        Some(account_search::prepare_fetch(store, &provider, &entry).await?)
+    };
 
     let (accepted, rejected) = normalize_fetch_urls(urls);
     if accepted.is_empty() {
@@ -445,8 +481,16 @@ pub async fn run_fetch(urls: Vec<String>) -> Result<FetchRun, SearchError> {
         ));
     }
     let normalized: Vec<String> = accepted.iter().map(|(_, normalized)| normalized.clone()).collect();
-    let timeout = super::timeout_seconds(super::WEB_SEARCH_SERVICE_ID);
-    let (pages, mut errors) = providers::fetch(&provider, &normalized, timeout).await?;
+    let timeout = config
+        .timeouts
+        .get(super::WEB_SEARCH_SERVICE_ID)
+        .copied()
+        .unwrap_or(30)
+        .clamp(super::TIMEOUT_MIN_SECONDS, super::TIMEOUT_MAX_SECONDS);
+    let (pages, mut errors) = match account_source {
+        Some(source) => source.fetch(store, &normalized, timeout).await?,
+        None => providers::fetch(&provider, &normalized, timeout).await?,
+    };
     let by_normalized: std::collections::HashMap<&str, &str> = accepted
         .iter()
         .map(|(input, normalized)| (normalized.as_str(), input.as_str()))
@@ -455,7 +499,8 @@ pub async fn run_fetch(urls: Vec<String>) -> Result<FetchRun, SearchError> {
     for page in pages {
         let number = numbered.len() + 1;
         let requested_url = by_normalized
-            .get(page.url.as_str())
+            .get(page.requested_url.as_str())
+            .or_else(|| by_normalized.get(page.url.as_str()))
             .map(|input| (*input).to_string())
             .unwrap_or_else(|| page.requested_url.clone());
         numbered.push(json!({

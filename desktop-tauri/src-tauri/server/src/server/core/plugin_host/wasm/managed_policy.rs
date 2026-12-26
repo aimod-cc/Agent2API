@@ -182,13 +182,24 @@ fn approved(provider: &str, method: u64, id: &str) -> Option<Profile> {
     }
 }
 
+const LEGACY_BUILTIN_PROFILE_IDS: &[&str] = &[
+    "autoclaw-intl.zai.v1",
+    "autoclaw-intl.google.v1",
+    CATPAW_PROFILE,
+    KIRO_PORTAL_PROFILE,
+    KIRO_AWS_PROFILE,
+    TRAE_PROFILE,
+];
+const MAX_CUSTOM_PORTS: usize = 16;
+const MAX_AUTHORIZATION_ORIGINS: usize = 48;
+
 fn valid_custom_id(id: &str) -> bool {
     let bytes = id.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 64
         && bytes[0].is_ascii_lowercase()
         && bytes.iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(*byte, b'.' | b'_' | b'-'))
-        && !["autoclaw-intl.", "catpaw.", "kiro.", "trae."].iter().any(|prefix| id.starts_with(prefix))
+        && !LEGACY_BUILTIN_PROFILE_IDS.contains(&id)
 }
 
 fn valid_custom_path(path: &str) -> bool {
@@ -233,7 +244,7 @@ impl Declaration {
             || self.methods.iter().collect::<std::collections::HashSet<_>>().len() != self.methods.len()
             || self.loopback_profiles.len() > 8
             || self.custom_loopback_profiles.len() > 8
-            || self.authorization_origins.len() > if provider == "kiro" { KIRO_AWS_ORIGINS.len() + 1 } else { 16 }
+            || self.authorization_origins.len() > MAX_AUTHORIZATION_ORIGINS
         { return Err("托管登录权限声明无效".into()); }
         let mut approved_origins: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut profiles: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -253,8 +264,8 @@ impl Declaration {
             if !matches!(custom.host.as_str(), "127.0.0.1" | "localhost") || !valid_custom_path(&custom.path) {
                 return Err("自定义本地回调仅允许 127.0.0.1 或 localhost 及规范路径".into());
             }
-            if custom.ports.is_empty() || custom.ports.len() > 8 {
-                return Err("自定义本地回调端口列表数量无效（1–8 个）".into());
+            if custom.ports.is_empty() || custom.ports.len() > MAX_CUSTOM_PORTS {
+                return Err(format!("自定义本地回调端口列表数量无效（1–{MAX_CUSTOM_PORTS} 个）"));
             }
             let mut seen_ports = std::collections::HashSet::new();
             for port in &custom.ports {
@@ -262,8 +273,8 @@ impl Declaration {
                     return Err("自定义本地回调端口仅允许 0（随机高位端口）或 1024–65535 且不可重复".into());
                 }
             }
-            if custom.authorization_origins.is_empty() || custom.authorization_origins.len() > 4 {
-                return Err("自定义本地回调必须声明 1–4 个精确 HTTPS 授权来源".into());
+            if custom.authorization_origins.is_empty() || custom.authorization_origins.len() > MAX_AUTHORIZATION_ORIGINS {
+                return Err(format!("自定义本地回调必须声明 1–{MAX_AUTHORIZATION_ORIGINS} 个精确 HTTPS 授权来源"));
             }
             for origin in &custom.authorization_origins {
                 if !valid_public_https_origin(origin) {
@@ -462,5 +473,54 @@ mod tests {
         }))
         .expect("deserialize");
         assert!(bad_redirect_param.validate("demo-provider").is_err());
+    }
+
+    #[test]
+    fn custom_loopback_allows_migrated_v2_ids_ten_ports_and_blocks_legacy_collisions() {
+        let valid: Declaration = serde_json::from_value(json!({
+            "methods": [0],
+            "custom_loopback_profiles": [
+                {
+                    "id": "trae.pkce.v2",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/authorize",
+                    "ports": [0],
+                    "authorization_origins": ["https://www.trae.cn"]
+                },
+                {
+                    "id": "kiro.aws.v2",
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/oauth/callback",
+                    "ports": [3128, 4649, 6588, 8008, 9091, 49153, 50153, 51153, 52153, 53153],
+                    "authorization_origins": [
+                        "https://oidc.us-east-1.amazonaws.com",
+                        "https://oidc.eu-central-1.amazonaws.com",
+                        "https://oidc.ap-northeast-1.amazonaws.com",
+                        "https://oidc.ap-southeast-1.amazonaws.com",
+                        "https://oidc.us-west-2.amazonaws.com"
+                    ]
+                }
+            ]
+        }))
+        .expect("deserialize v2 profiles");
+        valid.validate("any-provider").expect("v2 ids and 10 ports should validate");
+
+        for legacy in LEGACY_BUILTIN_PROFILE_IDS {
+            let collides: Declaration = serde_json::from_value(json!({
+                "methods": [0],
+                "custom_loopback_profiles": [{
+                    "id": legacy,
+                    "method": 0,
+                    "host": "127.0.0.1",
+                    "path": "/cb",
+                    "ports": [0],
+                    "authorization_origins": ["https://auth.example.com"]
+                }]
+            }))
+            .expect("deserialize collision");
+            assert!(collides.validate("any-provider").is_err(), "{legacy} should be rejected");
+        }
     }
 }

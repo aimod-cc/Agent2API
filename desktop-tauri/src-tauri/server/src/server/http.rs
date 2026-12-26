@@ -845,6 +845,12 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/plugins/provider-settings/upstream-sync", post(api::plugin_provider_settings::sync_upstream))
         .route("/api/plugins/progress", get(api::plugins::progress))
         .route("/api/plugins/scripts/install", post(api::plugins::install_script))
+        .route(
+            "/api/plugins/scripts/install-archive",
+            post(api::plugins::install_script_archive).route_layer(
+                axum::extract::DefaultBodyLimit::max(api::plugins::MAX_SCRIPT_ARCHIVE_UPLOAD_BYTES),
+            ),
+        )
         .route("/api/plugins/scripts/change", post(api::plugins::change_script))
         .route("/api/plugins/scripts/settings", post(api::plugins::script_settings))
         .route(

@@ -28,6 +28,7 @@
 use serde_json::Value;
 
 use crate::server::core::account_store::store_util::js_truthy;
+use crate::server::core::credit_expiry::{self, DayActiveAccounts};
 use crate::server::core::usage_records;
 
 /// 明细表名。建表 / 写入 / 裁剪共用。
@@ -248,6 +249,7 @@ const CREATE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS account_credit_snapsh
     credit_used      REAL    NOT NULL,
     credit_remaining REAL    NOT NULL,
     credit_total     REAL    NOT NULL,
+    credit_expired   REAL    NOT NULL DEFAULT 0.0,
     PRIMARY KEY (account_id, wallet_type, ts)
 );
 CREATE INDEX IF NOT EXISTS idx_account_credit_snapshots_ts ON account_credit_snapshots(ts);
@@ -256,11 +258,12 @@ CREATE TABLE IF NOT EXISTS account_credit_seen (
     first_ts   INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS account_credit_daily (
-    account_id  TEXT    NOT NULL,
-    day         TEXT    NOT NULL,
-    credit_used REAL    NOT NULL,
-    resets      INTEGER NOT NULL,
-    samples     INTEGER NOT NULL,
+    account_id     TEXT    NOT NULL,
+    day            TEXT    NOT NULL,
+    credit_used    REAL    NOT NULL,
+    credit_expired REAL    NOT NULL DEFAULT 0.0,
+    resets         INTEGER NOT NULL,
+    samples        INTEGER NOT NULL,
     PRIMARY KEY (account_id, day)
 );
 CREATE TABLE IF NOT EXISTS account_credit_daily_days (
@@ -271,10 +274,18 @@ CREATE TABLE IF NOT EXISTS account_credit_meta (
     value TEXT NOT NULL
 );";
 
+fn ensure_tables(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(CREATE_TABLE_SQL)?;
+    credit_expiry::ensure_schema(conn)
+}
+
 static DB: OnceLock<Option<Db>> = OnceLock::new();
 
 /// 注入数据库句柄（与 `usage_records::install` 同一模式、同一个库）。
 pub fn install(db: Option<Db>) {
+    if db.is_some() {
+        credit_expiry::mark_runtime_ready(Local::now().timestamp_millis());
+    }
     let _ = DB.set(db);
 }
 
@@ -296,7 +307,7 @@ pub fn record(account_id: &str, usage: &Value, now_ms: i64) {
         return;
     }
     let Some(db) = database() else { return };
-    let outcome = db.with(|conn| write_snapshots(conn, account_id, &snapshots, now_ms));
+    let outcome = db.with(|conn| write_snapshots_with_usage(conn, account_id, &snapshots, Some(usage), now_ms));
     if let Some(Err(error)) = outcome {
         logging::verbose("[Credits]", &format!("账号 {account_id} 积分快照写入失败：{error}"));
     }
@@ -307,21 +318,56 @@ pub fn record(account_id: &str, usage: &Value, now_ms: i64) {
 ///
 /// 建表每次都执行：`CREATE TABLE IF NOT EXISTS` 对已存在的表只是一次 schema 查找
 /// （微秒级），比维护一个「表已就绪」的进程级标志简单，也不会在换库 / 测试里出错。
+#[cfg(test)]
 fn write_snapshots(
     conn: &rusqlite::Connection,
     account_id: &str,
     snapshots: &[CreditSnapshot],
     now_ms: i64,
 ) -> rusqlite::Result<()> {
-    conn.execute_batch(CREATE_TABLE_SQL)?;
-    if !should_write(conn, account_id, snapshots, now_ms)? {
+    write_snapshots_with_usage(conn, account_id, snapshots, None, now_ms)
+}
+
+fn write_snapshots_with_usage(
+    conn: &rusqlite::Connection,
+    account_id: &str,
+    snapshots: &[CreditSnapshot],
+    usage: Option<&Value>,
+    now_ms: i64,
+) -> rusqlite::Result<()> {
+    ensure_tables(conn)?;
+    let primary = primary_snapshot(snapshots);
+    let last_sample = match primary {
+        Some(primary) => last_wallet_sample(conn, account_id, &primary.wallet_type)?,
+        None => None,
+    };
+    let will_write = should_write_from_last(primary, last_sample, now_ms);
+    let balance_expired = match primary {
+        Some(primary) if primary.wallet_type == BALANCE_WALLET => {
+            let same_local_day = last_sample
+                .is_some_and(|(last_ts, _, _)| day_of_local(last_ts) == day_of_local(now_ms));
+            credit_expiry::observe_balance_expiry(
+                conn,
+                account_id,
+                usage,
+                now_ms,
+                last_sample,
+                primary.credit_remaining,
+                same_local_day,
+                will_write,
+            )?
+        }
+        _ => 0.0,
+    };
+    if !will_write {
         return Ok(());
     }
     for snapshot in snapshots {
+        let credit_expired = if snapshot.wallet_type == BALANCE_WALLET { balance_expired } else { 0.0 };
         conn.execute(
             "INSERT OR REPLACE INTO account_credit_snapshots
-               (account_id, wallet_type, ts, credit_used, credit_remaining, credit_total)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+               (account_id, wallet_type, ts, credit_used, credit_remaining, credit_total, credit_expired)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 account_id,
                 snapshot.wallet_type,
@@ -329,12 +375,13 @@ fn write_snapshots(
                 snapshot.credit_used,
                 snapshot.credit_remaining,
                 snapshot.credit_total,
+                credit_expired,
             ],
         )?;
     }
     // 名册：有合计钱包或剩余余额快照就登记，首次时刻取明细里最早的一条（主键索引上的
     // MIN 是一次定位，不是扫描）。INSERT OR IGNORE：登记过的账号不动。
-    if let Some(primary) = primary_snapshot(snapshots) {
+    if let Some(primary) = primary {
         conn.execute(
             "INSERT OR IGNORE INTO account_credit_seen (account_id, first_ts) \
              VALUES (?1, (SELECT MIN(ts) FROM account_credit_snapshots \
@@ -370,17 +417,16 @@ fn reopen_rolled_days(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::Res
 /// * 读数没变 → 每 [`HEARTBEAT_MS`] 记一条。
 ///
 /// 快照里没有合计钱包也没有剩余余额钱包的（报表用不上）不判断，照旧每次都记。
-fn should_write(
-    conn: &rusqlite::Connection,
-    account_id: &str,
-    snapshots: &[CreditSnapshot],
+fn should_write_from_last(
+    primary: Option<&CreditSnapshot>,
+    last: Option<(i64, f64, f64)>,
     now_ms: i64,
-) -> rusqlite::Result<bool> {
-    let Some(primary) = primary_snapshot(snapshots) else {
-        return Ok(true);
+) -> bool {
+    let Some(primary) = primary else {
+        return true;
     };
-    let Some((last_ts, last_used, last_remaining)) = last_wallet_sample(conn, account_id, &primary.wallet_type)? else {
-        return Ok(true);
+    let Some((last_ts, last_used, last_remaining)) = last else {
+        return true;
     };
     let since_last = now_ms - last_ts;
     let unchanged = if primary.wallet_type == BALANCE_WALLET {
@@ -388,11 +434,11 @@ fn should_write(
     } else {
         last_used == primary.credit_used
     };
-    Ok(if unchanged {
+    if unchanged {
         since_last >= HEARTBEAT_MS
     } else {
         since_last >= MIN_GAP_MS
-    })
+    }
 }
 
 const LAST_TOTAL_SQL: &str = "SELECT ts, credit_used, credit_remaining FROM account_credit_snapshots \
@@ -473,8 +519,10 @@ use rusqlite::OptionalExtension as _;
 /// 某个账号某一天的积分读数。
 #[derive(Debug, Clone, PartialEq)]
 pub struct DayUsage {
-    /// 这一天消耗的积分：当天相邻两条快照的「已用量」增量之和，只累加上升的部分。
+    /// 这一天实际使用消耗的积分。
     pub credit_used: f64,
+    /// 这一天到期过期的积分（不含实际调用扣减）。
+    pub credit_expired: f64,
     /// `creditUsed` 在这一天里出现**下降**的次数。正常只增不减；下降说明上游收走了一份
     /// 到期套餐（总额同步减少；线上实测每份 100 积分）或重置了额度 ——
     /// 上一条之后到这一条之间的消耗算不出来，当天的数只能当下限看（不到到期套餐的
@@ -485,38 +533,51 @@ pub struct DayUsage {
     pub partial: bool,
 }
 
-/// 把一个账号按时间升序排好的快照（`(毫秒时间戳, 已用积分)`）按天分桶，
-/// 逐日算出积分消耗。`day_of` 由调用方给出（为了测试能钉住时区）。
-///
-/// 为什么是「相邻两条的增量之和」而不是「末 − 首」：`creditUsed` 会因为套餐到期 /
-/// 额度重置而回落，末减首会把回落当成负消耗、甚至算出负数；逐段累加只认上升，
-/// 回落单独记成 `resets`，前端据此提示「这天偏低」。
-///
-/// 为什么按天而不是按小时：上游的结算不是实时的（线上实测：有请求的几分钟
-/// 积分不动，随后一次性跳十几个积分），小时以内与当时的请求对不上，
-/// **整天的合计才是准的**。
-///
-/// 跨天的第一条只作为新一天的基准；上一天的尾差（上一天最后一条 → 这一天
-/// 第一条）不算到任何一天 —— 它跨越零点，归属说不清。
+#[cfg(test)]
 fn daily_usage(samples: &[(i64, f64)], day_of: impl Fn(i64) -> NaiveDate) -> BTreeMap<NaiveDate, DayUsage> {
+    let points: Vec<(i64, f64, f64, f64)> = samples.iter().map(|&(ts, used)| (ts, used, 0.0, 0.0)).collect();
+    daily_usage_from_used_series(&points, day_of)
+}
+
+/// 把一个账号按时间升序排好的合计钱包快照 `(ts, used, remaining, total)` 按天分桶，
+/// 逐日算出使用消耗与套餐到期过期积分。
+fn daily_usage_from_used_series(
+    samples: &[(i64, f64, f64, f64)],
+    day_of: impl Fn(i64) -> NaiveDate,
+) -> BTreeMap<NaiveDate, DayUsage> {
     let mut out: BTreeMap<NaiveDate, DayUsage> = BTreeMap::new();
     let mut counts: BTreeMap<NaiveDate, usize> = BTreeMap::new();
-    let mut previous: Option<(NaiveDate, f64)> = None;
-    for &(ts, used) in samples {
+    let mut previous: Option<(NaiveDate, f64, f64, f64)> = None;
+    for &(ts, used, remaining, total) in samples {
         let day = day_of(ts);
         *counts.entry(day).or_insert(0) += 1;
-        let entry = out.entry(day).or_insert_with(|| DayUsage { credit_used: 0.0, resets: 0, partial: false });
-        if let Some((previous_day, previous_used)) = previous {
+        let entry = out.entry(day).or_insert_with(|| DayUsage {
+            credit_used: 0.0,
+            credit_expired: 0.0,
+            resets: 0,
+            partial: false,
+        });
+        if let Some((previous_day, prev_used, prev_rem, prev_total)) = previous {
             if previous_day == day {
-                let delta = used - previous_used;
+                let delta = used - prev_used;
+                let total_dropped = prev_total > EPSILON && total > EPSILON && prev_total - total > EPSILON;
                 if delta >= 0.0 {
                     entry.credit_used += delta;
+                    if total_dropped && prev_rem > remaining + EPSILON {
+                        let expired = ((prev_rem - remaining) - delta).max(0.0);
+                        if expired > EPSILON {
+                            entry.credit_expired += expired;
+                        }
+                    }
                 } else {
                     entry.resets += 1;
+                    if total_dropped && prev_rem > remaining + EPSILON {
+                        entry.credit_expired += prev_rem - remaining;
+                    }
                 }
             }
         }
-        previous = Some((day, used));
+        previous = Some((day, used, remaining, total));
     }
     for (day, usage) in &mut out {
         usage.partial = counts.get(day).copied().unwrap_or(0) < 2;
@@ -524,26 +585,41 @@ fn daily_usage(samples: &[(i64, f64)], day_of: impl Fn(i64) -> NaiveDate) -> BTr
     out
 }
 
-/// 按剩余余额时间序列（`(毫秒时间戳, 剩余积分)`）逐日算出积分消耗：
-/// 相邻两条余额下降量之和为消耗；余额上升（签到 / 充值 / 新礼包）不计入消耗，也不记为重置。
+/// 按剩余余额时间序列 `(毫秒时间戳, 剩余积分, 快照显式过期积分)` 逐日拆分使用消耗与过期积分。
+/// 余额上升（签到 / 充值 / 新礼包）不计入消耗，也不记为重置。
 fn daily_usage_from_balance(
-    samples: &[(i64, f64)],
+    account_id: &str,
+    samples: &[(i64, f64, f64)],
+    active: &DayActiveAccounts,
     day_of: impl Fn(i64) -> NaiveDate,
 ) -> BTreeMap<NaiveDate, DayUsage> {
     let mut out: BTreeMap<NaiveDate, DayUsage> = BTreeMap::new();
     let mut counts: BTreeMap<NaiveDate, usize> = BTreeMap::new();
     let mut previous: Option<(NaiveDate, f64)> = None;
-    for &(ts, remaining) in samples {
+    for &(ts, remaining, explicit_expired) in samples {
         let day = day_of(ts);
         *counts.entry(day).or_insert(0) += 1;
-        let entry = out
-            .entry(day)
-            .or_insert_with(|| DayUsage { credit_used: 0.0, resets: 0, partial: false });
+        let entry = out.entry(day).or_insert_with(|| DayUsage {
+            credit_used: 0.0,
+            credit_expired: 0.0,
+            resets: 0,
+            partial: false,
+        });
         if let Some((previous_day, previous_remaining)) = previous {
             if previous_day == day {
                 let drop = previous_remaining - remaining;
                 if drop > EPSILON {
-                    entry.credit_used += drop;
+                    let explicit = explicit_expired.max(0.0).min(drop);
+                    entry.credit_expired += explicit;
+                    let rem_drop = drop - explicit;
+                    if rem_drop > EPSILON {
+                        let start_ts = day_start(day).unwrap_or(ts);
+                        if active.is_active_at(account_id, ts, start_ts) {
+                            entry.credit_used += rem_drop;
+                        } else {
+                            entry.credit_expired += rem_drop;
+                        }
+                    }
                 }
             }
         }
@@ -555,24 +631,29 @@ fn daily_usage_from_balance(
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SeriesKind {
-    Used,
-    Remaining,
+enum DaySeries {
+    Used(Vec<(i64, f64, f64, f64)>),
+    Remaining(Vec<(i64, f64, f64)>),
 }
 
-struct DaySeries {
-    kind: SeriesKind,
-    points: Vec<(i64, f64)>,
+impl DaySeries {
+    fn len(&self) -> usize {
+        match self {
+            Self::Used(points) => points.len(),
+            Self::Remaining(points) => points.len(),
+        }
+    }
 }
 
 fn daily_usage_for_series(
+    account_id: &str,
     series: &DaySeries,
+    active: &DayActiveAccounts,
     day_of: impl Fn(i64) -> NaiveDate,
 ) -> BTreeMap<NaiveDate, DayUsage> {
-    match series.kind {
-        SeriesKind::Used => daily_usage(&series.points, day_of),
-        SeriesKind::Remaining => daily_usage_from_balance(&series.points, day_of),
+    match series {
+        DaySeries::Used(points) => daily_usage_from_used_series(points, day_of),
+        DaySeries::Remaining(points) => daily_usage_from_balance(account_id, points, active, day_of),
     }
 }
 
@@ -620,7 +701,7 @@ fn day_start(day: NaiveDate) -> Option<i64> {
 /// 日报表里最早的一天（用于「all」区间的起点，不受明细保留期限制）。
 pub fn first_daily_day(conn: &rusqlite::Connection) -> rusqlite::Result<Option<NaiveDate>> {
     // 先建表（新库上第一次请求「all」时表可能还不存在）
-    conn.execute_batch(CREATE_TABLE_SQL)?;
+    ensure_tables(conn)?;
     // MIN(day) 在表为空时返回 NULL：直接读成 Option<String>，不用 .optional()
     // （.optional() 只处理「没有行」，不处理「行里的列是 NULL」）
     let text: Option<String> = conn
@@ -642,10 +723,10 @@ pub fn first_snapshot_ts(conn: &rusqlite::Connection) -> rusqlite::Result<Option
     conn.query_row("SELECT MIN(ts) FROM account_credit_snapshots", [], |row| row.get(0))
 }
 
-const DAY_SERIES_SQL: &str = "SELECT ts, credit_used FROM account_credit_snapshots \
+const DAY_SERIES_SQL: &str = "SELECT ts, credit_used, credit_remaining, credit_total FROM account_credit_snapshots \
      WHERE account_id = ?1 AND wallet_type = ?2 AND ts >= ?3 AND ts < ?4 ORDER BY ts";
 
-const DAY_BALANCE_SERIES_SQL: &str = "SELECT ts, credit_remaining FROM account_credit_snapshots \
+const DAY_BALANCE_SERIES_SQL: &str = "SELECT ts, credit_remaining, credit_expired FROM account_credit_snapshots \
      WHERE account_id = ?1 AND wallet_type = ?2 AND ts >= ?3 AND ts < ?4 ORDER BY ts";
 
 /// 某一天里每个账号的主钱包明细（按时间升序），只列这一天有样本的账号。
@@ -670,19 +751,19 @@ fn day_series(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<B
     let mut balance_stmt = conn.prepare_cached(DAY_BALANCE_SERIES_SQL)?;
     for account_id in accounts {
         let used_rows = used_stmt.query_map(params![account_id, TOTAL_WALLET, start_ts, end_ts], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-        let used_points: Vec<(i64, f64)> = used_rows.collect::<rusqlite::Result<_>>()?;
+        let used_points: Vec<(i64, f64, f64, f64)> = used_rows.collect::<rusqlite::Result<_>>()?;
         if !used_points.is_empty() {
-            out.insert(account_id, DaySeries { kind: SeriesKind::Used, points: used_points });
+            out.insert(account_id, DaySeries::Used(used_points));
             continue;
         }
         let balance_rows = balance_stmt.query_map(params![account_id, BALANCE_WALLET, start_ts, end_ts], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
-        let balance_points: Vec<(i64, f64)> = balance_rows.collect::<rusqlite::Result<_>>()?;
+        let balance_points: Vec<(i64, f64, f64)> = balance_rows.collect::<rusqlite::Result<_>>()?;
         if !balance_points.is_empty() {
-            out.insert(account_id, DaySeries { kind: SeriesKind::Remaining, points: balance_points });
+            out.insert(account_id, DaySeries::Remaining(balance_points));
         }
     }
     Ok(out)
@@ -691,14 +772,22 @@ fn day_series(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<B
 /// 把一天的明细汇总进 `account_credit_daily`（每账号一行）。`INSERT OR REPLACE`：
 /// 同一天重算一遍得到的是同一份结果。
 fn rollup_day(conn: &rusqlite::Connection, day: NaiveDate) -> rusqlite::Result<()> {
+    let active = credit_expiry::load_day_active_accounts(conn, day)?;
     let mut put = conn.prepare_cached(
-        "INSERT OR REPLACE INTO account_credit_daily (account_id, day, credit_used, resets, samples) \
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT OR REPLACE INTO account_credit_daily (account_id, day, credit_used, credit_expired, resets, samples) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?;
     for (account_id, series) in day_series(conn, day)? {
-        let samples = series.points.len() as i64;
-        let Some(usage) = daily_usage_for_series(&series, day_of_local).remove(&day) else { continue };
-        put.execute(params![account_id, date_key(day), usage.credit_used, usage.resets, samples])?;
+        let samples = series.len() as i64;
+        let Some(usage) = daily_usage_for_series(&account_id, &series, &active, day_of_local).remove(&day) else { continue };
+        put.execute(params![
+            account_id,
+            date_key(day),
+            usage.credit_used,
+            usage.credit_expired,
+            usage.resets,
+            samples,
+        ])?;
     }
     Ok(())
 }
@@ -825,6 +914,8 @@ fn backfill_registry_once(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite:
 ///
 /// 明细和「已汇总」标记在同一个事务里落库，中途失败不会留下「标记写了、行没写全」。
 fn refresh_daily_rollup(conn: &rusqlite::Connection, now_ms: i64) -> rusqlite::Result<usize> {
+    ensure_tables(conn)?;
+    credit_expiry::migrate_expiry_split_once(conn, now_ms, day_of_local)?;
     let Some(first) = first_snapshot_ts(conn)?.map(day_of_local) else {
         return Ok(0);
     };
@@ -879,19 +970,34 @@ fn usage_by_day(
             // 从明细现算并纳入结果，不遗漏。
             let rolled = rolled_days_in_range(conn, start_date, last)?;
             let mut stmt = conn.prepare_cached(
-                "SELECT account_id, day, credit_used, resets, samples FROM account_credit_daily \
+                "SELECT account_id, day, credit_used, credit_expired, resets, samples FROM account_credit_daily \
                  WHERE day >= ?1 AND day <= ?2",
             )?;
             let rows = stmt.query_map(params![date_key(start_date), date_key(last)], |row| {
                 let day: String = row.get(1)?;
-                Ok((row.get::<_, String>(0)?, day, row.get::<_, f64>(2)?, row.get::<_, i64>(3)?, row.get::<_, i64>(4)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    day,
+                    row.get::<_, f64>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
             })?;
             for row in rows {
-                let (account_id, day, credit_used, resets, samples) = row?;
+                let (account_id, day, credit_used, credit_expired, resets, samples) = row?;
                 let Some(date) = parse_day(&day) else { continue };
+                if !rolled.contains(&date) {
+                    continue;
+                }
                 out.entry(account_id).or_default().insert(
                     date,
-                    DayUsage { credit_used, resets: resets as u32, partial: samples < 2 },
+                    DayUsage {
+                        credit_used,
+                        credit_expired,
+                        resets: resets as u32,
+                        partial: samples < 2,
+                    },
                 );
             }
             // 对未汇总的日子，从明细现算。
@@ -900,16 +1006,28 @@ fn usage_by_day(
             let actual_days = actual_days_in_range(conn, start_date, last)?;
             for day in actual_days {
                 if !rolled.contains(&day) {
+                    let active = credit_expiry::load_day_active_accounts(conn, day)?;
                     for (account_id, series) in day_series(conn, day)? {
-                        out.entry(account_id).or_default().extend(daily_usage_for_series(&series, day_of_local));
+                        out.entry(account_id.clone()).or_default().extend(daily_usage_for_series(
+                            &account_id,
+                            &series,
+                            &active,
+                            day_of_local,
+                        ));
                     }
                 }
             }
         }
     }
     if start_date <= today && today <= end_date {
+        let active = credit_expiry::load_day_active_accounts(conn, today)?;
         for (account_id, series) in day_series(conn, today)? {
-            out.entry(account_id).or_default().extend(daily_usage_for_series(&series, day_of_local));
+            out.entry(account_id.clone()).or_default().extend(daily_usage_for_series(
+                &account_id,
+                &series,
+                &active,
+                day_of_local,
+            ));
         }
     }
     Ok(out)
@@ -965,13 +1083,16 @@ fn build_report_with_identities(
 ) -> serde_json::Value {
     let mut accounts: Vec<serde_json::Value> = Vec::new();
     let mut total_credit_used = 0.0;
+    let mut total_credit_expired = 0.0;
     for (account_id, days) in per_account {
         let credit_used: f64 = days.values().map(|usage| usage.credit_used).sum();
+        let credit_expired: f64 = days.values().map(|usage| usage.credit_expired).sum();
         let resets: u32 = days.values().map(|usage| usage.resets).sum();
-        if credit_used <= 0.0 && resets == 0 {
+        if credit_used <= 0.0 && credit_expired <= 0.0 && resets == 0 {
             continue;
         }
         total_credit_used += credit_used;
+        total_credit_expired += credit_expired;
         let identity = identities.get(account_id);
         let label = identity
             .map(|item| item.label.trim())
@@ -992,12 +1113,15 @@ fn build_report_with_identities(
             "id": account_id,
             "label": label,
             "creditUsed": credit_used,
+            "creditExpired": credit_expired,
             "resets": resets,
             "partial": days.values().any(|usage| usage.partial),
-            "daily": days.iter().filter(|(_, usage)| usage.credit_used > 0.0 || usage.resets > 0 || usage.partial)
+            "daily": days.iter()
+                .filter(|(_, usage)| usage.credit_used > 0.0 || usage.credit_expired > 0.0 || usage.resets > 0 || usage.partial)
                 .map(|(day, usage)| json!({
                     "date": date_key(*day),
                     "creditUsed": usage.credit_used,
+                    "creditExpired": usage.credit_expired,
                     "resets": usage.resets,
                     "partial": usage.partial,
                 })).collect::<Vec<_>>(),
@@ -1016,6 +1140,10 @@ fn build_report_with_identities(
     accounts.sort_by(|left, right| {
         right["creditUsed"].as_f64().unwrap_or(0.0)
             .total_cmp(&left["creditUsed"].as_f64().unwrap_or(0.0))
+            .then_with(|| {
+                right["creditExpired"].as_f64().unwrap_or(0.0)
+                    .total_cmp(&left["creditExpired"].as_f64().unwrap_or(0.0))
+            })
             .then_with(|| left["id"].as_str().cmp(&right["id"].as_str()))
     });
 
@@ -1025,6 +1153,7 @@ fn build_report_with_identities(
         "endDate": date_key(end_date),
         "currency": "credit",
         "totalCreditUsed": total_credit_used,
+        "totalCreditExpired": total_credit_expired,
         "firstSnapshotAt": first_snapshot_at,
         "accounts": accounts,
     })
@@ -1068,7 +1197,7 @@ pub fn report_from_db_with_identities(
     end_date: NaiveDate,
     now_ms: i64,
 ) -> rusqlite::Result<serde_json::Value> {
-    conn.execute_batch(CREATE_TABLE_SQL)?;
+    ensure_tables(conn)?;
     let per_account = usage_by_day(conn, start_date, end_date, now_ms)?;
     Ok(build_report_with_identities(
         &per_account,
@@ -1460,7 +1589,7 @@ mod tests {
     }
 
     fn usage(credit_used: f64, resets: u32, partial: bool) -> DayUsage {
-        DayUsage { credit_used, resets, partial }
+        DayUsage { credit_used, credit_expired: 0.0, resets, partial }
     }
 
     #[test]
@@ -1831,11 +1960,28 @@ mod tests {
         .expect("库不可用");
     }
 
+    fn seed_daily_requests(conn: &rusqlite::Connection, day: &str, accounts: &[&str]) {
+        let stats: Vec<Value> = accounts
+            .iter()
+            .map(|id| json!({"accountId": id, "requests": 5, "successful": 5, "tokens": 1000}))
+            .collect();
+        conn.execute(
+            "INSERT OR REPLACE INTO request_daily (date, requests, successful, tokens, account_stats)
+             VALUES (?1, 10, 10, 2000, ?2)",
+            params![day, serde_json::to_string(&stats).unwrap()],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn balance_only_accounts_record_throttle_rollup_and_ignore_recharges() {
         let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-balance-only");
         let now = at("2026-11-27", 12, 0);
         db.with(|conn| {
+            // 活跃账号在当天有真实调用记录
+            seed_daily_requests(conn, "2026-11-26", &["wb-1", "rc-1"]);
+            seed_daily_requests(conn, "2026-11-27", &["wb-1"]);
+
             // WorkBuddy 账号：26 日 10:00 余额 500 -> 10:02 变 490（不满 MIN_GAP_MS 跳过）->
             // 10:10 变 460（消耗 40）-> 10:20 签到涨到 560（不计入消耗）-> 10:30 降到 545（再消耗 15）
             // 27 日 09:00 545 -> 09:10 535（消耗 10）
@@ -1875,6 +2021,7 @@ mod tests {
             );
             // wb-1: 26 日 55 + 27 日 10 = 65；ca-1: 30；rc-1: 20；总计 115
             assert_eq!(out["totalCreditUsed"], 115.0);
+            assert_eq!(out["totalCreditExpired"], 0.0);
             assert_eq!(out["firstSnapshotAt"], at("2026-11-26", 10, 0));
             let accounts = out["accounts"].as_array().unwrap();
             assert_eq!(accounts.len(), 3);
@@ -1882,6 +2029,103 @@ mod tests {
             assert_eq!((accounts[1]["id"].as_str(), accounts[1]["creditUsed"].as_f64()), (Some("ca-1"), Some(30.0)));
             assert_eq!((accounts[2]["id"].as_str(), accounts[2]["creditUsed"].as_f64()), (Some("rc-1"), Some(20.0)));
             assert_eq!(rolled_days(conn), vec!["2026-11-26".to_string()]);
+        })
+        .expect("库不可用");
+    }
+
+    #[test]
+    fn splits_expired_credits_from_real_usage_via_requests_and_upstream_metadata() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-expiry-split");
+        let now = at("2026-12-24", 14, 0);
+        db.with(|conn| {
+            // 仅 wb-active 今天有真实请求；autoclaw-idle 和 chatglm-idle 无请求
+            seed_daily_requests(conn, "2026-12-24", &["wb-active"]);
+
+            // 1. AutoClaw 闲置账号：零点签到 +200 后 7 天前积分过期 -600（无请求）
+            let ac1 = json!({"available": 4200.0, "unit": "积分"});
+            let ac2 = json!({"available": 3600.0, "unit": "积分"});
+            write_snapshots_with_usage(conn, "autoclaw-idle", &extract_wallets(&ac1), Some(&ac1), at("2026-12-24", 0, 5)).unwrap();
+            write_snapshots_with_usage(conn, "autoclaw-idle", &extract_wallets(&ac2), Some(&ac2), at("2026-12-24", 0, 15)).unwrap();
+
+            // 2. 智谱清言：即使明天有请求，显式「积分过期 -200」流水也应直接归入过期
+            seed_daily_requests(conn, "2026-12-24", &["wb-active", "chatglm-mixed"]);
+            let glm1 = json!({
+                "available": 92345.0,
+                "credits": [{"name": "积分", "remain": 92345.0}]
+            });
+            let glm2 = json!({
+                "available": 92135.0,
+                "credits": [
+                    {"name": "积分", "remain": 92135.0},
+                    {"name": "积分过期", "amount": -200.0, "at": at("2026-12-24", 0, 7), "record": true}
+                ]
+            });
+            write_snapshots_with_usage(conn, "chatglm-mixed", &extract_wallets(&glm1), Some(&glm1), at("2026-12-24", 0, 3)).unwrap();
+            // 总下降 210：200 显式过期 + 10 实际使用
+            write_snapshots_with_usage(conn, "chatglm-mixed", &extract_wallets(&glm2), Some(&glm2), at("2026-12-24", 0, 13)).unwrap();
+
+            // 3. WorkBuddy 活跃账号：同区间里有一个 30 积分礼包到点过期，同时正常调用消耗 15
+            let exp_ts = at("2026-12-24", 0, 35);
+            let wb1 = json!({
+                "totalLeft": 1075.0,
+                "credits": [
+                    {"name": "Bonus Pack", "grantAt": at("2026-11-24", 0, 35), "expireAt": exp_ts, "remain": 30.0, "total": 30.0, "used": 0.0},
+                    {"name": "Base", "remain": 1045.0, "total": 1045.0, "used": 0.0}
+                ]
+            });
+            let wb2 = json!({
+                "totalLeft": 1030.0,
+                "credits": [
+                    {"name": "Base", "remain": 1030.0, "total": 1045.0, "used": 15.0}
+                ]
+            });
+            write_snapshots_with_usage(conn, "wb-active", &extract_wallets(&wb1), Some(&wb1), at("2026-12-24", 0, 25)).unwrap();
+            write_snapshots_with_usage(conn, "wb-active", &extract_wallets(&wb2), Some(&wb2), at("2026-12-24", 0, 45)).unwrap();
+
+            let out = read(
+                conn,
+                &names(&[("autoclaw-idle", "AutoClaw"), ("chatglm-mixed", "智谱"), ("wb-active", "WorkBuddy")]),
+                day("2026-12-24"),
+                day("2026-12-24"),
+                now,
+            );
+            // 总使用 = 10 (chatglm) + 15 (wb) = 25；总过期 = 600 (autoclaw) + 200 (chatglm) + 30 (wb) = 830
+            assert_eq!(out["totalCreditUsed"], 25.0);
+            assert_eq!(out["totalCreditExpired"], 830.0);
+            let accounts = out["accounts"].as_array().unwrap();
+            assert_eq!(accounts.len(), 3);
+            let by_id: BTreeMap<&str, &Value> = accounts
+                .iter()
+                .map(|row| (row["id"].as_str().unwrap(), row))
+                .collect();
+            assert_eq!((by_id["wb-active"]["creditUsed"].as_f64(), by_id["wb-active"]["creditExpired"].as_f64()), (Some(15.0), Some(30.0)));
+            assert_eq!((by_id["chatglm-mixed"]["creditUsed"].as_f64(), by_id["chatglm-mixed"]["creditExpired"].as_f64()), (Some(10.0), Some(200.0)));
+            assert_eq!((by_id["autoclaw-idle"]["creditUsed"].as_f64(), by_id["autoclaw-idle"]["creditExpired"].as_f64()), (Some(0.0), Some(600.0)));
+        })
+        .expect("库不可用");
+    }
+
+    #[test]
+    fn migration_reopens_old_rolled_days_and_reclassifies_expired_history() {
+        let (db, _guard) = crate::server::db::test_temp::TempDb::open("credit-snapshots-expiry-migrate");
+        let now = at("2026-12-24", 12, 0);
+        db.with(|conn| {
+            // 构造旧版落库形态：23 日已汇总（全算进 credit_used=400），但无请求且未做 expiry_split_v1 迁移
+            let ac1 = json!({"available": 4000.0, "unit": "积分"});
+            let ac2 = json!({"available": 3600.0, "unit": "积分"});
+            write_snapshots_with_usage(conn, "ac-1", &extract_wallets(&ac1), Some(&ac1), at("2026-12-23", 0, 5)).unwrap();
+            write_snapshots_with_usage(conn, "ac-1", &extract_wallets(&ac2), Some(&ac2), at("2026-12-23", 0, 15)).unwrap();
+            conn.execute_batch(
+                "DELETE FROM account_credit_meta WHERE key = 'expiry_split_v1';
+                 INSERT OR REPLACE INTO account_credit_daily (account_id, day, credit_used, credit_expired, resets, samples)
+                   VALUES ('ac-1', '2026-12-23', 400.0, 0.0, 0, 2);
+                 INSERT OR REPLACE INTO account_credit_daily_days (day) VALUES ('2026-12-23');",
+            )
+            .unwrap();
+
+            let out = read(conn, &names(&[("ac-1", "AutoClaw")]), day("2026-12-23"), day("2026-12-23"), now);
+            assert_eq!(out["totalCreditUsed"], 0.0, "迁移重算后零请求账号的 400 不再算作使用");
+            assert_eq!(out["totalCreditExpired"], 400.0, "迁移重算后应归入过期积分");
         })
         .expect("库不可用");
     }

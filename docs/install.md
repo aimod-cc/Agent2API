@@ -44,7 +44,7 @@
 
 关闭窗口默认最小化到托盘，网关继续在后台转发；彻底退出请在托盘图标右键选「退出」。
 
-> **macOS 首次打开**：dmg 里的应用未做 Apple 代码签名与公证（签名需要付费的 Apple Developer 账号，见 `.github/workflows/build.yml` 的说明），Gatekeeper 会拦下首次启动 —— 到「系统设置 → 隐私与安全性」里手动放行一次即可。
+> **macOS 首次打开与局域网权限**：dmg 里的应用默认采用临时签名（ad-hoc），未做付费 Apple Developer ID 签名与公证，Gatekeeper 会拦下首次启动 —— 到「系统设置 → 隐私与安全性」里手动放行一次即可。macOS 15+ 首次连接局域网服务时会弹出本地网络权限提示，允许即可；由于临时签名指纹随版本变化，覆盖升级后若局域网连接被拦截，可在「系统设置 → 隐私与安全性 → 本地网络」把 Agent2API 开关先关闭再重新打开。
 >
 > **Linux 桌面端**：托盘依赖 `libayatana-appindicator3`（多数桌面环境已自带）；若桌面环境下托盘图标不显示，装 `libayatana-appindicator3-1` 后重开即可。AppImage 首次运行前需要可执行位（`chmod +x`，程序在「打开安装包」时会自动补）。更新方式：deb 走系统安装器（装的时候会问一次密码），AppImage 是换文件即升级。
 >
@@ -222,7 +222,7 @@ services:
 | `AGENT2API_PANEL_PORT` | 面板分端口：设后面板（界面 + `/api/*`）单独监听该端口，公网只映射主端口即可把管理面留在内网（面板端口绑回环，写 `127.0.0.1:3066:3066`） |
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 监听地址（默认 `0.0.0.0`）/ 端口（默认 `3065`） |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 证书链和未加密私钥路径。同时设置后网关和面板都用 HTTPS，端口不变。两项均留空时仍用 HTTP，缺一项或加载失败时拒绝启动。 |
-| `AGENT2API_TRUSTED_PROXIES` | 可信反代 IP/CIDR 白名单（逗号分隔，如 `127.0.0.1/32,10.0.0.0/8`）。默认留空不信任转发头；仅直连对端命中白名单时从 `X-Forwarded-For` 自右向左解析真实客户端 IP |
+| `AGENT2API_TRUSTED_PROXIES` | 可信反代 IP/CIDR 白名单（逗号分隔，如 Docker 默认网桥 `172.17.0.1/32` 或内网段 `172.16.0.0/12`）。默认留空不信任转发头；仅直连对端命中白名单时从 `X-Forwarded-For` 自右向左解析真实客户端 IP。经 Nginx 等反代访问时务必配置，避免登录防爆破将网桥 IP 一并封禁 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推理请求体上限（正整数字节数，默认不限）。超限返回 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 置 `1` 关闭 fail-closed（未配 Key 也放行 `/v1`，仅限纯内网） |
 | `AGENT2API_CAPTCHA_ENABLED` | 登录页人机验证：默认 `1` 开启，`0` 关闭 |
@@ -311,7 +311,7 @@ print(resp.choices[0].message.content)
 
 - **面板实时推送（`/api/panel/events`）必须关闭缓冲与 gzip 压缩**：服务端每 15 秒发送一次心跳并已下发 `X-Accel-Buffering: no` 与 `Cache-Control: no-cache, no-store, no-transform`，但若 Nginx 启用了 `gzip on`（或前置 CDN/反代启用了响应缓冲与压缩），小块事件流仍会被攒在缓冲区里，导致前端超时反复重连。
 - **保持 `/health` 原样转发**：面板会定期探测 `/health` 返回的 JSON 状态；若反代拦截、改写或未转发 `/health`，顶部会反复提示「未连接上服务器」。拆端口部署（设置 `AGENT2API_PANEL_PORT`）时，面板端口同样提供 `/health`（`3.6.3` 及更早版本未在面板端口挂载该路径，需在面板反代中将 `location = /health` 单独转发至网关端口）。
-- **透传真实客户端 IP（按需开启）**：网关默认只读取直连对端 IP，绝不默认信任 `X-Forwarded-For` 等请求头以防伪造；经同机或内网 Nginx 反代时，可为网关进程配置 `AGENT2API_TRUSTED_PROXIES`（例如同机填 `127.0.0.1/32`，容器网桥按实际代理 IP/CIDR 填写，多跳代理按白名单自右向左剥离，不单独读取 `X-Real-IP`）。仅将确认为受控反代的地址加入白名单。
+- **透传真实客户端 IP（反代部署务必配置）**：网关默认只读取直连对端 IP，绝不默认信任 `X-Forwarded-For` 等请求头以防伪造；同时面板默认开启连续登录失败自动封禁（仅豁免本机回环 `127.0.0.1` / `::1`）。在 **Docker 桥接网络 + Nginx 反代** 下若未配置白名单，所有访客流量都会落到容器网桥地址（如 `172.17.0.1`），一旦触发连续失败封禁会把包括管理员在内的所有经反代访问者一并拦住。请为网关配置 `AGENT2API_TRUSTED_PROXIES`（同机反代填 `127.0.0.1/32`，Docker 默认桥接填 `172.17.0.1/32`，自定义容器网络按实际反代 IP/CIDR 填写；多跳代理按白名单自右向左剥离，不单独读取 `X-Real-IP`），并确保 Nginx 透传 `X-Forwarded-For`。仅将确认为受控反代的地址加入白名单，切勿填 `0.0.0.0/0`。
 
 参考配置：
 
@@ -347,6 +347,19 @@ location = /api/panel/events {
 ```
 
 > 若 Nginx 前面还有 CDN、WAF 或多层反代，同样需要为 `/api/panel/events`（以及 `/v1/` 流式接口）关闭缓冲和压缩。
+>
+> **Docker 反代下网桥 IP 已被误封怎么自救解封？**
+>
+> 1. **推荐（无需动库）**：按上文为容器补上 `AGENT2API_TRUSTED_PROXIES`（例如 `172.17.0.1/32`）并确认 Nginx 已透传 `X-Forwarded-For`，重启容器后网关会识别到你的真实访客 IP，即可直接登录并在「设置 → 安全 → IP 黑名单与防爆破」中手动解封旧的网桥 IP。
+> 2. **应急清空黑名单**：IP 黑名单会持久化保存在 `agent2api.db` 的 `kv` 表（键名 `panelIpBlacklist`）中，单纯重启不会清空。若暂时无法调整反代，可先停止容器 / 服务，删掉该记录再重启（不影响账号、网关 Key 与日志）：
+>
+>    ```bash
+>    docker compose stop
+>    sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpBlacklist';"
+>    docker compose start
+>    ```
+>
+>    应急解封后仍请尽快补全 `AGENT2API_TRUSTED_PROXIES`，避免再次触发误封。
 
 ## 手机端
 

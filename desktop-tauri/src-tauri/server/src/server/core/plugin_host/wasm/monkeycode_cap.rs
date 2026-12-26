@@ -3,13 +3,10 @@ use std::time::Duration;
 
 use agent2api_provider_protocol as proto;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::{sync::Semaphore, time::Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::context::Context;
-
-const MAX_HASHES: usize = 8_000_000;
 
 struct Work {
     cancel: CancellationToken,
@@ -47,7 +44,8 @@ pub(super) async fn solve(context: &Context, params: &Value) -> Result<Value, pr
     let cancel = work.cancel.clone();
     let task = crate::server::core::blocking::run(move || {
         let _slot = slot;
-        calculate(&token, count, size, difficulty, deadline, &cancel)
+        super::pow::solve_cap_sha256(&token, count, size, difficulty, deadline, &cancel)
+            .map_err(|_| invalid())
     });
     let solutions = tokio::select! {
         biased;
@@ -56,60 +54,6 @@ pub(super) async fn solve(context: &Context, params: &Value) -> Result<Value, pr
     };
     call.observe_context(context)?;
     Ok(json!({ "solutions": solutions }))
-}
-
-fn calculate(token: &str, count: u64, size: usize, difficulty: usize, deadline: Instant,
-    cancel: &CancellationToken) -> Result<Vec<u64>, proto::WireError> {
-    let mut solutions = Vec::new();
-    let mut hashes = 0usize;
-    for index in 1..=count {
-        let seed = format!("{token}{index}");
-        let salt = prng(&seed, size);
-        let target = prng(&format!("{seed}d"), difficulty).bytes().map(|byte| match byte {
-            b'0'..=b'9' => byte - b'0',
-            _ => byte - b'a' + 10,
-        }).collect::<Vec<_>>();
-        let mut prefix = Sha256::new();
-        prefix.update(salt.as_bytes());
-        let mut solution = None;
-        for nonce in 0..4_000_000u64 {
-            hashes += 1;
-            if hashes > MAX_HASHES || hashes % 4096 == 1 && (cancel.is_cancelled() || Instant::now() >= deadline) {
-                return Err(invalid());
-            }
-            let mut hash = prefix.clone();
-            hash.update(nonce.to_string().as_bytes());
-            let digest = hash.finalize();
-            if target.iter().enumerate().all(|(index, nibble)| {
-                let actual = if index % 2 == 0 { digest[index / 2] >> 4 } else { digest[index / 2] & 15 };
-                actual == *nibble
-            }) {
-                solution = Some(nonce);
-                break;
-            }
-        }
-        solutions.push(solution.ok_or_else(invalid)?);
-    }
-    if cancel.is_cancelled() || Instant::now() >= deadline {
-        return Err(invalid());
-    }
-    Ok(solutions)
-}
-
-fn prng(seed: &str, size: usize) -> String {
-    let mut state = 2_166_136_261u32;
-    for byte in seed.bytes() {
-        state = (state ^ byte as u32).wrapping_mul(16_777_619);
-    }
-    let mut output = String::new();
-    while output.len() < size {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        output.push_str(&format!("{state:08x}"));
-    }
-    output.truncate(size);
-    output
 }
 
 fn invalid() -> proto::WireError {

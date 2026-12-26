@@ -149,6 +149,35 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 
 ## 五、协议与分发变更记录
 
+### 2026-12（3.7.5 之后）：提供商插件支持可选账号型批量网页抓取（`web-search.capabilities` / `web-fetch.fetch`）
+
+- **变更内容**：
+  - 提供商插件（Agent / 网页）的 `admin.action` 能力探测 `"web-search.capabilities"`（`version: 1`）新增可选 `"fetch": true` 与 `"max_fetch_urls"`（`1..=10`，默认 `10`），与 `"search": true` 解耦——插件可仅支持搜索、仅支持抓取或同时支持两者，无需新增 `requires` 能力或改动清单格式。
+  - 新增可选 `admin.action` `"web-fetch.fetch"`（入参 `{ "urls", "timeout_seconds" }`，返回 `{ "pages", "errors"? }`）；宿主按 `max_fetch_urls` 对同一绑定账号分批串行抓取、在 Skill / REST（`/api/web-search/fetch`）/ MCP 三通道统一执行网关 Key 提供商权限校验，并在「MCP & Skills → 网络搜索」支持选择账号型抓取来源与执行「测试抓取」。
+- **生效版本**：主程序 `3.7.5` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.14`）。
+- **兼容性与迁移**：既有插件 **100% 向后兼容**（`protocol: 1`、`abi: 1`、`requires` 不变，仅声明 `search: true` 的插件自动按 `fetch: false` 处理）；声明 `fetch: true` 的插件在 `<= 3.7.5` 旧主程序上不会被识别为抓取来源，升级主程序后即可生效。
+
+### 2026-12（3.7.5 之后）：新增四项通用去耦合宿主能力（`crypto.pow.v1`、`login.webview-capture.v1`、`desktop.credentials.declarative.v1` 及放宽 `custom_loopback_profiles`）
+
+- **变更内容**：
+  - **通用受控 PoW 计算服务（`crypto.pow.v1` / `crypto.pow.solve`）**：支持 `cap_sha256`、`sha256_prefix` 与 `keccak256_match`（`deepseek_hash_v1` 别名），统一受最大并发 4、单次 60 秒、总哈希 8,000,000 与难度 2,000,000 限制；旧版 `crypto.deepseek-pow.v1` 与 `crypto.monkeycode-cap.v1` 完整保留并底层复用该通用求解器。
+  - **放宽 `managed_login.custom_loopback_profiles`**：取消旧版提供商前缀禁令，改为仅精确拦截 6 个内置旧版 profile ID 冲突；单配置端口上限提至 16、授权来源上限提至 48，并移除仅限 `kiro` 的特例上限。
+  - **声明式桌面端网页抓登录（`login.webview-capture.v1`）**：在 `wasm.json` 新增 `webview_capture`（依赖 `login.forms.v1`），仅声明公网精确 HTTPS `target_origins`（须命中 `origins`）、经公共后缀库校验的同站 `cookie_domains`（禁止跨站读取第三方 SSO Cookie）、精确 `cookie_names` / `local_storage_keys`、完成条件 `required_cookies` / `required_storage_keys`（全部出现且非空）、稳定防抖 `stable_ms`（≤ 10 秒）、可选 `include_user_agent` 与 `allow_https_popups`，不接收任何自定义脚本。
+  - **声明式本机客户端只读凭据源（`desktop.credentials.declarative.v1`）**：在 `wasm.json` 新增 `desktop_credentials`（依赖 `accounts.cas.v1`、`login.forms.v1`），通过 `desktop.credentials.read`（`{}` 或 `{ "sourceId": "..." }`）支持 `json_file`（含可选前后缀筛选与点路径字段投影）、只读 `sqlite` 及 `keyring`，强制拦截敏感目录/凭据前缀与符号链接，并支持 `remote_snapshot: true` 供桌面端远端模式读取快照导入。
+- **生效版本**：主程序 `3.7.5` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.13`）。
+- **兼容性与迁移**：既有官方与第三方插件 **100% 向后兼容**（`protocol: 1`、`abi: 1` 与全部旧能力/旧辅助声明保持不变）；采用上述新能力或放宽后回环上限的新版插件在 `<= 3.7.5` 旧主程序上会被清单校验拦截，安装前需先升级主程序。
+
+### 2026-12（3.7.5 之后）：插件错误语义声明（`error_semantics`）、动态登录回调与运行时图标自动加载
+
+- **变更内容**：
+  - **统一账户错误语义声明**：主程序在凭证维护、余额查询、账号预热与对话转发中改为按统一标准语义判定，不再依赖各家私有错误码硬编码。插件可在握手 `provider.info` 中新增可选顶层字段 `error_semantics`（`[{ "semantic": "<标准语义>", "codes": ["..."] }]`，最多 32 条、每条最多 64 个码），支持 7 个封闭标准语义：`relogin_required`、`refresh_unconfirmed`、`verification_required`、`service_restricted`、`account_ineligible`、`quota_exhausted`、`no_usage_retry`；`agent2api-wasm-sdk::error_rules` 同步提供 `semantic`、`attach_semantics` 与语义常量。新版主程序亦支持错误对象上的可选 `account_semantic` 字段（单次覆盖）。
+  - **动态登录窗口声明**：桌面端登录窗口清理旧版硬编码域名白名单，并在 `login.start` 返回中新增可选 `callbackUrls` / `callbacks`（最多 16 条合法回调地址，拒绝危险协议且 HTTP 仅限本机回环）及 `login_ui` 可选行为开关（`allowHttpsPopups`、`directLoopbackCallback`、`socialRestore`）。
+  - **运行时图标与名称动态加载**：`/plugins/runtime/providers/<id>.(png|svg|webp|jpg)` 改为优先从已安装插件包自带图标动态读取，手机端与桌面端统一动态同步插件声明的提供商显示名（`label`）。
+- **生效版本**：主程序 `3.7.5` 之后的发布版本及更新后的 `agent2api-wasm-sdk`。
+- **兼容性与迁移**：
+  - 既有官方与第三方插件 **100% 向后兼容**（`protocol: 1`、`abi: 1`、`requires` 不变，所有新字段均为可选），老插件无需改动即可继续安装运行；
+  - 跨版本分发的插件推荐通过 `provider.info` 的 `error_semantics` 申报错误语义（`<= 3.7.5` 旧主程序会自动忽略，不会报错）；错误对象上的 `account_semantic` 字段仅在 `> 3.7.5` 主程序可用（旧主程序对运行期错误对象执行严格字段校验）。
+
 ### 2026-12（3.7.3 之后）：`desktop.launch.v1` 新增开关标记文件存储（`presence_file`）与清空系统凭据支持
 
 - **变更内容**：

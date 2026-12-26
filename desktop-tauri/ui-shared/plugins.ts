@@ -278,7 +278,10 @@ export type ScriptPackage = ScriptCatalogInfo & {
   version: string
   icon?: string | null
   source?: { kind: 'github'; repository: string; ref: string; commit: string; sha256: string }
-    | { kind: 'magpie'; file: string; integrity: string } | { kind: 'local'; path: string } | null
+    | { kind: 'magpie'; file: string; integrity: string }
+    | { kind: 'local'; path: string }
+    | { kind: 'uploaded'; filename: string; sha256: string }
+    | null
   enabled: boolean
   installedAt: number
   error?: string | null
@@ -419,6 +422,7 @@ export type PluginsPayload = {
   capacity?: import('./runtime-capacity').CapacitySnapshot
   supportsPackPreview?: boolean
   maxPackBytes?: number
+  maxScriptPackBytes?: number
   accountCounts?: Record<string, number>
   hiddenAccounts?: HiddenAccountsSummary
   startup?: PluginStartupSnapshot

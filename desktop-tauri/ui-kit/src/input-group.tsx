@@ -44,7 +44,10 @@ function InputGroup({ className, ...props }: React.ComponentProps<'div'>) {
         // 悬停加深描边：控件 hover 时容器跟着变，观感与单个输入框一致。
         // 必须排除 focus-visible —— 两条 has- 变体特异性相同，谁生效只看生成顺序，
         // 不排除的话鼠标停在聚焦的输入框上会显示 hover 色而不是主色。
-        'has-[[data-slot=input-group-control]:hover:not(:focus-visible)]:border-control-border-hover',
+        'has-[[data-slot=input-group-control]:hover:not(:focus-visible):not(:disabled)]:border-control-border-hover',
+        // 禁用态统归容器：整体切灰底与禁用光标，避免内部控件单独露出一块直角灰底
+        'data-[disabled=true]:cursor-not-allowed data-[disabled=true]:bg-surface-3',
+        'has-[[data-slot=input-group-control]:disabled]:cursor-not-allowed has-[[data-slot=input-group-control]:disabled]:bg-surface-3',
         'has-[>textarea]:h-auto',
         // 前后 addon 占位后，控件在那一侧只需留一点间距
         'has-[>[data-align=inline-start]]:[&>[data-slot=input-group-control]]:pl-1.5',
@@ -65,7 +68,8 @@ const inputGroupAddonVariants = cva(
   [
     'flex h-auto cursor-text items-center justify-center gap-1.5 select-none',
     'text-[12px] font-medium text-muted-foreground',
-    'group-data-[disabled=true]/input-group:opacity-50',
+    'group-data-[disabled=true]/input-group:cursor-not-allowed group-data-[disabled=true]/input-group:opacity-50',
+    'group-has-[[data-slot=input-group-control]:disabled]/input-group:cursor-not-allowed group-has-[[data-slot=input-group-control]:disabled]/input-group:opacity-50',
   ],
   {
     variants: {
@@ -154,8 +158,8 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<'input'>)
     <Input
       data-slot='input-group-control'
       className={cn(
-        // 抹掉 Input 自带的那套：边框、圆角、底色、焦点环都归容器
-        'flex-1 rounded-none border-0 bg-transparent shadow-none focus:border-0 focus:shadow-none',
+        // 抹掉 Input 自带的那套：高度、边框、圆角、底色（含禁用底色）、焦点环都归容器
+        'h-full max-[767px]:h-full flex-1 rounded-none border-0 bg-transparent shadow-none focus:border-0 focus:shadow-none disabled:bg-transparent',
         className
       )}
       {...props}
@@ -168,7 +172,7 @@ function InputGroupTextarea({ className, ...props }: React.ComponentProps<'texta
     <Textarea
       data-slot='input-group-control'
       className={cn(
-        'flex-1 resize-none rounded-none border-0 bg-transparent py-2 shadow-none focus:border-0 focus:shadow-none',
+        'flex-1 resize-none rounded-none border-0 bg-transparent py-2 shadow-none focus:border-0 focus:shadow-none disabled:bg-transparent',
         className
       )}
       {...props}

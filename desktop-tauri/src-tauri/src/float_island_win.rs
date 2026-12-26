@@ -33,7 +33,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, CW_USEDEFAULT, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GWL_STYLE,
     GW_HWNDNEXT, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, SC_MAXIMIZE, SC_MINIMIZE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-    SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    SW_HIDE, SW_SHOWNOACTIVATE, WA_INACTIVE, WINDOWPOS, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS,
     WM_ACTIVATE, WM_NCDESTROY, WM_SYSCOMMAND, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW,
     WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
@@ -395,7 +396,10 @@ unsafe fn check_desktop_state(desktop_host: HWND) -> bool {
     if desktop_above_sentinel != prev {
         SHOW_DESKTOP.store(desktop_above_sentinel, Ordering::Release);
         prepare_helper_window(desktop_host, desktop_above_sentinel);
-        sync_island_zorder_now(desktop_above_sentinel, desktop_host);
+        let island = ISLAND_HWND.load(Ordering::Acquire) as HWND;
+        if !island.is_null() && IsWindow(island) != 0 && IsWindowVisible(island) != 0 {
+            sync_island_zorder_now(desktop_above_sentinel, desktop_host);
+        }
         let interval = if desktop_above_sentinel {
             INTERVAL_RESTORE_MS
         } else {
@@ -799,6 +803,32 @@ pub fn refresh_click_through_async(app: &AppHandle) {
     });
 }
 
+unsafe fn hide_hwnd_on_desktop(raw: HWND) {
+    if raw.is_null() || IsWindow(raw) == 0 {
+        return;
+    }
+    apply_click_through_bit(raw, true);
+    let _ = ShowWindow(raw, SW_HIDE);
+}
+
+/// 在 Windows 桌面层安全隐藏悬浮窗（与 `attach_and_show_on_desktop` 对称）。
+///
+/// 悬浮窗建窗时 `visible(false)` 且显示时绕过 `tao::Window::set_visible(true)` 直接调用
+/// `ShowWindow(SW_SHOWNOACTIVATE)`，tao 内部缓存的 `WindowFlags::VISIBLE` 始终为 `false`，
+/// 直接调用 `window.hide()` 会因 `diff == empty` 空返回而不触发 `SW_HIDE`。
+/// 因此在主线程通过原生 `ShowWindow(SW_HIDE)` 隐藏，并恢复透明穿透与默认收起热区。
+pub fn hide_on_desktop(app: &AppHandle, window: &tauri::WebviewWindow) {
+    reset_compact_hitbox();
+    let Ok(hwnd) = window.hwnd() else {
+        let _ = window.hide();
+        return;
+    };
+    let raw_isize = hwnd.0 as isize;
+    let _ = app.run_on_main_thread(move || unsafe {
+        hide_hwnd_on_desktop(raw_isize as HWND);
+    });
+}
+
 /// 将悬浮窗挂载到纯桌面层级、启用常驻透明穿透并静默显示（不抢焦点、绝不盖住任何打开的应用）。
 pub fn attach_and_show_on_desktop(app: &AppHandle, window: &tauri::WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else {
@@ -829,4 +859,64 @@ pub fn attach_and_show_on_desktop(app: &AppHandle, window: &tauri::WebviewWindow
         apply_click_through_bit(raw, true);
         update_click_through_now();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    #[test]
+    fn hide_hwnd_on_desktop_hides_subclassed_tool_window() {
+        unsafe {
+            let class_name = to_wide("Agent2ApiFloatIslandHideTest");
+            let hinstance = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(DefWindowProcW),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: hinstance,
+                hIcon: std::ptr::null_mut(),
+                hCursor: std::ptr::null_mut(),
+                hbrBackground: std::ptr::null_mut(),
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: class_name.as_ptr(),
+            };
+            let _ = RegisterClassW(&wc);
+
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                class_name.as_ptr(),
+                empty_w().as_ptr(),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null(), "创建测试窗口失败");
+
+            let subclass_ok = SetWindowSubclass(hwnd, Some(island_subclass_proc), SUBCLASS_ID, 0);
+            assert_ne!(subclass_ok, 0, "挂载子类化过程失败");
+
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            assert_ne!(IsWindowVisible(hwnd), 0, "测试窗口应先处于可见状态");
+
+            hide_hwnd_on_desktop(hwnd);
+            assert_eq!(IsWindowVisible(hwnd), 0, "原生隐藏后窗口应不可见");
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            assert_ne!(ex & WS_EX_LAYERED, 0, "隐藏后应保留 WS_EX_LAYERED");
+            assert_ne!(ex & WS_EX_TRANSPARENT, 0, "隐藏后应恢复 WS_EX_TRANSPARENT");
+
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            assert_ne!(IsWindowVisible(hwnd), 0, "隐藏后应可正常重新显示");
+
+            let _ = DestroyWindow(hwnd);
+        }
+    }
 }

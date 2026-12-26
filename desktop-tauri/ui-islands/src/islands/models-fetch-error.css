@@ -1,0 +1,93 @@
+/* 获取模型失败弹窗：错误摘要固定在上方，原始响应占据剩余空间并独立滚动。 */
+.models-fetch-error-dialog [data-slot='dialog-header'] {
+  gap: 11px;
+  padding: 15px 48px 13px 19px;
+}
+
+.models-fetch-error-dialog [data-slot='dialog-header']::before {
+  display: grid;
+  width: 31px;
+  height: 31px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--ui-destructive-bd);
+  border-radius: var(--r-sm);
+  background: var(--ui-destructive-soft);
+  color: var(--ui-destructive);
+  content: '!';
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.models-fetch-error-dialog [data-slot='dialog-title'] {
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.models-fetch-error-dialog [data-slot='dialog-body'] {
+  min-height: 0;
+  gap: 12px;
+  overflow: hidden;
+  padding: 15px 19px 14px;
+}
+
+.models-fetch-error-dialog .mf-error {
+  min-height: 0;
+  flex: 1 1 auto;
+  gap: 12px;
+}
+
+.models-fetch-error-dialog .mf-error-summary {
+  min-height: 56px;
+  flex: none;
+  border-color: color-mix(in srgb, var(--ui-destructive) 20%, var(--ui-border));
+  background: color-mix(in srgb, var(--ui-destructive) 4%, var(--ui-surface));
+}
+
+.models-fetch-error-dialog .mf-error-response {
+  min-height: 0;
+  flex: 1 1 220px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.models-fetch-error-dialog .mf-error-response-head {
+  min-height: 39px;
+  padding: 6px 9px 6px 12px;
+}
+
+.models-fetch-error-dialog .mf-error-response-code {
+  min-height: 66px;
+  max-height: none;
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+  tab-size: 2;
+}
+
+.models-fetch-error-dialog .mf-error-response-code:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -2px;
+}
+
+.models-fetch-error-dialog .mf-error-response > footer {
+  min-height: 30px;
+  background: var(--surface);
+}
+
+.models-fetch-error-dialog [data-slot='dialog-footer'] {
+  min-height: 54px;
+  justify-content: flex-end;
+  gap: 7px;
+  padding: 8px 14px 8px 18px;
+}
+
+@media (max-width: 700px) {
+  .models-fetch-error-dialog {
+    width: calc(100vw - 24px);
+    height: min(520px, calc(100dvh - 24px));
+  }
+
+  .models-fetch-error-dialog [data-slot='dialog-body'] {
+    padding-inline: 12px;
+  }
+}

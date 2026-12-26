@@ -12,10 +12,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::context::Context;
 
-const MAX_DIFFICULTY: u64 = 2_000_000;
-const CHECK_INTERVAL: u64 = 1024;
+const MAX_DIFFICULTY: u64 = super::pow::MAX_DIFFICULTY;
 const MAX_SECONDS: u64 = 20;
-const MAX_CONCURRENT_SOLVERS: usize = 4;
+const MAX_CONCURRENT_SOLVERS: usize = super::pow::MAX_CONCURRENT_SOLVERS;
 
 struct Challenge {
     path: String,
@@ -42,23 +41,6 @@ fn http_error(status: u16, code: Option<&str>, message: impl Into<String>) -> pr
         message,
         format!("provider_http:{}", json!({ "status": status, "code": code })),
     )
-}
-
-fn check_abort(cancel: &CancellationToken, deadline: Instant) -> Result<(), proto::WireError> {
-    if cancel.is_cancelled() {
-        return Err(proto::WireError::with_code(
-            "DeepSeek 网页验证计算已取消",
-            proto::WireError::ABORTED,
-        ));
-    }
-    if Instant::now() >= deadline {
-        return Err(http_error(
-            504,
-            Some("deepseek_pow_timeout"),
-            "DeepSeek 网页验证计算超时，未提交对应请求",
-        ));
-    }
-    Ok(())
 }
 
 fn parse_challenge(params: &Value) -> Result<Challenge, proto::WireError> {
@@ -207,16 +189,14 @@ fn calculate(
 ) -> Result<String, proto::WireError> {
     // expire_at 逐字用于挑战前缀；不猜单位，不把它改写成另一时间戳。
     let prefix = format!("{}_{}_", challenge.salt, challenge.expiry);
-    let mut candidate = Vec::with_capacity(prefix.len() + 20);
-    candidate.extend_from_slice(prefix.as_bytes());
-    for answer in 0..=challenge.difficulty {
-        if answer % CHECK_INTERVAL == 0 {
-            check_abort(cancel, deadline)?;
-        }
-        candidate.truncate(prefix.len());
-        decimal(answer, &mut candidate);
-        if hash(&candidate) == challenge.expected {
-            check_abort(cancel, deadline)?;
+    match super::pow::solve_keccak256_match(
+        &prefix,
+        challenge.expected,
+        challenge.difficulty,
+        deadline,
+        cancel,
+    ) {
+        Ok(answer) => {
             let value = json!({
                 "algorithm": "DeepSeekHashV1",
                 "challenge": challenge.target,
@@ -225,120 +205,21 @@ fn calculate(
                 "signature": challenge.signature,
                 "target_path": challenge.path,
             });
-            return Ok(base64::engine::general_purpose::STANDARD.encode(value.to_string()));
+            Ok(base64::engine::general_purpose::STANDARD.encode(value.to_string()))
         }
+        Err(super::pow::PowError::Aborted) => Err(proto::WireError::with_code(
+            "DeepSeek 网页验证计算已取消",
+            proto::WireError::ABORTED,
+        )),
+        Err(super::pow::PowError::Timeout) => Err(http_error(
+            504,
+            Some("deepseek_pow_timeout"),
+            "DeepSeek 网页验证计算超时，未提交对应请求",
+        )),
+        Err(super::pow::PowError::Unsolved | super::pow::PowError::Invalid(_)) => Err(http_error(
+            502,
+            Some("deepseek_pow_unsolved"),
+            "DeepSeek 网页验证没有找到有效答案，未提交对应请求",
+        )),
     }
-    Err(http_error(
-        502,
-        Some("deepseek_pow_unsolved"),
-        "DeepSeek 网页验证没有找到有效答案，未提交对应请求",
-    ))
-}
-
-fn decimal(mut value: u64, output: &mut Vec<u8>) {
-    let mut digits = [0u8; 20];
-    let mut at = digits.len();
-    loop {
-        at -= 1;
-        digits[at] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    output.extend_from_slice(&digits[at..]);
-}
-
-const ROUND: [u64; 24] = [
-    0x1,
-    0x8082,
-    0x800000000000808a,
-    0x8000000080008000,
-    0x808b,
-    0x80000001,
-    0x8000000080008081,
-    0x8000000000008009,
-    0x8a,
-    0x88,
-    0x80008009,
-    0x8000000a,
-    0x8000808b,
-    0x800000000000008b,
-    0x8000000000008089,
-    0x8000000000008003,
-    0x8000000000008002,
-    0x8000000000000080,
-    0x800a,
-    0x800000008000000a,
-    0x8000000080008081,
-    0x8000000000008080,
-    0x80000001,
-    0x8000000080008008,
-];
-const ROTATION: [[u32; 5]; 5] = [
-    [0, 36, 3, 41, 18],
-    [1, 44, 10, 45, 2],
-    [62, 6, 43, 15, 61],
-    [28, 55, 25, 21, 56],
-    [27, 20, 39, 8, 14],
-];
-
-// 原生 DeepSeekHashV1 使用 23 轮 Keccak-256（跳过第 0 轮常量）。
-fn permutation(state: &mut [u64; 25]) {
-    for round in &ROUND[1..] {
-        let mut c = [0u64; 5];
-        for x in 0..5 {
-            for y in 0..5 {
-                c[x] ^= state[x + 5 * y];
-            }
-        }
-        for x in 0..5 {
-            let d = c[(x + 4) % 5] ^ c[(x + 1) % 5].rotate_left(1);
-            for y in 0..5 {
-                state[x + 5 * y] ^= d;
-            }
-        }
-        let mut b = [0u64; 25];
-        for x in 0..5 {
-            for y in 0..5 {
-                b[y + 5 * ((2 * x + 3 * y) % 5)] = state[x + 5 * y].rotate_left(ROTATION[x][y]);
-            }
-        }
-        for x in 0..5 {
-            for y in 0..5 {
-                state[x + 5 * y] =
-                    b[x + 5 * y] ^ ((!b[(x + 1) % 5 + 5 * y]) & b[(x + 2) % 5 + 5 * y]);
-            }
-        }
-        state[0] ^= round;
-    }
-}
-
-fn absorb(state: &mut [u64; 25], block: &[u8]) {
-    for (index, lane) in block.chunks_exact(8).enumerate() {
-        let mut value = [0u8; 8];
-        value.copy_from_slice(lane);
-        state[index] ^= u64::from_le_bytes(value);
-    }
-    permutation(state);
-}
-
-fn hash(data: &[u8]) -> [u8; 32] {
-    const RATE: usize = 136;
-    let mut state = [0u64; 25];
-    let mut blocks = data.chunks_exact(RATE);
-    for block in &mut blocks {
-        absorb(&mut state, block);
-    }
-    let rest = blocks.remainder();
-    let mut last = [0u8; RATE];
-    last[..rest.len()].copy_from_slice(rest);
-    last[rest.len()] = 0x06;
-    last[RATE - 1] ^= 0x80;
-    absorb(&mut state, &last);
-    let mut output = [0u8; 32];
-    for (index, lane) in output.chunks_exact_mut(8).enumerate() {
-        lane.copy_from_slice(&state[index].to_le_bytes());
-    }
-    output
 }

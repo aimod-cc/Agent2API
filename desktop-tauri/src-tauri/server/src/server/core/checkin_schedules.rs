@@ -10,7 +10,7 @@
 //!   - `enabled` 条目自己的开关
 //!   - `time` / `timeEnd` HH:MM，北京时间同一天的区间；相同表示固定时刻。
 //!   - `accountPlan` 当天逐账号的随机时刻和尝试标记，重启后沿用。
-//!   - `providers` 这条要签的提供商（`CHECKIN_PROVIDERS` 子集，至少一家）
+//!   - `providers` 这条要签的提供商（已知每日签到插件或限时活动目标的子集，至少一家）
 //!   - `providerTimes` 逐家的区间起点覆盖（`{providerId: "HH:MM"}`；空串 = 撤销覆盖）。
 //!     沿用默认区间长度，没覆盖的家跟随内置专属起点或 `time`。
 //!   - `retryTime` 补签不早于的时刻（缺省 00:10；空串 = 关掉补签轮）；实际不早于区间结束加间隔。
@@ -463,10 +463,7 @@ pub fn upsert(payload: &Value) -> Result<Schedule, String> {
                 .providers
                 .iter()
                 .chain(current_providers.iter())
-                .filter(|item| {
-                    !target::is_campaign(item)
-                        && !auto_checkin::CHECKIN_PROVIDERS.contains(&item.as_str())
-                })
+                .filter(|item| !target::is_campaign(item))
                 .cloned(),
         );
         match index {
@@ -614,24 +611,16 @@ fn patch_entry<F: FnOnce(&mut Schedule)>(id: &str, apply: F) {
     });
 }
 
-/* ─── 一次性补齐：新加入的家默认在范围内 ───────────────────
+/* ─── 一次性补齐：插件自申报的每日签到统一记账 ───────────────
  *
- * 背景与「为什么不能每次读都补」写在 `auto_checkin::PROVIDERS_VERSION` 上；
- * 这里只补充两条落地细节：
- *   · 补齐按 `CHECKIN_PROVIDERS` 的注册顺序归一（与 upsert 同一口径），
- *     免得补进来的那几家排在清单末尾、界面上勾选项顺序与别处不一致；
- *   · 老配置（还没固化过条目）**不去固化**，改顶层的 `providers` 字段 ——
- *     「读时合成、不迁移文件」是 `checkin_schedules` 的既有性质，本项不动它。 */
+ * 所有每日签到提供商均由插件握手申报驱动，不再区分内置名单与插件名单。
+ * 首次出现时一次性补入现有定时计划并记入 `pluginProvidersSeen`；用户取消勾选后
+ * 不会再被重新勾回。旧版升级首次运行（`!unifiedPluginSeen`）时，将既有计划中的
+ * 非活动目标静默纳入 `pluginProvidersSeen`；若老配置 `providersVersion >= 7`
+ * 且已有固化条目，也将已上线的旧身份插件静默标为已见过，避免把用户主动取消勾选
+ * 的旧项重新勾回。 */
 
-/// 配置里记的「签到范围已补到第几版」（缺失 = 1）
-fn providers_version() -> i64 {
-    auto_checkin::raw_object()
-        .get("providersVersion")
-        .and_then(Value::as_i64)
-        .unwrap_or(1)
-}
-
-/// 清单按注册顺序归一（只留认识的家、去重，同时保留未加载插件项与限时活动项）
+/// 清单按已知目标顺序归一（只留认识的家、去重，同时保留未加载插件项与限时活动项）
 fn ordered_providers(picked: &[String]) -> Vec<String> {
     let mut ordered: Vec<String> = auto_checkin::known_schedule_targets()
         .into_iter()
@@ -647,78 +636,29 @@ fn ordered_providers(picked: &[String]) -> Vec<String> {
     ordered
 }
 
-/// 把「加入版本晚于配置里这一版」的家补进每一条条目的范围，然后记下版本。
-/// 返回是否真的改动了清单（调用方据此打一行日志）。幂等：版本到位后直接返回。
-pub fn extend_providers_once() -> bool {
-    let version = providers_version();
-    if version >= auto_checkin::PROVIDERS_VERSION {
-        return false;
-    }
-    let added = auto_checkin::providers_added_after(version);
-    let mut changed = false;
-    if added.is_empty() {
-        // 版本被回退过（装过更新的版本又装回来）：只记账，不动清单
-        record_providers_version();
-        return false;
-    }
-    match stored_entries() {
-        Some(entries) => {
-            let mut next = entries;
-            for raw in next.iter_mut() {
-                let mut schedule = normalize_schedule(raw);
-                let mut providers = schedule.providers.clone();
-                for id in &added {
-                    if !providers.iter().any(|item| item == id) {
-                        providers.push(id.clone());
-                    }
-                }
-                if providers.len() != schedule.providers.len() {
-                    schedule.providers = ordered_providers(&providers);
-                    *raw = to_value(&schedule);
-                    changed = true;
-                }
-            }
-            if changed {
-                write_entries(next);
-            }
-        }
-        None => {
-            let legacy = ordered_providers(
-                &auto_checkin::normalize_providers(auto_checkin::raw_object().get("providers")),
-            );
-            let mut providers = legacy.clone();
-            for id in &added {
-                if !providers.iter().any(|item| item == id) {
-                    providers.push(id.clone());
-                }
-            }
-            if providers.len() != legacy.len() {
-                auto_checkin::write_state(json!({ "providers": ordered_providers(&providers) }));
-                changed = true;
-            }
-        }
-    }
-    record_providers_version();
-    changed
-}
-
-/// 记下「签到范围已补到当前版本」（不动其余字段）
-fn record_providers_version() {
-    auto_checkin::write_state(json!({ "providersVersion": auto_checkin::PROVIDERS_VERSION }));
-}
-
 /// 插件首次声明每日签到时仅补一次；用户之后取消的范围不能被重新勾选。
 /// 对已上线且明确声明不支持每日签到的插件，清理其历史留存标记以免下架后继续占位。
 pub fn extend_plugin_providers_once() -> bool {
-    let available: Vec<String> = auto_checkin::checkin_providers()
-        .into_iter()
-        .filter(|id| !auto_checkin::CHECKIN_PROVIDERS.contains(&id.as_str()))
-        .collect();
-    let known: Vec<String> = auto_checkin::raw_object()
+    let online_daily = auto_checkin::online_daily_checkin_providers();
+    let raw = auto_checkin::raw_object();
+    let unified_seen = raw
+        .get("unifiedPluginSeen")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_schedules = raw.get("schedules").and_then(Value::as_array).is_some();
+    let providers_version = raw
+        .get("providersVersion")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let known: Vec<String> = raw
         .get("pluginProvidersSeen")
         .and_then(Value::as_array)
-        .into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-    let retained: Vec<String> = known
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let mut retained: Vec<String> = known
         .iter()
         .filter(|id| {
             !crate::server::core::plugin_host::serves_provider(id)
@@ -727,10 +667,57 @@ pub fn extend_plugin_providers_once() -> bool {
         })
         .cloned()
         .collect();
-    let pruned = retained.len() != known.len();
-    let added: Vec<String> = available.into_iter().filter(|id| !retained.contains(id)).collect();
+    let mut seen_changed = retained.len() != known.len();
+    if !unified_seen {
+        let mut seed = Vec::new();
+        if let Some(entries) = raw.get("schedules").and_then(Value::as_array) {
+            for entry in entries {
+                if let Some(items) = entry.get("providers").and_then(Value::as_array) {
+                    for item in items.iter().filter_map(Value::as_str) {
+                        if !target::is_campaign(item) {
+                            seed.push(item.to_string());
+                        }
+                    }
+                }
+            }
+        } else if let Some(items) = raw.get("providers").and_then(Value::as_array) {
+            for item in items.iter().filter_map(Value::as_str) {
+                if !target::is_campaign(item) {
+                    seed.push(item.to_string());
+                }
+            }
+        }
+        if has_schedules && providers_version >= 7 {
+            for id in &online_daily {
+                if crate::server::core::providers::kind_from_id(id).is_some() {
+                    seed.push(id.clone());
+                }
+            }
+        }
+        for id in seed {
+            if crate::server::core::plugin_host::serves_provider(&id)
+                && !crate::server::core::plugin_host::is_switching(&id)
+                && !auto_checkin::plugin_supports_daily_checkin(&id)
+            {
+                continue;
+            }
+            if !retained.contains(&id) {
+                retained.push(id);
+            }
+        }
+        seen_changed = true;
+    }
+    let added: Vec<String> = online_daily
+        .into_iter()
+        .filter(|id| !retained.contains(id))
+        .collect();
     if added.is_empty() {
-        if pruned {
+        if !unified_seen {
+            auto_checkin::write_state(json!({
+                "pluginProvidersSeen": retained,
+                "unifiedPluginSeen": true
+            }));
+        } else if seen_changed {
             auto_checkin::write_state(json!({ "pluginProvidersSeen": retained }));
         }
         return false;
@@ -748,6 +735,7 @@ pub fn extend_plugin_providers_once() -> bool {
                     }
                 }
                 if row_changed {
+                    schedule.providers = ordered_providers(&schedule.providers);
                     if let Some(object) = raw.as_object_mut() {
                         object.insert("providers".into(), json!(schedule.providers));
                     }
@@ -761,11 +749,14 @@ pub fn extend_plugin_providers_once() -> bool {
             for id in &added {
                 if !providers.contains(id) { providers.push(id.clone()); changed = true; }
             }
-            if changed { auto_checkin::write_state(json!({ "providers": providers })); }
+            if changed { auto_checkin::write_state(json!({ "providers": ordered_providers(&providers) })); }
         }
     }
     let mut seen = retained;
     seen.extend(added);
-    auto_checkin::write_state(json!({ "pluginProvidersSeen": seen }));
+    auto_checkin::write_state(json!({
+        "pluginProvidersSeen": seen,
+        "unifiedPluginSeen": true
+    }));
     changed
 }

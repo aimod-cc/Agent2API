@@ -24,6 +24,8 @@ struct ErrorMetadata {
     reset_at: Option<i64>,
     #[serde(default, alias = "credential_scope")]
     credential_scope: Option<String>,
+    #[serde(default, alias = "account_semantic")]
+    account_semantic: Option<String>,
     #[serde(default, alias = "retry_after_secs", alias = "retryAfter")]
     retry_after_secs: Option<u64>,
 }
@@ -41,14 +43,23 @@ pub(super) fn control_error(error: &proto::WireError) -> Option<GatewayError> {
     let reset_at = metadata.reset_at.filter(|reset| *reset >= 0 && *reset <= (1_i64 << 53) - 1
         && chrono::DateTime::from_timestamp_millis(*reset).is_some());
     let credential_scope = metadata.credential_scope.filter(|scope| credential_scope_allowed(scope));
+    let account_semantic = metadata
+        .account_semantic
+        .as_deref()
+        .and_then(crate::server::core::account_error_semantics::AccountErrorSemantic::parse);
     let seconds_until = |reset: i64| u64::try_from(reset.saturating_sub(now).max(0)).ok().map(|ms| ms.div_ceil(1000));
     failure.retry_after_secs = reset_at.and_then(seconds_until).or_else(|| metadata.retry_after_secs.filter(|seconds| {
         i64::try_from(*seconds).ok().and_then(|seconds| seconds.checked_mul(1000))
             .and_then(|ms| now.checked_add(ms)).is_some_and(|reset| reset <= (1_i64 << 53) - 1
                 && chrono::DateTime::from_timestamp_millis(reset).is_some())
     }));
-    if reset_at.is_some() || credential_scope.is_some() {
-        failure.plugin_metadata = Some(crate::server::errors::PluginErrorMetadata { reset_at, credential_scope, provider_code: None });
+    if reset_at.is_some() || credential_scope.is_some() || account_semantic.is_some() {
+        failure.plugin_metadata = Some(crate::server::errors::PluginErrorMetadata {
+            reset_at,
+            credential_scope,
+            provider_code: None,
+            account_semantic,
+        });
     }
     Some(failure)
 }
@@ -84,4 +95,35 @@ pub(super) fn operation_failure(method: &str, detail: &str) -> String {
         _ => "提供商操作",
     };
     format!("{operation}失败：{detail}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::core::account_error_semantics::AccountErrorSemantic;
+
+    #[test]
+    fn control_error_parses_account_semantic_aliases_and_filters_unknown() {
+        let camel = proto::WireError::with_code(
+            "expired",
+            r#"provider_http:{"status":401,"code":"v_exp","accountSemantic":"refresh_unconfirmed"}"#,
+        );
+        let parsed = control_error(&camel).expect("应解析成功");
+        assert_eq!(parsed.account_semantic(), Some(AccountErrorSemantic::RefreshUnconfirmed));
+
+        let snake = proto::WireError::with_code(
+            "restricted",
+            r#"provider_http:{"status":403,"account_semantic":"service_restricted"}"#,
+        );
+        let parsed = control_error(&snake).expect("应解析 snake_case alias");
+        assert_eq!(parsed.account_semantic(), Some(AccountErrorSemantic::ServiceRestricted));
+
+        let unknown = proto::WireError::with_code(
+            "other",
+            r#"provider_http:{"status":403,"accountSemantic":"bogus"}"#,
+        );
+        let parsed = control_error(&unknown).expect("未知语义不应导致整条错误丢失");
+        assert_eq!(parsed.account_semantic(), None);
+        assert!(parsed.plugin_metadata.is_none());
+    }
 }

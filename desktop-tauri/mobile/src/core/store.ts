@@ -18,7 +18,7 @@ import {
   UNITS_EVENT,
   type UnitsPreference,
 } from './units'
-import { clearPanelAuth, setAuthLostHandler, storeApiKey } from './client'
+import { apiCall, clearPanelAuth, setAuthLostHandler, storeApiKey } from './client'
 import {
   beginInitialConnecting,
   isNetworkEverConnected,
@@ -444,6 +444,13 @@ export const store = {
             }
           : payload
       syncProviderLabels(mergedPayload.accounts?.providers)
+      if (Array.isArray(mergedPayload.models)) {
+        syncProviderLabels(
+          mergedPayload.models
+            .filter(item => item?.provider && item?.providerLabel)
+            .map(item => ({ provider: item.provider, providerLabel: item.providerLabel })),
+        )
+      }
       patchState({
         session: mergedPayload,
         loading: false,
@@ -465,6 +472,21 @@ export const store = {
         .then(res => {
           if (serverIdentity() !== identity || controller.signal.aborted) return
           if (syncProviderLabels(res?.providers)) {
+            patchState({})
+          }
+        })
+        .catch(() => {})
+      void apiCall<{
+        packs?: Array<{ providers?: Array<{ id?: string | null; label?: string | null }> | null }> | null
+        scripts?: {
+          packages?: Array<{ providers?: Array<{ id?: string | null; label?: string | null }> | null }> | null
+        } | null
+      }>('/api/plugins?scope=installed&icons=url', { signal: controller.signal })
+        .then(res => {
+          if (serverIdentity() !== identity || controller.signal.aborted) return
+          const changedPacks = syncProviderLabels(res?.packs)
+          const changedScripts = syncProviderLabels(res?.scripts?.packages)
+          if (changedPacks || changedScripts) {
             patchState({})
           }
         })

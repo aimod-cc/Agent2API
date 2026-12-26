@@ -4,7 +4,7 @@
 //! GET /plugins/runtime/theme.css        组件库样式与宿主窗口参数
 //! GET /plugins/runtime/islands/ui.js    组件库 + React（跨文档出口）
 //! GET /plugins/runtime/islands/ui.css   Tailwind 产物（组件库样式）
-//! GET /plugins/runtime/providers/<id>.png  提供商图标
+//! GET /plugins/runtime/providers/<id>.<ext>  提供商图标（优先动态读取已安装插件，回退静态内嵌）
 //! ```
 //!
 //! ── 这些资源解决什么问题 ────────────────────────────────────
@@ -18,7 +18,7 @@
 //!   · `theme.css` → 色板 / 圆角 / 阴影 / 滚动条，一个值都不差；
 //!   · `islands/ui.js` + `islands/ui.css` → 组件库的同一份实现与样式
 //!     （`window.wbUiKit` 暴露 React 与组件，见 ui-islands/src/uikit.tsx）；
-//!   · `providers/*.png` → 品牌图标，与宿主账号页 / 模型页用的是同一张图。
+//!   · `providers/*.{png,svg,webp,jpg}` → 品牌图标，优先读取已安装插件自带图标，未命中时回退静态内嵌。
 //!
 //! ── 为什么内嵌进二进制而不是读磁盘 ──────────────────────────
 //! 桌面形态的网关**不知道** `ui/` 目录在哪（界面由 Tauri 壳从资源里出，
@@ -35,10 +35,15 @@
 //! ── 硬约束 ──────────────────────────────────────────────────
 //! release 是 `panic=abort`：本文件零 unwrap/expect/panic。
 
+#[cfg(test)]
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::extract::Path;
 use axum::http::{header, StatusCode};
 use axum::response::Response;
+
+use crate::server::core::plugin_host::icon_store;
 
 /// 宿主窗口参数（设计令牌由 ISLANDS_CSS 提供）。
 const TOKENS: &str = include_str!("../../../../../ui/css/tokens.css");
@@ -107,6 +112,43 @@ fn reply(status: StatusCode, mime: &'static str, body: Vec<u8>) -> Response {
         })
 }
 
+fn parse_provider_icon_request(other: &str) -> Option<(&str, &str)> {
+    let name = other.strip_prefix("providers/")?;
+    let (id, ext) = name.rsplit_once('.')?;
+    if !matches!(ext, "png" | "svg" | "webp" | "jpg") {
+        return None;
+    }
+    if !icon_store::valid_provider_id(id) {
+        return None;
+    }
+    Some((id, ext))
+}
+
+fn fallback_provider_icon(id: &str, ext: &str) -> Option<(&'static str, Vec<u8>)> {
+    if ext == "svg" && matches!(id, "minimax-code" | "minimax-code-global") {
+        return Some(("image/svg+xml", MINIMAX_CODE_SVG.to_vec()));
+    }
+    if ext == "png" {
+        return PROVIDER_ICONS
+            .iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, bytes)| ("image/png", bytes.to_vec()));
+    }
+    None
+}
+
+#[cfg(test)]
+fn resolve_provider_icon_with(
+    other: &str,
+    dynamic_lookup: impl FnOnce(&str) -> Option<(Arc<[u8]>, &'static str)>,
+) -> Option<(&'static str, Vec<u8>)> {
+    let (id, ext) = parse_provider_icon_request(other)?;
+    if let Some((bytes, mime)) = dynamic_lookup(id) {
+        return Some((mime, bytes.to_vec()));
+    }
+    fallback_provider_icon(id, ext)
+}
+
 /// GET /plugins/runtime/{*rest}
 ///
 /// 一个入口分派四种资源：路径匹配是显式的（`match`），不做前缀猜测 ——
@@ -153,23 +195,101 @@ pub async fn serve(Path(rest): Path<String>) -> Response {
             "text/css; charset=utf-8",
             ISLANDS_CSS.as_bytes().to_vec(),
         ),
-        "providers/minimax-code.svg" | "providers/minimax-code-global.svg" => reply(
-            StatusCode::OK,
-            "image/svg+xml",
-            MINIMAX_CODE_SVG.to_vec(),
-        ),
         other => {
-            // 提供商图标：`providers/<id>.png`
-            let Some(name) = other.strip_prefix("providers/") else {
+            // 提供商图标：`providers/<id>.<ext>`（.png / .svg / .webp / .jpg）
+            let Some((id, ext)) = parse_provider_icon_request(other) else {
                 return reply(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", b"not found".to_vec());
             };
-            let Some(id) = name.strip_suffix(".png") else {
-                return reply(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", b"not found".to_vec());
-            };
-            match PROVIDER_ICONS.iter().find(|(key, _)| *key == id) {
-                Some((_, bytes)) => reply(StatusCode::OK, "image/png", bytes.to_vec()),
+            let lookup_id = id.to_string();
+            let dynamic = tokio::task::spawn_blocking(move || icon_store::read_provider_icon(&lookup_id))
+                .await
+                .ok()
+                .flatten();
+            if let Some((bytes, mime)) = dynamic {
+                return reply(StatusCode::OK, mime, bytes.to_vec());
+            }
+            match fallback_provider_icon(id, ext) {
+                Some((mime, bytes)) => reply(StatusCode::OK, mime, bytes),
                 None => reply(StatusCode::NOT_FOUND, "text/plain; charset=utf-8", b"not found".to_vec()),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_icon_hits_dynamic_source_with_real_mime() {
+        let svg_bytes: Arc<[u8]> = Arc::from(b"<svg xmlns='http://www.w3.org/2000/svg'/>".as_slice());
+        let expected = svg_bytes.to_vec();
+        let got = resolve_provider_icon_with("providers/my-community_1.png", |id| {
+            assert_eq!(id, "my-community_1");
+            Some((Arc::clone(&svg_bytes), "image/svg+xml"))
+        });
+        assert_eq!(got, Some(("image/svg+xml", expected)));
+
+        let webp_bytes: Arc<[u8]> = Arc::from(b"RIFFdemoWEBP".as_slice());
+        let got_webp = resolve_provider_icon_with("providers/minimax-code.webp", |id| {
+            assert_eq!(id, "minimax-code");
+            Some((Arc::clone(&webp_bytes), "image/webp"))
+        });
+        assert_eq!(got_webp, Some(("image/webp", webp_bytes.to_vec())));
+
+        let jpg_bytes: Arc<[u8]> = Arc::from(b"\xff\xd8\xff\xe0".as_slice());
+        let got_jpg = resolve_provider_icon_with("providers/custom-jpg.jpg", |id| {
+            assert_eq!(id, "custom-jpg");
+            Some((Arc::clone(&jpg_bytes), "image/jpeg"))
+        });
+        assert_eq!(got_jpg, Some(("image/jpeg", jpg_bytes.to_vec())));
+    }
+
+    #[test]
+    fn provider_icon_falls_back_to_embedded_assets_when_missing() {
+        let got_png = resolve_provider_icon_with("providers/workbuddy.png", |_| None);
+        assert_eq!(got_png.as_ref().map(|(mime, _)| *mime), Some("image/png"));
+        assert!(got_png.is_some_and(|(_, bytes)| !bytes.is_empty()));
+
+        let got_svg = resolve_provider_icon_with("providers/minimax-code.svg", |_| None);
+        assert_eq!(got_svg.as_ref().map(|(mime, _)| *mime), Some("image/svg+xml"));
+        assert!(got_svg.is_some_and(|(_, bytes)| bytes == MINIMAX_CODE_SVG));
+
+        let got_global_svg = resolve_provider_icon_with("providers/minimax-code-global.svg", |_| None);
+        assert_eq!(
+            got_global_svg.as_ref().map(|(mime, _)| *mime),
+            Some("image/svg+xml")
+        );
+
+        assert!(resolve_provider_icon_with("providers/unknown-provider.png", |_| None).is_none());
+        assert!(resolve_provider_icon_with("providers/workbuddy.svg", |_| None).is_none());
+    }
+
+    #[tokio::test]
+    async fn provider_icon_rejects_traversal_and_invalid_paths() {
+        for bad in [
+            "providers/../workbuddy.png",
+            "providers/..%2fworkbuddy.png",
+            "providers/a/b.png",
+            "providers/a\\b.png",
+            "providers/WorkBuddy.png",
+            "providers/workbuddy.exe",
+            "providers/.png",
+        ] {
+            let mut called = false;
+            let got = resolve_provider_icon_with(bad, |_| {
+                called = true;
+                None
+            });
+            assert!(got.is_none(), "expected None for {bad}");
+            assert!(!called, "dynamic lookup should not run for {bad}");
+
+            let response = serve(Path(bad.to_string())).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "expected 404 for {bad}"
+            );
         }
     }
 }

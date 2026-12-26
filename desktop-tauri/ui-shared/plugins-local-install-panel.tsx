@@ -8,6 +8,7 @@ import { capabilityDisplayLabel } from './plugins-third-party-dialog'
 import { PluginTaskRemoveButton } from './plugins-task-dialog'
 import type { PluginTranslate } from './plugins-store'
 import {
+  DEFAULT_MAX_SCRIPT_PACK_BYTES,
   summarizeFileInstall,
   type LocalFileState,
   type PluginFileInstallModel,
@@ -25,12 +26,16 @@ const isFailedFile = (item: PluginFileResult) => item.state === 'failed' || item
 export function PluginLocalInstallPanel({
   model,
   maxPackBytes,
+  maxScriptPackBytes = DEFAULT_MAX_SCRIPT_PACK_BYTES,
   scriptsAvailable,
+  onPickLocalFolder,
   t,
 }: {
   model: PluginFileInstallModel
   maxPackBytes: number
+  maxScriptPackBytes?: number
   scriptsAvailable: boolean
+  onPickLocalFolder?: (currentPath?: string) => Promise<string | null>
   t: PluginTranslate
 }) {
   const inputRef = React.useRef<HTMLInputElement>(null)
@@ -40,6 +45,7 @@ export function PluginLocalInstallPanel({
   const [expandedKeys, setExpandedKeys] = React.useState<Set<string>>(() => new Set())
   const [pathOpen, setPathOpen] = React.useState(false)
   const [localPath, setLocalPath] = React.useState('')
+  const [pickingFolder, setPickingFolder] = React.useState(false)
 
   const { skipped, unconfirmed } = summarizeFileInstall(model.results)
   const pendingCount = model.results.filter(isPendingFile).length
@@ -100,6 +106,21 @@ export function PluginLocalInstallPanel({
     setLocalPath('')
   }
 
+  const pickLocalFolder = async () => {
+    if (!onPickLocalFolder || model.running || pickingFolder) return
+    setPickingFolder(true)
+    try {
+      const selected = await onPickLocalFolder(localPath.trim() || undefined)
+      if (selected) setLocalPath(selected)
+    } finally {
+      setPickingFolder(false)
+    }
+  }
+
+  const fileAccept = scriptsAvailable
+    ? '.zip,.tgz,.tar.gz,.tar,.js,.mjs,.txt,application/zip,application/gzip,application/x-gzip,application/x-tar'
+    : '.zip,.js,.mjs,.txt,application/zip'
+
   return (
     <div className='flex min-h-0 flex-1 flex-col gap-3'>
       {model.phase === 'ready' || model.phase === 'preparing' ? (
@@ -108,7 +129,7 @@ export function PluginLocalInstallPanel({
             type='file'
             ref={inputRef}
             multiple
-            accept='.zip,.js,.mjs,.txt,application/zip'
+            accept={fileAccept}
             className='hidden'
             onChange={event => {
               const files = Array.from(event.currentTarget.files || [])
@@ -136,7 +157,14 @@ export function PluginLocalInstallPanel({
             <span className='text-left'>
               <span className='block text-sm'>{t('拖入插件包或脚本文件，或点击选择')}</span>
               <span className='mt-1 block text-xs font-normal text-muted-foreground'>
-                {t('支持 .zip 插件包与 .js / .mjs / .txt 定时任务脚本 · 自动识别类型 · 单个 zip 不超过 {n} MiB', { n: maxPackBytes / MIB })}
+                {scriptsAvailable
+                  ? t('支持 .zip（≤ {zip} MiB）、.tgz / .tar.gz / .tar 脚本包（≤ {script} MiB）及 .js / .mjs / .txt 定时任务脚本', {
+                    zip: maxPackBytes / MIB,
+                    script: maxScriptPackBytes / MIB,
+                  })
+                  : t('支持 .zip 插件包（≤ {n} MiB）与 .js / .mjs / .txt 定时任务脚本 · 自动识别类型', {
+                    n: maxPackBytes / MIB,
+                  })}
               </span>
             </span>
           </Button>
@@ -181,6 +209,7 @@ export function PluginLocalInstallPanel({
                 const hasPermissionDetails = Boolean(
                   preview && (domains.length > 0 || requires.length > 0 || roots.length > 0),
                 )
+                const isScriptKind = kind === 'script_local_path' || kind === 'script_archive'
                 return (
                   <div key={item.key} className='plugins-file-row items-start'>
                     <svg viewBox='0 0 24 24' className='mt-0.5 size-5 shrink-0 text-muted-foreground' fill='none' stroke='currentColor' strokeWidth='1.6' aria-hidden='true'>
@@ -196,12 +225,12 @@ export function PluginLocalInstallPanel({
                                 : kind === 'local_collector' ? t('本机采集')
                                   : t('提供商')}
                             </Badge>
-                            {kind === 'script_local_path' ? (
+                            {isScriptKind ? (
                               <Badge variant='warning' shape='tag' className='font-normal'>{t('兼容脚本 · 非沙箱')}</Badge>
                             ) : preview.offlineOnly ? (
                               <Badge variant='outline' shape='tag' className='font-normal'>{t('离线只读')}</Badge>
                             ) : null}
-                            {kind !== 'script_local_path' ? (
+                            {!isScriptKind ? (
                               <Badge variant={preview.signed ? 'outline' : 'warning'} shape='tag' className='font-normal'>
                                 {preview.signed ? t('已签名') : t('未签名')}
                               </Badge>
@@ -239,6 +268,12 @@ export function PluginLocalInstallPanel({
                       {kind === 'provider' && preview && (domains.length > 0 || requires.length > 0) ? (
                         <p className='m-0 mt-1 text-xs text-muted-foreground'>
                           {t('联网域名 {o} 个 · 沙箱能力 {r} 项', { o: domains.length, r: requires.length })}
+                        </p>
+                      ) : null}
+
+                      {kind === 'script_archive' ? (
+                        <p className='m-0 mt-1 text-xs text-warning'>
+                          {t('非安全沙箱脚本，可访问网关所在电脑的文件和网络，安装前请确认来源可信。')}
                         </p>
                       ) : null}
 
@@ -360,7 +395,7 @@ export function PluginLocalInstallPanel({
             >
               <path d='m6 9 6 6 6-6' />
             </svg>
-            <span>{t('从网关电脑上的本地路径安装脚本插件（目录或 .tgz，高级）')}</span>
+            <span>{t('从网关电脑本地目录或路径安装脚本插件（高级）')}</span>
           </CollapsibleTrigger>
           <CollapsibleContent className='mt-2'>
             <div className='flex items-center gap-2'>
@@ -377,6 +412,17 @@ export function PluginLocalInstallPanel({
                   }
                 }}
               />
+              {onPickLocalFolder ? (
+                <Button
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  disabled={model.running || pickingFolder}
+                  onClick={() => void pickLocalFolder()}
+                >
+                  {pickingFolder ? t('正在选择…') : t('选择目录')}
+                </Button>
+              ) : null}
               <Button type='button' variant='outline' size='sm' disabled={model.running || !localPath.trim()} onClick={submitLocalPath}>
                 {t('加入清单')}
               </Button>

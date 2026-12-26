@@ -1073,12 +1073,22 @@ impl RequestTelemetry {
     ///
     /// 空 `reason` 直接丢弃：明细里出现一条「重试了，但不知道为什么」，
     /// 对排障没有任何价值，还会让弹层多一行噪音。
-    pub fn note_attempt_retry(&self, reason: &str, status: Option<i64>, delay_ms: u64) {
+    pub fn note_attempt_retry(
+        &self,
+        reason: &str,
+        status: Option<i64>,
+        delay_ms: u64,
+        error: Option<&str>,
+    ) {
         let debug = self.capture().is_some();
         let reason = reason.trim();
         if reason.is_empty() {
             return;
         }
+        let error = error
+            .map(str::trim)
+            .filter(|text| !text.is_empty() && *text != reason)
+            .map(|text| if debug { text.to_string() } else { truncate_chars(text, MAX_ATTEMPT_ERROR_CHARS) });
         let mut guard = self.lock();
         let Some(last) = guard.current_attempt_mut() else {
             return;
@@ -1087,6 +1097,7 @@ impl RequestTelemetry {
             reason: if debug { reason.to_string() } else { truncate_chars(reason, MAX_ATTEMPT_RETRY_REASON_CHARS) },
             status,
             delay_ms,
+            error,
         });
         // 阶段：同账号的退避重发 —— 接下来是睡一段时间再发，这段等待就是「重试中」
         // （下一轮 `note_attempt_started` 会把它推回「等待响应」）
@@ -1131,6 +1142,7 @@ impl RequestTelemetry {
             reason: if debug { label } else { truncate_chars(&label, MAX_ATTEMPT_RETRY_REASON_CHARS) },
             status,
             delay_ms,
+            error: None,
         });
         self.enter_phase(&mut guard, LogPhase::Queued);
         self.flush_live(&guard);

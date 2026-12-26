@@ -25,6 +25,7 @@ pub(super) fn stored_attempt_details(list: &[usage::AttemptDetail]) -> Vec<Attem
                 reason: retry.reason.clone(),
                 status: retry.status,
                 delay_ms: retry.delay_ms,
+                error: retry.error.clone(),
             }).collect(),
             notice: item.notice.clone(),
             body_bytes: item.body_bytes,

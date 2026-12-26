@@ -5,7 +5,7 @@ import { dayLabel, formatInt, formatPercent, formatSpeedRate, formatTokens, form
 import { t } from '../../i18n'
 import type { CacheTrendRow, DailyTrendRow, ModelSlice } from './chart-data'
 import { measured } from './usage-data'
-import { formatCredit, type CreditPoint } from './credit-data'
+import { formatCredit, type CreditFilterMode, type CreditPoint } from './credit-data'
 
 export type ChartTooltipProps = Pick<TooltipContentProps, 'active' | 'payload' | 'coordinate'> & {
   container: React.RefObject<HTMLDivElement | null>
@@ -107,11 +107,17 @@ export function DailyTooltip(props: ChartTooltipProps & { metric?: 'tokens' | 'r
   </ChartTooltip>
 }
 
-export function CreditTooltip({ row, ...props }: ChartTooltipProps & { row?: CreditPoint }) {
+export function CreditTooltip({ row, mode = 'usage', ...props }: ChartTooltipProps & { row?: CreditPoint; mode?: CreditFilterMode }) {
   if (!props.active || !row) return null
+  const label = mode === 'usage' ? t('使用积分') : mode === 'expired' ? t('过期积分') : t('实测积分')
+  const showSplit = mode === 'all' && row.value !== null && row.used > 0 && row.expired > 0
   return <ChartTooltip {...props} compact>
     <div className='report-tooltip-title'>{dayLabel(row.date)}<span>{row.date}</span></div>
-    <DataRow label={t('实测积分')}><strong>{row.value === null ? t('未测得') : formatCredit(row.value)}</strong></DataRow>
+    <DataRow label={label}><strong>{row.value === null ? t('未测得') : formatCredit(row.value)}</strong></DataRow>
+    {showSplit && <>
+      <DataRow label={t('使用')}><strong>{formatCredit(row.used)}</strong></DataRow>
+      <DataRow label={t('过期')}><strong>{formatCredit(row.expired)}</strong></DataRow>
+    </>}
     {row.resets > 0 && <p className='report-tooltip-note'>{t('已用额度回落 {n} 次，读数偏低', { n: row.resets })}</p>}
     {row.partial && <p className='report-tooltip-note'>{t('当天有账号只有一条余额记录，读数不完整')}</p>}
   </ChartTooltip>

@@ -662,6 +662,7 @@ fn list_query_supports_stream_event_filters_and_stable_summary() {
             reason: "rate limit".into(),
             status: Some(429),
             delay_ms: 500,
+            error: Some("Too Many Requests: quota burst".into()),
         }],
         notice: None,
         body_bytes: None,

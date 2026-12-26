@@ -31,6 +31,7 @@ import { t } from '../i18n'
 import { api, bridge, errorMessage, toast } from './plugins-shared'
 import {
   clampMaxPackBytes,
+  clampMaxScriptPackBytes,
   PluginFileInstallProgress,
   UnifiedPluginInstallDialog,
   usePluginFileInstall,
@@ -203,6 +204,8 @@ function ScheduledJobsPage(): React.ReactElement {
     request: api,
     t,
     maxPackBytes: clampMaxPackBytes(pluginsMeta?.maxPackBytes),
+    maxScriptPackBytes: clampMaxScriptPackBytes(pluginsMeta?.maxScriptPackBytes),
+    scriptsAvailable: Boolean(pluginsMeta?.scripts),
     previewAvailable: pluginsMeta ? pluginsMeta.supportsPackPreview === true : true,
     disabled: false,
     accept: syncInstalledPack,
@@ -781,6 +784,7 @@ function ScheduledJobsPage(): React.ReactElement {
       <UnifiedPluginInstallDialog
         fileModel={fileInstall}
         maxPackBytes={clampMaxPackBytes(pluginsMeta?.maxPackBytes)}
+        maxScriptPackBytes={clampMaxScriptPackBytes(pluginsMeta?.maxScriptPackBytes)}
         request={api}
         scripts={pluginsMeta?.scripts}
         disabled={fileInstall.running}

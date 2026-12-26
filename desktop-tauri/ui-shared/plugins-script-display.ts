@@ -65,7 +65,7 @@ export function recommendationKey(item: ScriptRecommendation): string {
 
 export function isRecommendationInstalled(item: ScriptRecommendation, packages: ScriptPackage[]): boolean {
   return packages.some(pack => {
-    if (pack.name !== item.name || pack.source?.kind === 'local') return false
+    if (pack.name !== item.name || pack.source?.kind === 'local' || pack.source?.kind === 'uploaded') return false
     if (pack.source?.kind === 'github') return Boolean(item.repository && pack.source.repository.toLowerCase() === item.repository.toLowerCase())
     if (pack.source?.kind === 'magpie') return scriptPublisher(item) !== 'third-party'
     return !item.source?.startsWith('github:')
@@ -137,6 +137,7 @@ export function matchesRecommendedPlugin(item: ScriptRecommendation, query: stri
 
 export function reinstallSource(pack: ScriptPackage): string {
   if (pack.source?.kind === 'local') return `file:${pack.source.path}`
+  if (pack.source?.kind === 'uploaded') return ''
   if (pack.source?.kind === 'github') return `github:${pack.source.repository}`
   if (pack.source?.kind === 'magpie') return `magpie:${pack.name}`
   return pack.name

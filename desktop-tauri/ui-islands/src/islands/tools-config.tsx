@@ -96,7 +96,8 @@ export function WebSearchConfig() {
     try { setProviders(await fetchProviders()) } catch {}
   }, !loading && !testing, 15_000)
 
-  const options = providers.map(provider => ({ value: provider.provider, label: provider.display_name }))
+  const options = providers.filter(provider => provider.supports_search !== false)
+    .map(provider => ({ value: provider.provider, label: provider.display_name }))
   const fetchOptions = providers.filter(provider => provider.supports_fetch !== false)
     .map(provider => ({ value: provider.provider, label: provider.display_name }))
   const selected = new Set(selection.search_providers)
@@ -137,12 +138,14 @@ export function WebSearchConfig() {
     }
   }
 
-  const test = async (provider: ProviderRow) => {
-    setTesting(provider.provider); setError(''); setNotice('')
+  const test = async (provider: ProviderRow, operation: 'search' | 'fetch' = 'search') => {
+    setTesting(`${provider.provider}:${operation}`); setError(''); setNotice('')
     try {
-      const result = await testProvider(provider.provider)
+      const result = await testProvider(provider.provider, undefined, operation)
       if (result.success) {
-        setNotice(t('连接成功：{count} 条结果，耗时 {duration}ms', { count: result.result_count ?? 0, duration: result.duration_ms ?? 0 }))
+        setNotice(operation === 'fetch'
+          ? t('抓取测试成功：{count} 个页面，耗时 {duration}ms', { count: result.result_count ?? 0, duration: result.duration_ms ?? 0 })
+          : t('连接成功：{count} 条结果，耗时 {duration}ms', { count: result.result_count ?? 0, duration: result.duration_ms ?? 0 }))
       } else {
         setError(testFailureText(result))
       }
@@ -223,10 +226,18 @@ export function WebSearchConfig() {
           ? t('批量网页搜索可用：将使用 {ready}，暂不可用的 {missing} 会自动跳过。', { ready: readyNames, missing: missingNames })
           : t('批量网页搜索可用：所选来源均已启用并配置完成。')}</Alert>
         : <Alert variant='warning'>{t('批量网页搜索不可用：请启用来源并配置密钥或绑定可用账号。')}</Alert>}
-      <p className='text-xs text-subtle'>{t('已有账号搜索只支持搜索，不支持网页抓取；请求会使用绑定账号的额度与出网设置。')}</p>
+      <p className='text-xs text-subtle'>{t('已有账号来源会使用绑定账号的额度与出网设置；是否支持网页抓取取决于对应插件的能力声明。')}</p>
 
       <div className='grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4'>
-        {providers.map(provider => <div key={provider.provider} className='flex flex-col gap-2 rounded-md border border-border p-3'>
+        {providers.map(provider => {
+          const canSearch = provider.supports_search !== false
+          const canFetch = provider.supports_fetch === true
+          const accountCapLabel = canSearch && canFetch
+            ? t('搜索 / 抓取')
+            : canFetch
+              ? t('仅抓取')
+              : t('仅搜索')
+          return <div key={provider.provider} className='flex flex-col gap-2 rounded-md border border-border p-3'>
           <div className='flex items-center gap-2'>
             <span className='font-semibold'>{provider.display_name}</span>
             <Switch className='ml-auto' checked={provider.enabled} disabled={provider.available === false && !provider.enabled} onCheckedChange={checked => void toggle(provider, checked === true)} aria-label={t('启用')} />
@@ -238,27 +249,34 @@ export function WebSearchConfig() {
           </div>
           <div className='text-[11.5px] text-subtle'>
             {provider.auth_type === 'account' ? <>
-              <div>{t('已有账号')} · {t('仅搜索')}</div>
-              <div>{t('搜索账号')}: <span className='text-foreground'>{provider.account_name || t('未选择账号')}</span></div>
+              <div>{t('已有账号')} · {accountCapLabel}</div>
+              <div>{t('绑定账号')}: <span className='text-foreground'>{provider.account_name || t('未选择账号')}</span></div>
               {provider.unavailable_reason ? <div className='mt-1 text-warning'>{t(provider.unavailable_reason)}</div> : null}
             </> : <ProviderKeyList provider={provider} />}
-            {provider.supports_max_results && provider.max_results
-              ? <div>{t('单次最多 {count} 条', { count: provider.max_results })}</div>
-              : provider.supports_max_results === false ? <div>{t('固定返回条数')}</div> : null}
-            {provider.max_query_chars ? <div>{t('每条搜索词最多 {count} 字', { count: provider.max_query_chars })}</div> : null}
+            {canSearch ? (
+              provider.supports_max_results && provider.max_results
+                ? <div>{t('单次最多 {count} 条', { count: provider.max_results })}</div>
+                : provider.supports_max_results === false ? <div>{t('固定返回条数')}</div> : null
+            ) : null}
+            {canSearch && provider.max_query_chars ? <div>{t('每条搜索词最多 {count} 字', { count: provider.max_query_chars })}</div> : null}
+            {provider.auth_type === 'account' && canFetch && provider.max_fetch_urls
+              ? <div>{t('单批最多抓取 {count} 个网址', { count: provider.max_fetch_urls })}</div> : null}
             <div>{t('更新时间')}: {formatTime(provider.updated_at)}</div>
           </div>
           <div className='mt-auto flex flex-wrap gap-1.5'>
             <Button size='sm' variant='outline' onClick={() => setEditing(provider)}>{t('编辑')}</Button>
-            <Button size='sm' variant='outline' disabled={!provider.configured || testing === provider.provider} onClick={() => void test(provider)}>
-              {testing === provider.provider ? <Spinner /> : null}{t('测试连接')}
-            </Button>
+            {canSearch ? <Button size='sm' variant='outline' disabled={!provider.configured || Boolean(testing)} onClick={() => void test(provider, 'search')}>
+              {testing === `${provider.provider}:search` ? <Spinner /> : null}{t('测试连接')}
+            </Button> : null}
+            {provider.auth_type === 'account' && canFetch ? <Button size='sm' variant='outline' disabled={!provider.configured || Boolean(testing)} onClick={() => void test(provider, 'fetch')}>
+              {testing === `${provider.provider}:fetch` ? <Spinner /> : null}{t('测试抓取')}
+            </Button> : null}
             {provider.auth_type !== 'account' ? <Button size='sm' variant='ghost' disabled={!provider.configured} onClick={() => {
               void confirmDialog(t('确定清除提供商 {name} 的全部 API Key？清除后该提供商将不可用，直到重新保存新密钥。', { name: provider.display_name }), { destructive: true })
                 .then(ok => { if (ok) void clearKey(provider) })
             }}>{t('清除密钥')}</Button> : null}
           </div>
-        </div>)}
+        </div>})}
         {!providers.length && <Empty>{t('没有可配置的提供商')}</Empty>}
       </div>
     </CardContent>
@@ -342,9 +360,9 @@ function ProviderDialog({ provider, onClose, onSaved, onRefresh }: {
       <DialogHeader><DialogTitle>{t('编辑提供商 {name}', { name: provider.display_name })}</DialogTitle></DialogHeader>
       <DialogBody className='flex flex-col gap-3'>
         {isAccount ? <Field>
-          <FieldLabel>{t('搜索账号')}</FieldLabel>
+          <FieldLabel>{t('绑定账号')}</FieldLabel>
           <SearchableSelect value={accountId || '__none__'} className='w-full' displayValue={accountLabel}
-            aria-label={t('搜索账号')} searchPlaceholder={t('搜索账号…')}
+            aria-label={t('绑定账号')} searchPlaceholder={t('搜索账号…')}
             onValueChange={value => setAccountId(value === '__none__' ? '' : value)} options={[
               { value: '__none__', label: t('未选择账号') },
               ...(accountId && !accounts.some(account => account.id === accountId)

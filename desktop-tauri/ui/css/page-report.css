@@ -104,6 +104,7 @@
 /* 积分报表的列标题和数据在同一滚动区。原生滚动条与覆盖式滚动条都留出 12px，切 Top N 时列不跳动。 */
 .report-credit-card { container-type: inline-size; min-width: 0; }
 .report-credit-card .report-header-actions { align-items: center; }
+.report-credit-card.is-expired .report-rank-fill { background: var(--chart-tokens); }
 .report-credit-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 28px; padding: 4px 0 16px; font-variant-numeric: tabular-nums; }
 .report-credit-metric, .report-credit-dates { display: grid; gap: 2px; color: var(--text-3); font-size: 11px; }
 .report-credit-metric strong { color: var(--text-2); font-size: 18px; line-height: 24px; font-weight: 500; }

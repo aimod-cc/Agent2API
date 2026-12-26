@@ -13,6 +13,60 @@ fn init_isolated_db() -> (tempfile::TempDir, Db) {
     (dir, db)
 }
 
+fn install_test_plugin(
+    store: &AccountStore,
+    id: &str,
+    kind: crate::server::core::providers::ProviderKind,
+    label: &str,
+    daily: bool,
+    modes: Vec<agent2api_provider_protocol::CheckinMode>,
+    admin_panels: Vec<agent2api_provider_protocol::AdminPanel>,
+) {
+    use std::sync::Arc;
+    use agent2api_provider_protocol as proto;
+    use crate::server::core::plugin_host::{self, Host, HostOptions, RpcAdapter, StoreCallbacks};
+
+    let info = proto::ProviderInfo {
+        id: proto::ProviderId(id.to_string()),
+        label: label.to_string(),
+        order: 16,
+        capabilities: proto::Capabilities {
+            checkin: daily && modes.is_empty(),
+            claims: !modes.is_empty(),
+            ..Default::default()
+        },
+        login_methods: Vec::new(),
+        default_models: Vec::new(),
+        needs_proxy: false,
+        refusal_finishes: Vec::new(),
+        refusal_markers: Vec::new(),
+        admin_panels,
+        account_features: None,
+        checkin: Some(proto::CheckinInfo {
+            daily,
+            modes,
+            ..Default::default()
+        }),
+        error_classifications: Vec::new(),
+        error_rules: Vec::new(),
+    };
+    let host = Arc::new(Host::new(
+        HostOptions::new("dummy-plugin"),
+        Arc::new(StoreCallbacks::new(store.clone())),
+    ));
+    let adapter = Arc::new(RpcAdapter::new(id.to_string(), kind, host, info));
+    plugin_host::install_provider(id.to_string(), adapter);
+}
+
+struct PluginCleanup(Vec<&'static str>);
+impl Drop for PluginCleanup {
+    fn drop(&mut self) {
+        for id in &self.0 {
+            crate::server::core::plugin_host::remove(id);
+        }
+    }
+}
+
 #[test]
 fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
     crate::test_support::isolated(
@@ -22,26 +76,23 @@ fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
         ),
         || {
             let (_dir, _db) = init_isolated_db();
-            let initial_providers: Vec<String> = auto_checkin::CHECKIN_PROVIDERS
-                .iter()
-                .map(|id| id.to_string())
-                .chain(
-                    [
-                        "agnes-code",
-                        "agnes-code-cn",
-                        "codar",
-                        "codearts-plugin",
-                        "dumate",
-                        "intern-inkstone",
-                        "monkeycode",
-                        "monkeycode-intl",
-                        "officeace-plugin",
-                        "campaign:doubaowork",
-                    ]
-                    .into_iter()
-                    .map(str::to_string),
-                )
-                .collect();
+            let initial_providers: Vec<String> = [
+                "workbuddy",
+                "raccoon",
+                "agnes-code",
+                "agnes-code-cn",
+                "codar",
+                "codearts-plugin",
+                "dumate",
+                "intern-inkstone",
+                "monkeycode",
+                "monkeycode-intl",
+                "officeace-plugin",
+                "campaign:doubaowork",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
 
             // 模拟 KV 中已存有插件 provider 但尚未写入 pluginProvidersSeen 的存量条目
             auto_checkin::write_state(json!({
@@ -93,6 +144,7 @@ fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
 
             assert!(!saved.providers.iter().any(|id| id == "raccoon"));
             for expected in [
+                "workbuddy",
                 "agnes-code",
                 "agnes-code-cn",
                 "codar",
@@ -114,7 +166,7 @@ fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
                 Some("08:30")
             );
 
-            // 再次 list 仍完整保留，且已补记到 pluginProvidersSeen
+            // 再次 list 仍完整保留，且所有非活动每日签到提供商均已记入 pluginProvidersSeen
             let after = list();
             assert_eq!(after[0].providers, saved.providers);
             let seen: Vec<String> = auto_checkin::raw_object()
@@ -125,6 +177,8 @@ fn preserves_unloaded_plugin_providers_across_upsert_and_list() {
                 .filter_map(Value::as_str)
                 .map(str::to_string)
                 .collect();
+            assert!(seen.iter().any(|id| id == "workbuddy"));
+            assert!(seen.iter().any(|id| id == "raccoon"));
             assert!(seen.iter().any(|id| id == "intern-inkstone"));
             assert!(seen.iter().any(|id| id == "monkeycode"));
             assert!(!seen.iter().any(|id| id == "campaign:doubaowork"));
@@ -140,20 +194,33 @@ fn rejects_non_checkin_builtins_and_keeps_explicit_uncheck() {
             "::rejects_non_checkin_builtins_and_keeps_explicit_uncheck"
         ),
         || {
+            use crate::server::core::providers::ProviderKind;
+
             let (_dir, db) = init_isolated_db();
             let store = AccountStore::with_db(Some(db));
+            let _cleanup = PluginCleanup(vec!["catpaw-no-daily"]);
+            install_test_plugin(
+                &store,
+                "catpaw-no-daily",
+                ProviderKind::CatPaw,
+                "无每日签到测试插件",
+                false,
+                Vec::new(),
+                Vec::new(),
+            );
+
             let auth = AuthService::new(store.clone());
             let billing = BillingService::new(auth);
             let service = auto_checkin::AutoCheckin::new(store, billing);
 
-            // 先通过兼容入口 /api/auto-checkin 保存：应保留插件，同时过滤无签到的内置/custom/停用身份
+            // 兼容入口 /api/auto-checkin 保存：保留合法未加载插件，过滤 daily:false / 内置订阅 / custom / 停用 / 非法 ID
             service
                 .configure(&json!({
                     "providers": [
                         "workbuddy",
                         "intern-inkstone",
-                        "zcode",
-                        "catpaw",
+                        "catpaw-no-daily",
+                        "claude-subscription",
                         "custom-1234",
                         "cline-pass",
                         "bad provider"
@@ -241,6 +308,8 @@ fn switching_daily_activity_plugin_keeps_metadata_and_schedule_providers() {
                         ],
                         ..Default::default()
                     }),
+                    error_classifications: Vec::new(),
+                    error_rules: Vec::new(),
                 };
                 info.capabilities.checkin = false;
                 let host = Arc::new(Host::new(
@@ -465,63 +534,120 @@ fn rolling_until_within_or_before_window_is_randomized_and_stable() {
 }
 
 #[test]
-fn extend_providers_once_restores_missing_workbuddy_intl_once_and_respects_uncheck() {
+fn extend_plugin_providers_once_unifies_daily_plugins_and_respects_legacy_uncheck() {
     crate::test_support::isolated(
         concat!(
             module_path!(),
-            "::extend_providers_once_restores_missing_workbuddy_intl_once_and_respects_uncheck"
+            "::extend_plugin_providers_once_unifies_daily_plugins_and_respects_legacy_uncheck"
         ),
         || {
-            let (_dir, _db) = init_isolated_db();
+            use crate::server::core::providers::ProviderKind;
+
+            let (_dir, db) = init_isolated_db();
+            let store = AccountStore::with_db(Some(db));
+            let _cleanup = PluginCleanup(vec![
+                "workbuddy",
+                "raccoon",
+                "brand-new-daily-plugin",
+                "daily-off-plugin",
+            ]);
+
+            install_test_plugin(
+                &store,
+                "workbuddy",
+                ProviderKind::WorkBuddy,
+                "WorkBuddy 国内版",
+                true,
+                Vec::new(),
+                Vec::new(),
+            );
+            install_test_plugin(
+                &store,
+                "raccoon",
+                ProviderKind::Raccoon,
+                "小浣熊",
+                true,
+                Vec::new(),
+                Vec::new(),
+            );
+            install_test_plugin(
+                &store,
+                "brand-new-daily-plugin",
+                ProviderKind::WorkBuddy,
+                "全新签到插件",
+                true,
+                Vec::new(),
+                Vec::new(),
+            );
+            install_test_plugin(
+                &store,
+                "daily-off-plugin",
+                ProviderKind::CatPaw,
+                "无每日签到插件",
+                false,
+                Vec::new(),
+                Vec::new(),
+            );
+
+            // 模拟老版本升级：providersVersion == 7 且用户曾主动取消勾选过 raccoon
             auto_checkin::write_state(json!({
                 "enabled": true,
-                "providersVersion": 6,
+                "providersVersion": 7,
                 "schedules": [{
                     "id": "default",
                     "enabled": true,
                     "time": "00:01",
                     "timeEnd": "00:10",
                     "retryTime": "00:10",
-                    "providers": ["workbuddy", "raccoon", "intern-inkstone"],
+                    "providers": ["workbuddy", "intern-inkstone"],
                     "providerTimes": {
                         "intern-inkstone": "08:30"
                     }
                 }]
             }));
 
-            assert!(extend_providers_once());
+            assert!(extend_plugin_providers_once());
             let entries = list();
             assert_eq!(entries.len(), 1);
-            assert_eq!(
-                entries[0].providers,
-                vec!["workbuddy", "workbuddy-intl", "raccoon", "intern-inkstone"]
-            );
+            assert!(entries[0].providers.iter().any(|id| id == "workbuddy"));
+            assert!(entries[0].providers.iter().any(|id| id == "intern-inkstone"));
+            assert!(entries[0].providers.iter().any(|id| id == "brand-new-daily-plugin"));
+            assert!(!entries[0].providers.iter().any(|id| id == "raccoon"));
+            assert!(!entries[0].providers.iter().any(|id| id == "daily-off-plugin"));
             assert_eq!(
                 entries[0].provider_times.get("intern-inkstone").map(String::as_str),
                 Some("08:30")
             );
-            assert_eq!(
-                auto_checkin::raw_object()
-                    .get("providersVersion")
-                    .and_then(Value::as_i64),
-                Some(auto_checkin::PROVIDERS_VERSION)
-            );
+            let raw = auto_checkin::raw_object();
+            assert_eq!(raw.get("unifiedPluginSeen").and_then(Value::as_bool), Some(true));
+            let seen: Vec<String> = raw
+                .get("pluginProvidersSeen")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            for expected in ["workbuddy", "intern-inkstone", "raccoon", "brand-new-daily-plugin"] {
+                assert!(seen.iter().any(|id| id == expected), "seen 应包含 {expected}");
+            }
+            assert!(!seen.iter().any(|id| id == "daily-off-plugin"));
 
-            // 幂等：版本号到位后再次调用不再改动
-            assert!(!extend_providers_once());
+            // 幂等：再次调用不再改动
+            assert!(!extend_plugin_providers_once());
 
-            // 用户之后显式取消勾选 workbuddy-intl 应生效且不再被补回
+            // 用户之后显式取消勾选 brand-new-daily-plugin 应生效且不再被补回
             let updated = upsert(&json!({
                 "id": "default",
                 "time": "00:01",
                 "timeEnd": "00:10",
                 "retryTime": "00:10",
-                "providers": ["workbuddy", "raccoon", "intern-inkstone"]
+                "providers": ["workbuddy", "intern-inkstone"]
             }))
-            .expect("取消勾选 workbuddy-intl 应成功");
-            assert!(!updated.providers.iter().any(|id| id == "workbuddy-intl"));
-            assert!(!extend_providers_once());
-            assert!(!list()[0].providers.iter().any(|id| id == "workbuddy-intl"));
+            .expect("取消勾选新插件应成功");
+            assert!(!updated.providers.iter().any(|id| id == "brand-new-daily-plugin"));
+            assert!(!extend_plugin_providers_once());
+            assert!(!list()[0].providers.iter().any(|id| id == "brand-new-daily-plugin"));
         },
     );
 }

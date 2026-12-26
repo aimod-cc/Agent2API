@@ -4,10 +4,6 @@ import {
   mergeUniqueModelIds,
   normalizeModelKey,
 } from './add-account-models-pane'
-import {
-  consumeProviderModelsConfigured,
-  markProviderModelsConfigured,
-} from './add-account-bridge'
 
 describe('add-account-models-pane helpers', () => {
   it('normalizes model keys by trimming and lowercasing', () => {
@@ -39,10 +35,4 @@ describe('add-account-models-pane helpers', () => {
     expect(effectiveBuiltinEnabled(disabledModel, { 'o3-mini': true })).toBe(true)
   })
 
-  it('marks and consumes provider model configuration flag once', () => {
-    expect(consumeProviderModelsConfigured('qwen')).toBe(false)
-    markProviderModelsConfigured('qwen')
-    expect(consumeProviderModelsConfigured('qwen')).toBe(true)
-    expect(consumeProviderModelsConfigured('qwen')).toBe(false)
-  })
 })

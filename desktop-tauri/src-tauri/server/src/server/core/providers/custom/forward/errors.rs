@@ -22,7 +22,7 @@ pub(super) fn from_detail(status: u16, detail: &UpstreamErrorDetail, headers: &a
             .filter(|value| matches!(*value, "model" | "account" | "provider" | "credential" | "subscription" | "oauth" | "token"))
             .map(str::to_string)
     });
-    error.plugin_metadata = Some(PluginErrorMetadata { reset_at: reset, credential_scope: scope, provider_code: code });
+    error.plugin_metadata = Some(PluginErrorMetadata { reset_at: reset, credential_scope: scope, provider_code: code, account_semantic: None });
     if let Some(at) = reset { error.retry_after_secs = Some(at.saturating_sub(logging::now_ms()).max(0) as u64 / 1000 + 1); }
     error.conversation_class = Some(if status == 429 {
         UpstreamErrorClass::QuotaLimited { status, message: error.message.clone(), upstream_code: detail.code, reset_at: reset }

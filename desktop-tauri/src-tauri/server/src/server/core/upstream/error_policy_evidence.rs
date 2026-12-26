@@ -568,6 +568,7 @@ mod tests {
                 hard_stop: false,
             }],
             rules: vec![],
+            semantics: vec![],
         };
         let zcode = UpstreamErrorClass::Fatal {
             status: 403,
@@ -614,7 +615,7 @@ mod tests {
         let mut error = GatewayError::with_status(429, "上游返回 429: too many requests");
         error.conversation_class = Some(rate_limited());
         error.plugin_metadata = Some(crate::server::errors::PluginErrorMetadata {
-            reset_at: None, credential_scope: Some("provider".into()), provider_code: None,
+            reset_at: None, credential_scope: Some("provider".into()), provider_code: None, account_semantic: None,
         });
         let decision = crate::server::core::upstream::error_policy::for_error_with(&snapshot, "custom-demo", "gpt-4o", &error, false);
         assert_eq!(decision.scope, CooldownScope::Account);

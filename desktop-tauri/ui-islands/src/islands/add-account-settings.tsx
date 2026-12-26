@@ -17,7 +17,7 @@ import { ProxyForm } from './accounts-proxy-form'
 import { useAddAccountProxy, useAddAccountProxyDraft } from './add-account-proxy'
 import { UserAgentInput, useUserAgentPresets, userAgentEditable } from './add-account-user-agent'
 import { BalanceQuerySection, balanceSpecOf, type BalanceFieldKey } from './balance-query'
-import { accountRequest, markProviderModelsConfigured, shared } from './add-account-bridge'
+import { accountRequest, shared } from './add-account-bridge'
 import {
   ACCOUNT_CONCURRENCY_MAX as CONC_MAX,
   ACCOUNT_RPM_MAX as RPM_MAX,
@@ -240,9 +240,6 @@ export function AddAccountSettingsProvider({
   ): Promise<string | undefined> => {
     const modelChanges = latestRef.current.builtinModelChanges
     const modelItems = Object.entries(modelChanges).map(([id, enabledState]) => ({ id, enabled: enabledState }))
-    if (provider && (latestRef.current.modelsConfigured || modelItems.length > 0)) {
-      markProviderModelsConfigured(provider)
-    }
     if (!provider || !modelItems.length) return undefined
     try {
       const batchFn = shared().workbuddyDesktop?.setModelStatesBatch

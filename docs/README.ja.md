@@ -35,7 +35,7 @@ Agent2API は **AI ルーティングゲートウェイと Agent クライアン
 
 ## ❤️ スポンサー
 
-本プロジェクトを支援するスポンサーの北辰 API、IPWO、ProxyLane に感謝します。
+本プロジェクトを支援するスポンサーの北辰 API と IPWO に感謝します。
 
 <table>
 <tr>
@@ -45,10 +45,6 @@ Agent2API は **AI ルーティングゲートウェイと Agent クライアン
 <tr>
 <td width="180" align="center"><a href="https://www.ipwo.net/?code=LQW28BAYK"><img src="../desktop-tauri/ui/assets/sponsors/ipwo.png" alt="IPWO" width="140" /><br /><strong>IPWO 住宅用 IP</strong></a></td>
 <td><strong>動的・静的・無制限の住宅用プロキシを用途に合わせて選択。</strong><br />IPWO は複数地域の住宅用 IP を提供し、国・都市単位の指定と HTTP(S) / SOCKS5 に対応しています。取得したプロキシアドレスを Agent2API の「ネットワークプロキシ」に追加すると、アカウントやサービスの通信経路に利用できます。<br /><br /><a href="https://www.ipwo.net/?code=LQW28BAYK"><strong>プランを見る / 住宅用 IP を取得 ↗</strong></a></td>
-</tr>
-<tr>
-<td width="180" align="center"><a href="https://proxylane.dev/zh-cn/isp-proxies?utm_source=agent2api&utm_medium=partnership&utm_campaign=agent2api_202610&utm_content=github_readme"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/proxylane-logo-for-dark-bg.png" /><img src="../assets/proxylane-logo-for-light-bg.png" alt="ProxyLane" width="140" /></picture><br /><strong>ProxyLane 静的住宅用 IP</strong></a></td>
-<td><strong>AI アカウント専用のネイティブ静的住宅用 ISP プロキシ。</strong><br />実在の家庭向けブロードバンド事業者の IP を採用し、Scamalytics の不正スコアが低く、1 IP ごとに専有・通信量無制限で $3.90 から利用できます。Agent2API の「ネットワークプロキシ」ページでアカウントごとに出口を 1 つ割り当ててください。初回購入はコード <code>AGENT2API25</code> で 25% オフ。<br /><br /><a href="https://proxylane.dev/zh-cn/isp-proxies?utm_source=agent2api&utm_medium=partnership&utm_campaign=agent2api_202610&utm_content=github_readme"><strong>プランを見る / 静的住宅用 IP を取得 ↗</strong></a></td>
 </tr>
 </table>
 

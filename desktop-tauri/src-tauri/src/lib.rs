@@ -51,6 +51,7 @@ mod startup;
 mod state;
 mod tray;
 mod update;
+mod webview_circuit_breaker;
 mod webview_recovery;
 mod window_state;
 
@@ -440,21 +441,119 @@ pub fn ensure_main_window(app: &AppHandle) -> Option<tauri::WebviewWindow> {
         return Some(window);
     }
     match create_main_window(app, true) {
-        Ok(window) => Some(window),
+        Ok(window) => {
+            if app
+                .state::<AppState>()
+                .window
+                .set_webview_circuit_broken(false)
+            {
+                tray::sync_tooltip(app);
+            }
+            Some(window)
+        }
         Err(error) => {
             server::logging::log(
                 "[WebView]",
                 &format!("⚠️ 重建主窗口首次尝试失败（{error}），将在等待旧渲染进程退出后重试"),
             );
-            rebuild_main_window(app, true, "主窗口创建失败后重试", true, true);
+            rebuild_main_window(
+                app,
+                RebuildOptions {
+                    show_on_ready: true,
+                    reason: "主窗口创建失败后重试",
+                    wait_browser_exit: true,
+                    notify_on_failure: true,
+                    clear_gpu_cache: false,
+                    reset_recovery_state: false,
+                },
+            );
             None
         }
     }
 }
 
-/// 托盘手动触发「重置界面」：在不中断本地网关的前提下销毁并重建主窗口。
+/// 主窗口重建配置。
+pub(crate) struct RebuildOptions<'a> {
+    pub show_on_ready: bool,
+    pub reason: &'a str,
+    pub wait_browser_exit: bool,
+    pub notify_on_failure: bool,
+    pub clear_gpu_cache: bool,
+    pub reset_recovery_state: bool,
+}
+
+/// 托盘手动触发「重置界面」：清理 GPU 着色器缓存并在不中断本地网关的前提下销毁并重建主窗口。
 pub fn reset_main_window(app: &AppHandle) {
-    rebuild_main_window(app, true, "用户从托盘触发重置界面", true, true);
+    rebuild_main_window(
+        app,
+        RebuildOptions {
+            show_on_ready: true,
+            reason: "用户从托盘触发重置界面",
+            wait_browser_exit: true,
+            notify_on_failure: true,
+            clear_gpu_cache: true,
+            reset_recovery_state: true,
+        },
+    );
+}
+
+/// 从 WebView2 熔断态恢复主窗口：清理图形缓存、重置熔断计数并重建可见窗口（不中断网关）。
+pub(crate) fn recover_main_window_from_circuit_breaker(app: &AppHandle, reason: &str) {
+    rebuild_main_window(
+        app,
+        RebuildOptions {
+            show_on_ready: true,
+            reason,
+            wait_browser_exit: true,
+            notify_on_failure: true,
+            clear_gpu_cache: true,
+            reset_recovery_state: true,
+        },
+    );
+}
+
+/// 销毁当前主窗口并按需等待旧 WebView2 浏览器进程彻底退出，释放 `EBWebView` 目录锁。
+pub(crate) async fn destroy_main_window_and_wait_exit(app: &AppHandle, wait_browser_exit: bool) {
+    let old_pid = app.state::<AppState>().window.webview_browser_pid();
+
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        window_state::capture_and_flush(app);
+        let state = app.state::<AppState>();
+        let destroyed_notify = state.window.main_destroyed_notifier();
+        let _ = state.window.take_reveal_pending();
+
+        if let Err(error) = window.destroy() {
+            server::logging::log(
+                "[WebView]",
+                &format!("⚠️ 销毁旧主窗口返回错误（仍继续等待回收）: {error}"),
+            );
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while app.get_webview_window(MAIN_WINDOW_LABEL).is_some()
+            && tokio::time::Instant::now() < deadline
+        {
+            let notified = destroyed_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if app.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
+                break;
+            }
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+            }
+        }
+    }
+
+    if wait_browser_exit && old_pid != 0 {
+        webview_recovery::wait_browser_process_exit(
+            app,
+            old_pid,
+            std::time::Duration::from_millis(2500),
+        )
+        .await;
+    }
 }
 
 /// 在不停止进程内网关的前提下安全销毁并重建主窗口。
@@ -467,23 +566,21 @@ pub fn reset_main_window(app: &AppHandle) {
 ///   3. 等待旧 WebView2 进程退出：Windows 下 `controller.Close()` 后 `msedgewebview2.exe`
 ///      异步退出，重建前等待旧 Browser PID 退出并对 `create_main_window` 做退避重试，
 ///      避免 Evergreen 更新或快速重置时撞上 `EBWebView` 目录锁。
-pub(crate) fn rebuild_main_window(
-    app: &AppHandle,
-    show_on_ready: bool,
-    reason: &str,
-    wait_browser_exit: bool,
-    notify_on_failure: bool,
-) {
+pub(crate) fn rebuild_main_window(app: &AppHandle, options: RebuildOptions<'_>) {
     let state = app.state::<AppState>();
     if exit::requested(&state) {
         return;
     }
-    if !state.window.begin_rebuild(show_on_ready) {
+    if !state.window.begin_rebuild(options.show_on_ready) {
         return;
     }
 
     let app_handle = app.clone();
-    let reason = reason.to_string();
+    let reason = options.reason.to_string();
+    let wait_browser_exit = options.wait_browser_exit;
+    let notify_on_failure = options.notify_on_failure;
+    let clear_gpu_cache = options.clear_gpu_cache;
+    let reset_recovery_state = options.reset_recovery_state;
     desktop_runtime().spawn(async move {
         struct RebuildGuard {
             app: AppHandle,
@@ -498,49 +595,14 @@ pub(crate) fn rebuild_main_window(
         };
 
         server::logging::log("[WebView]", &format!("正在重建主窗口（{reason}）"));
-        let old_pid = app_handle.state::<AppState>().window.webview_browser_pid();
-
-        if let Some(window) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
-            window_state::capture_and_flush(&app_handle);
-            let state = app_handle.state::<AppState>();
-            let destroyed_notify = state.window.main_destroyed_notifier();
-            let _ = state.window.take_reveal_pending();
-
-            if let Err(error) = window.destroy() {
-                server::logging::log(
-                    "[WebView]",
-                    &format!("⚠️ 销毁旧主窗口返回错误（仍继续等待回收）: {error}"),
-                );
-            }
-
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-            while app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_some()
-                && tokio::time::Instant::now() < deadline
-            {
-                let notified = destroyed_notify.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if app_handle.get_webview_window(MAIN_WINDOW_LABEL).is_none() {
-                    break;
-                }
-                tokio::select! {
-                    _ = &mut notified => {}
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
-                }
-            }
-        }
-
-        if wait_browser_exit && old_pid != 0 {
-            webview_recovery::wait_browser_process_exit(
-                &app_handle,
-                old_pid,
-                std::time::Duration::from_millis(2500),
-            )
-            .await;
-        }
+        destroy_main_window_and_wait_exit(&app_handle, wait_browser_exit).await;
 
         if exit::requested(&app_handle.state::<AppState>()) {
             return;
+        }
+
+        if clear_gpu_cache {
+            webview_circuit_breaker::clear_webview2_gpu_caches(&app_handle);
         }
 
         const RETRY_DELAYS_MS: [u64; 3] = [0, 300, 700];
@@ -553,6 +615,16 @@ pub(crate) fn rebuild_main_window(
                 return;
             }
             if let Some(existing) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) {
+                if app_handle
+                    .state::<AppState>()
+                    .window
+                    .set_webview_circuit_broken(false)
+                {
+                    tray::sync_tooltip(&app_handle);
+                }
+                if reset_recovery_state {
+                    webview_recovery::reset_tracker();
+                }
                 if app_handle.state::<AppState>().window.rebuild_show_on_ready() {
                     show_and_focus_main_window(&app_handle, &existing);
                 }
@@ -570,6 +642,16 @@ pub(crate) fn rebuild_main_window(
 
             match result {
                 Ok(Ok(())) => {
+                    if app_handle
+                        .state::<AppState>()
+                        .window
+                        .set_webview_circuit_broken(false)
+                    {
+                        tray::sync_tooltip(&app_handle);
+                    }
+                    if reset_recovery_state {
+                        webview_recovery::reset_tracker();
+                    }
                     server::logging::log("[WebView]", "主窗口已重建完成");
                     return;
                 }
@@ -1084,10 +1166,14 @@ pub fn run() {
                             tray::sync_macos_dock_visibility(app, false);
                             rebuild_main_window(
                                 app,
-                                false,
-                                "WebView2 Evergreen 运行时已更新（收起到托盘后后台切换）",
-                                true,
-                                false,
+                                RebuildOptions {
+                                    show_on_ready: false,
+                                    reason: "WebView2 Evergreen 运行时已更新（收起到托盘后后台切换）",
+                                    wait_browser_exit: true,
+                                    notify_on_failure: false,
+                                    clear_gpu_cache: false,
+                                    reset_recovery_state: false,
+                                },
                             );
                         } else {
                             let _ = window.hide();

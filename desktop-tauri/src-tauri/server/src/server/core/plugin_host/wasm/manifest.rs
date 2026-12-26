@@ -20,8 +20,9 @@ pub const CAPABILITIES: &[&str] = &[
     "resources.inbound-images.v1", "login.desktop.chatglm.v1", "http.catpaw-turn.v1",
     "claim.doubao-tasks.v1", "http.managed-task.v1",
     "http.codearts-session.v1", "login.codearts.v1", "desktop.credentials.v1", "http.doubao-turn.v1",
-    "crypto.deepseek-pow.v1", "crypto.monkeycode-cap.v1", "desktop.launch.v1", "resources.cookie-file.v1", "credential.kiro-external-refresh.v1",
-    "antigravity.acp.v1",
+    "crypto.deepseek-pow.v1", "crypto.monkeycode-cap.v1", "crypto.pow.v1",
+    "desktop.launch.v1", "resources.cookie-file.v1", "credential.kiro-external-refresh.v1",
+    "antigravity.acp.v1", "login.webview-capture.v1", "desktop.credentials.declarative.v1",
 ];
 /// 已从主程序下线的旧能力名：旧版插件若仍声明这些能力，可明确引导用户更新插件。
 const RETIRED_CAPABILITIES: &[&str] = &[
@@ -41,6 +42,10 @@ pub struct Manifest {
     pub desktop_launch: Option<super::desktop_launch::declaration::Declaration>,
     #[serde(default)]
     pub managed_login: Option<super::managed_policy::Declaration>,
+    #[serde(default)]
+    pub webview_capture: Option<super::webview_capture::Declaration>,
+    #[serde(default)]
+    pub desktop_credentials: Option<super::desktop_credentials::declarative::Declaration>,
     #[serde(default, deserialize_with = "super::managed_task::declaration::optional")]
     pub(crate) managed_task: Option<super::managed_task::declaration::Declaration>,
     #[serde(default)]
@@ -129,6 +134,8 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         ("desktop.launch.v1", &["accounts.cas.v1"][..]),
         ("antigravity.acp.v1", &["accounts.cas.v1", "chat.stream.v1", "catalog.v1", "login.forms.v1"][..]),
         ("desktop.credentials.v1", &["accounts.cas.v1", "login.forms.v1", "native.helpers.v1"][..]),
+        ("desktop.credentials.declarative.v1", &["accounts.cas.v1", "login.forms.v1"][..]),
+        ("login.webview-capture.v1", &["login.forms.v1"][..]),
         ("http.managed-task.v1", &["http.v1", "accounts.cas.v1", "chat.stream.v1", "request.context.v1"][..]),
         ("crypto.deepseek-pow.v1", &["http.v1", "http.timeout.v1", "accounts.cas.v1", "chat.stream.v1", "clock.v1"][..]),
         ("crypto.monkeycode-cap.v1", &["http.v1", "http.timeout.v1", "accounts.cas.v1", "clock.v1"][..]),
@@ -232,6 +239,10 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         return Err("本机启动必须同时声明能力与客户端范围".into());
     }
     if let Some(declaration) = &spec.desktop_launch { declaration.validate()?; }
+    if requires(super::desktop_credentials::declarative::CAPABILITY) != spec.desktop_credentials.is_some() {
+        return Err("声明式本机凭据必须同时声明能力与 desktop_credentials 配置".into());
+    }
+    if let Some(declaration) = &spec.desktop_credentials { declaration.validate()?; }
     if requires("login.managed.v1") != spec.managed_login.is_some() {
         return Err("托管登录必须同时声明能力和受控登录方式".into());
     }
@@ -269,6 +280,12 @@ pub(crate) fn read_bytes(dir: &Path, manifest: &proto::PackManifest, text: &[u8]
         if spec.account_origin.as_ref().is_some_and(|declaration| super::origin_policy::overlaps_account_origin(origin, declaration)) {
             return Err("账号委托域名不能同时声明为静态网络来源，请使用受控账号来源入口".into());
         }
+    }
+    if requires(super::webview_capture::CAPABILITY) != spec.webview_capture.is_some() {
+        return Err("网页抓登录必须同时声明能力与 webview_capture 规则".into());
+    }
+    if let Some(declaration) = &spec.webview_capture {
+        declaration.validate(&spec.origins)?;
     }
     let sanitize_ruleset = if spec.sanitize_rules.is_empty() {
         None

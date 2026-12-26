@@ -228,6 +228,26 @@ pub async fn save_graphics_settings(app: tauri::AppHandle, enabled: bool) -> Res
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn restart_in_compatibility_mode(app: &tauri::AppHandle) {
+    use crate::native_ui::{self, TextKey};
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = save_graphics_settings(handle.clone(), false).await {
+            handle
+                .dialog()
+                .message(error)
+                .title(native_ui::text(TextKey::CompatibilityRestartFailed))
+                .kind(MessageDialogKind::Error)
+                .buttons(MessageDialogButtons::OkCustom(
+                    native_ui::text(TextKey::Ok).to_string(),
+                ))
+                .show(|_| {});
+        }
+    });
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn confirm_compatibility_restart(app: &tauri::AppHandle) {
     use crate::native_ui::{self, TextKey};
 
@@ -244,19 +264,7 @@ pub fn confirm_compatibility_restart(app: &tauri::AppHandle) {
             if !accepted {
                 return;
             }
-            tauri::async_runtime::spawn(async move {
-                if let Err(error) = save_graphics_settings(handle.clone(), false).await {
-                    handle
-                        .dialog()
-                        .message(error)
-                        .title(native_ui::text(TextKey::CompatibilityRestartFailed))
-                        .kind(MessageDialogKind::Error)
-                        .buttons(MessageDialogButtons::OkCustom(
-                            native_ui::text(TextKey::Ok).to_string(),
-                        ))
-                        .show(|_| {});
-                }
-            });
+            restart_in_compatibility_mode(&handle);
         });
 }
 

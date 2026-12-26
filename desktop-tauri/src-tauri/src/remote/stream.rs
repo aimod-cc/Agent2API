@@ -92,7 +92,10 @@ pub async fn remote_stream_open(
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let res = req.send().await.map_err(|_| "无法连接远端服务器")?;
+        let res = req
+            .send()
+            .await
+            .map_err(|e| transport::format_connect_error(&p.base, &e))?;
         store::check(Some(&connection))?;
         let meta = json!({"status":res.status().as_u16(), "type":res.headers().get("content-type").and_then(|v|v.to_str().ok()).unwrap_or("application/octet-stream")});
         slot.lock().await.response = Some(res);

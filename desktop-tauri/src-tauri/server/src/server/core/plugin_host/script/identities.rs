@@ -161,8 +161,8 @@ pub(crate) fn record_from_package(package: &Package) -> Option<IdentityRecord> {
             Some(repository.clone()),
         ),
         Some(PackageSource::Magpie { .. }) => (Some(format!("magpie:{}", package.name)), None, None),
-        // 本地绝对路径仅在原机有效且可能含本机目录信息，不参与跨机同步。
-        Some(PackageSource::Local { .. }) => (None, None, None),
+        // 本地绝对路径或上传归档仅在原机有效且无远端来源，不参与跨机同步。
+        Some(PackageSource::Local { .. } | PackageSource::Uploaded { .. }) => (None, None, None),
         None => (Some(package.name.clone()), None, None),
     };
     Some(IdentityRecord {

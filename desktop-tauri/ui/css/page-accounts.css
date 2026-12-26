@@ -120,10 +120,24 @@
 
 .batch-bar .link-btn:hover { background: var(--nav-hover); color: var(--text); }
 
-/* 账号页紧凑单行工具栏：桌面端默认 1060px～1366px 笔记本视口保持单行展示，
+/* 账号页紧凑单行工具栏：桌面端按剩余空间自动在平铺分段按钮与紧凑下拉框间切换（方案 A：同时收起），
    搜索框弹性伸缩吸收剩余空间，并覆盖 components.css 在 ≤1120px 强制把 .actions
    折到第二行的通用规则；≤767px 继续由 mobile.css 接管抽屉与栅格排布。 */
 .acct-search { width: 100%; }
+
+/* 离屏测宽探针：用于读取平铺分段按钮真实渲染宽度，不参与页面排版 */
+.acct-toolbar-probe {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: max-content;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
 
 @media (min-width: 768px) {
   .toolbar.acct-toolbar {
@@ -132,9 +146,9 @@
   }
 
   .toolbar.acct-toolbar .acct-search-group {
-    flex: 1 1 150px;
+    flex: 1 1 152px;
     min-width: 116px;
-    max-width: 210px;
+    max-width: 240px;
   }
 
   .toolbar.acct-toolbar .acct-search-group > .acct-search {

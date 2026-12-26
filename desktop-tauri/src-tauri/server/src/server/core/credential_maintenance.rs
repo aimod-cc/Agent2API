@@ -105,47 +105,27 @@ pub fn maintenance_lead_ms() -> i64 {
 /// 那是「记录不存在」的问题，由刷新本身报错，不该在这里编一个。
 /// 判断错误码是否属于「一次性刷新令牌续期结果未确认，禁止自动重放、需重新登录」类错误。
 ///
-/// 统一收口各提供商插件的未确认续期错误码，确保凭证维护、余额查询、账号预热与对话转发
-/// 都能同步打上「需要重新登录」标记并停止无效重试。
+/// 统一委托给 `account_error_semantics`，兼容历史旧插件私有错误码与插件声明语义。
 pub(crate) fn is_refresh_unconfirmed_code(code: Option<&str>) -> bool {
-    matches!(
-        code,
-        Some(
-            "accio_refresh_unconfirmed"
-                | "refresh_outcome_uncertain"
-                | "refresh_result_unconfirmed"
-                | "qoder_refresh_unconfirmed"
-                | "raccoon_refresh_unconfirmed"
-        )
-    )
+    crate::server::core::account_error_semantics::is_refresh_unconfirmed_code(None, code)
+}
+
+/// 结合可选 `provider` 与完整错误对象判断是否属于「续期结果未确认」类错误。
+pub(crate) fn is_refresh_unconfirmed_for(provider: Option<&str>, error: &GatewayError) -> bool {
+    crate::server::core::account_error_semantics::is_refresh_unconfirmed(provider, error)
 }
 
 /// 判断一次凭证刷新失败是否明确代表「登录授权 / 刷新令牌已失效，必须重新登录」。
 ///
-/// 只认明确归类的凭证失效业务码，不把网络超时、代理不可达、上游 5xx / 429、
-/// 官方账号待验证（403）或偶发抖动（如 WorkBuddy 12153）误判成永久失效。
+/// 统一委托给 `account_error_semantics`；不把网络超时、代理不可达、上游 5xx / 429、
+/// 官方账号待验证（403）或偶发抖动误判成永久失效。
 pub(crate) fn is_relogin_refresh_error(error: &GatewayError) -> bool {
-    is_refresh_unconfirmed_code(error.code.as_deref())
-        || matches!(
-            error.code.as_deref(),
-            Some(
-                "refresh_token_expired"
-                    | "antigravity_credentials"
-                    | "antigravity_scope_relogin"
-                    | "codex_relogin_required"
-                    | "raccoon_relogin"
-                    | "qoder_auth_expired"
-                    | "qwenwork_auth_expired"
-                    | "atomcode_refresh_expired"
-                    | "trae_session_expired"
-                    | "trae_device_rejected"
-                    | "cline_desktop_relogin_required"
-                    | "codearts_refresh_token_missing"
-                    | "quwork_model_expired"
-                    | "kiro_auth"
-                    | "accio_auth"
-            )
-        )
+    is_relogin_refresh_error_for(None, error)
+}
+
+/// 结合可选 `provider` 与完整错误对象判断刷新失败是否明确需要重新登录。
+pub(crate) fn is_relogin_refresh_error_for(provider: Option<&str>, error: &GatewayError) -> bool {
+    crate::server::core::account_error_semantics::is_relogin_required(provider, error)
 }
 
 /// 续期明确因登录凭证失效失败时，若期间凭证未被重新登录覆盖，则自动打上
@@ -157,7 +137,18 @@ pub(crate) fn note_refresh_failure(
     before: Option<(f64, f64)>,
     error: &GatewayError,
 ) -> bool {
-    if id.is_empty() || !is_relogin_refresh_error(error) || store.needs_relogin(id) {
+    note_refresh_failure_for(store, None, id, before, error)
+}
+
+/// [`note_refresh_failure`] 的带 `provider` 版本，供已知提供商的调用方精确匹配握手语义。
+pub(crate) fn note_refresh_failure_for(
+    store: &AccountStore,
+    provider: Option<&str>,
+    id: &str,
+    before: Option<(f64, f64)>,
+    error: &GatewayError,
+) -> bool {
+    if id.is_empty() || !is_relogin_refresh_error_for(provider, error) || store.needs_relogin(id) {
         return false;
     }
     // 刷新耗时期间若用户已重新登录写入新凭证，绝不把旧请求的失败写回新凭证。
@@ -193,7 +184,7 @@ pub async fn refresh_checked(
     let token = match adapter.refresh_access_token(store, id).await {
         Ok(token) => token,
         Err(error) => {
-            note_refresh_failure(store, id, before, &error);
+            note_refresh_failure_for(store, Some(adapter.provider_id()), id, before, &error);
             return Err(error);
         }
     };
@@ -300,7 +291,8 @@ pub async fn refresh_accounts(store: &AccountStore, selected: Option<&[String]>,
                     continue;
                 }
                 Err(error) => {
-                    let marked_relogin = note_refresh_failure(store, &id, check_before, &error);
+                    let marked_relogin =
+                        note_refresh_failure_for(store, Some(provider), &id, check_before, &error);
                     let mut row = json!({
                         "id": id,
                         "provider": provider,
@@ -560,6 +552,7 @@ mod tests {
 
         for (code, status, message) in [
             ("accio_auth", 401, "NOT_LOGIN"),
+            ("refresh_token_expired", 401, "上游返回 401：12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)"),
             ("accio_refresh_unconfirmed", 409, "上次续期结果尚未确认"),
             ("refresh_outcome_uncertain", 409, "WorkBuddy上次续期结果未确认，未重放一次性刷新令牌，请重新登录"),
             ("refresh_result_unconfirmed", 409, "上次续期结果尚未确认，不会重复消耗原刷新凭据；请重新登录并更新凭据"),
@@ -572,5 +565,13 @@ mod tests {
             assert!(store.needs_relogin(id));
             note_refresh_success(&store, id);
         }
+
+        // WorkBuddy 偶发 12153（未命中吊销文案、仍为 workbuddy_upstream）不得误标 needsRelogin
+        let current = store.credential_stamp(id);
+        let transient_12153 = GatewayError::with_status(401, "上游返回 401：12153: refresh token failed: timeout")
+            .with_code("workbuddy_upstream")
+            .with_optional_code(Some(12153));
+        assert!(!note_refresh_failure_for(&store, Some("workbuddy"), id, current, &transient_12153));
+        assert!(!store.needs_relogin(id));
     }
 }

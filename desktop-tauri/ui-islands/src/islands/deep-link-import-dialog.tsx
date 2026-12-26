@@ -388,10 +388,7 @@ function ProviderImportDialog({
   const [noAuth, setNoAuth] = React.useState(item.noAuth)
   const [accountName, setAccountName] = React.useState(item.accountName || '')
   const [importModels, setImportModels] = React.useState(item.models.length > 0)
-  const [autoFetchModels, setAutoFetchModels] = React.useState(() => {
-    const initial = buildInitialEndpointDrafts(item, getCustomProviders())
-    return item.models.length === 0 && initial.length === 1 && initial[0].mode === 'create'
-  })
+  const [autoFetchModels, setAutoFetchModels] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const [errorText, setErrorText] = React.useState('')
 
@@ -410,7 +407,7 @@ function ProviderImportDialog({
       setProviders(list)
       const built = buildInitialEndpointDrafts(item, list)
       setDrafts(built)
-      setAutoFetchModels(item.models.length === 0 && built.length === 1 && built[0].mode === 'create')
+      setAutoFetchModels(false)
     }
 
     applyProviders(getCustomProviders())

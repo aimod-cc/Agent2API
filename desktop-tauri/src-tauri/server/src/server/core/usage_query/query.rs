@@ -41,7 +41,7 @@ pub(super) async fn query_usage_for(
                 trace.failed(message, code.as_deref(), *status);
             }
             let retryable = matches!(&result, Err(UsageFailure::Request(_, code, status))
-                if matches!(*status, 408 | 429 | 500..=599) && !super::no_usage_retry(code.as_deref()));
+                if matches!(*status, 408 | 429 | 500..=599) && !super::no_usage_retry_for(Some(provider), code.as_deref()));
             if !retryable || retries >= retry_limit { break result; }
             let delay = std::time::Duration::from_secs(1 << retries.min(2));
             if !diagnostics::retry_budget_fits(delay, attempt_elapsed, retries) {

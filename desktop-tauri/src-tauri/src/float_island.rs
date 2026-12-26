@@ -254,13 +254,22 @@ pub fn spawn_show(app: &AppHandle) {
 }
 
 pub fn hide(app: &AppHandle) {
-    if let Ok(mut guard) = EXPAND_SHIFT.lock() {
-        *guard = None;
-    }
-    #[cfg(target_os = "windows")]
-    crate::float_island_win::reset_compact_hitbox();
     if let Some(window) = app.get_webview_window(FLOAT_ISLAND_LABEL) {
+        // 若在靠边展开状态下直接隐藏，先静默还原临时平移位，下次再显示时仍回到用户停靠处
+        adjust_edge_shift(&window, false);
+        if let Ok(mut guard) = EXPAND_SHIFT.lock() {
+            *guard = None;
+        }
+        #[cfg(target_os = "windows")]
+        crate::float_island_win::hide_on_desktop(app, &window);
+        #[cfg(not(target_os = "windows"))]
         let _ = window.hide();
+    } else {
+        if let Ok(mut guard) = EXPAND_SHIFT.lock() {
+            *guard = None;
+        }
+        #[cfg(target_os = "windows")]
+        crate::float_island_win::reset_compact_hitbox();
     }
     tray::sync_float_island_checked(app, false);
 }

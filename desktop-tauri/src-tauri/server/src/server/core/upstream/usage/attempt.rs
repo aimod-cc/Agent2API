@@ -65,6 +65,8 @@ pub struct RetryEvent {
     pub status: Option<i64>,
     #[serde(rename = "delayMs", default)]
     pub delay_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 impl TelemetrySnapshot {

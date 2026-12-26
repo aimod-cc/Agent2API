@@ -5,7 +5,7 @@ import {
   defaultTestReasoning,
   imageCapabilitiesOf,
   testBlockReason,
-} from '../model-test-dialog'
+} from '../model-test-shared'
 import type { FingerprintVerdict } from '../model-fingerprint-store'
 import { modelApiKeyAllowsTest, type ModelApiKeyScope } from '../../../../ui-shared/model-api-key'
 import { t } from '../../i18n'

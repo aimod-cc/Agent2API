@@ -299,9 +299,12 @@ pub(crate) fn on_exit_requested(app: &AppHandle, api: &tauri::ExitRequestApi, co
         early_exit(app);
         return;
     }
-    // 关闭到托盘开启，或正在执行「销毁并重建主窗口」时，最后一个窗口消失不应结束整个网关进程。
+    // 关闭到托盘开启、正在执行「销毁并重建主窗口」、或主窗口因 WebView2 熔断被临时收起待恢复时，
+    // 最后一个窗口消失不应结束整个网关进程。
     if code.is_none()
-        && (state.window.close_to_tray() || state.window.is_rebuilding())
+        && (state.window.close_to_tray()
+            || state.window.is_rebuilding()
+            || state.window.is_webview_circuit_broken())
         && !requested(&state)
     {
         return;

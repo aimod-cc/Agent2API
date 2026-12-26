@@ -34,14 +34,16 @@ pub(super) async fn forward(
         let result = adapter.forward_conversation(store, account, body, headers, proxy.clone(), stream, telemetry).await;
         let Err(mut error) = result else { return result; };
         if telemetry.is_cancelled() { return Err(super::cancellation::cancelled_error()); }
-        if !account.is_empty()
-            && crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(
-                error.code.as_deref(),
-            )
-        {
+        let relogin_required = !account.is_empty()
+            && crate::server::core::account_error_semantics::is_relogin_required(
+                Some(adapter.provider_id()),
+                &error,
+            );
+        if relogin_required {
             crate::server::core::blocking::in_place(|| {
-                crate::server::core::credential_maintenance::note_refresh_failure(
+                crate::server::core::credential_maintenance::note_refresh_failure_for(
                     store,
+                    Some(adapter.provider_id()),
                     account,
                     forward_before,
                     &error,
@@ -82,7 +84,15 @@ pub(super) async fn forward(
         }
         if !adapter.forwards_response() { return Err(error); }
         if decision.refreshes() {
-            if refreshed || !adapter.supports_refresh() || account.is_empty() || !budget.can_wait_for(&decision, decision.retry_delay(0)) { return Err(error); }
+            if relogin_required
+                || refreshed
+                || !adapter.supports_refresh()
+                || account.is_empty()
+                || crate::server::core::blocking::in_place(|| store.needs_relogin(account))
+                || !budget.can_wait_for(&decision, decision.retry_delay(0))
+            {
+                return Err(error);
+            }
             let refresh_before = crate::server::core::blocking::in_place(|| store.credential_stamp(account));
             let refresh = adapter.refresh_access_token(store, account);
             let refreshed_result = if let Some(cancel) = telemetry.cancel_token() {
@@ -98,8 +108,9 @@ pub(super) async fn forward(
                 }),
                 Err(refresh_error) => {
                     crate::server::core::blocking::in_place(|| {
-                        crate::server::core::credential_maintenance::note_refresh_failure(
+                        crate::server::core::credential_maintenance::note_refresh_failure_for(
                             store,
+                            Some(adapter.provider_id()),
                             account,
                             refresh_before,
                             refresh_error,
@@ -110,11 +121,11 @@ pub(super) async fn forward(
             if telemetry.replay_guard().blocked() || telemetry.response_started() { return Err(error); }
             let delay = decision.retry_delay(0);
             if refreshed_result.is_err() || !budget.take_retry_for(&decision, delay) { return Err(error); }
-            telemetry.note_attempt_retry("登录凭证已刷新，在原账号重试一次", Some(401), delay);
+            telemetry.note_attempt_retry("登录凭证已刷新，在原账号重试一次", Some(401), delay, Some(&error.message));
             super::error_policy_send::sleep_or_cancel(telemetry, delay).await;
             refreshed = true; last_error = Some(error); continue;
         }
-        if !decision.retries() || budget.remaining_for(&decision) == 0 { return Err(error); }
+        if relogin_required || !decision.retries() || budget.remaining_for(&decision) == 0 { return Err(error); }
         let suggested = adapter.retry_decision_async(status, &detail, budget.used(), budget.limit_for(&decision)).await;
         let (delay, reason) = match suggested {
             RetryDecision::Retry { delay_ms, reason } => (decision.retry_delay(delay_ms), reason),
@@ -124,7 +135,7 @@ pub(super) async fn forward(
             error_policy::note(telemetry, &decision, Some("重发次数或累计等待已用尽，不缩短上游恢复时间"));
             return Err(error);
         }
-        telemetry.note_attempt_retry(&reason, Some(i64::from(status)), delay);
+        telemetry.note_attempt_retry(&reason, Some(i64::from(status)), delay, Some(&error.message));
         if let Some(cancel) = telemetry.cancel_token() {
             tokio::select! {
                 biased;
@@ -390,5 +401,209 @@ mod tests {
             policy["reason"].as_str().is_some_and(|v| v.contains("读取上游响应")),
             "reason 应标明失败阶段: {policy}"
         );
+    }
+
+    struct MockReloginForwardAdapter {
+        forward_err: GatewayError,
+        refresh_err: GatewayError,
+        refresh_calls: Arc<AtomicUsize>,
+    }
+
+    impl ProviderAdapter for MockReloginForwardAdapter {
+        fn kind(&self) -> ProviderKind {
+            ProviderKind::WorkBuddy
+        }
+        fn provider_id(&self) -> &'static str {
+            "workbuddy"
+        }
+        fn supports_refresh(&self) -> bool {
+            true
+        }
+        fn forwards_response(&self) -> bool {
+            true
+        }
+        fn list_models(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn build_chat_request(
+            &self,
+            _: &Value,
+            _: &Value,
+            _: &HeaderMap,
+        ) -> Result<ChatRequestPlan, GatewayError> {
+            panic!("not used")
+        }
+        fn ensure_access_token<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+        fn refresh_access_token<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+            let err = self.refresh_err.clone();
+            let calls = Arc::clone(&self.refresh_calls);
+            Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Err(err)
+            })
+        }
+        fn refresh_models<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+            _: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ModelRefreshOutcome> + Send + 'a>> {
+            panic!("not used")
+        }
+        fn classify_error(&self, status: u16, body: &Value) -> UpstreamErrorClass {
+            if status == 401 {
+                UpstreamErrorClass::TokenExpired {
+                    message: body["message"].as_str().unwrap_or("401").to_string(),
+                }
+            } else {
+                UpstreamErrorClass::Fatal {
+                    status,
+                    message: body["message"].as_str().unwrap_or("error").to_string(),
+                    upstream_code: None,
+                }
+            }
+        }
+        fn is_error_response(&self, status: u16, _: &HeaderMap) -> bool {
+            !(200..300).contains(&status)
+        }
+        fn retry_decision_async<'a>(
+            &'a self,
+            _: u16,
+            _: &'a Value,
+            _: usize,
+            _: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = RetryDecision> + Send + 'a>> {
+            Box::pin(async { RetryDecision::Default })
+        }
+        fn error_policy_async<'a>(
+            &'a self,
+            _: u16,
+            _: &'a Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ErrorPolicy> + Send + 'a>> {
+            Box::pin(async { ErrorPolicy::default() })
+        }
+        fn forward_conversation<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+            _: &'a Value,
+            _: &'a HeaderMap,
+            _: Option<ResolvedProxy>,
+            _: bool,
+            _: &'a Arc<RequestTelemetry>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>> {
+            let err = self.forward_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+    }
+
+    fn auth_refresh_budget() -> super::super::provider_loop::RetryBudget {
+        let mut settings = ErrorSettings::default();
+        settings.resends = 1;
+        settings.interval_seconds = 0;
+        settings.rules = vec![ErrorRule {
+            id: "auth".into(),
+            name: "登录失效".into(),
+            kind: ErrorKind::Auth,
+            extra_kinds: Vec::new(),
+            statuses: vec![401],
+            code: String::new(),
+            provider: "*".into(),
+            model: String::new(),
+            enabled: true,
+            action: ErrorAction::RefreshThenSwitch,
+            resends: Some(1),
+            interval_seconds: Some(0),
+            cooldown: CooldownMode::Fixed,
+            fallback_seconds: 300,
+            exponential: false,
+            fallback_cap_seconds: 1800,
+            scope: CooldownScope::Account,
+        }];
+        let snapshot = Arc::new(ErrorPolicySnapshot {
+            settings,
+            configured: true,
+            legacy: false,
+        });
+        super::super::provider_loop::RetryBudget::from_snapshot(snapshot)
+    }
+
+    #[tokio::test]
+    async fn forward_marks_relogin_and_skips_redundant_refresh_when_relogin_required() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let db = crate::server::db::Db::open(&dir.path().join("agent2api.db")).expect("db");
+        for id in ["wb-fwd-direct", "wb-fwd-refresh"] {
+            db.with(|conn| {
+                conn.execute(
+                    "INSERT INTO accounts(id, provider, priority, enabled, added_at, data)
+                     VALUES(?1, 'workbuddy', 1, 1, 1, ?2)",
+                    rusqlite::params![
+                        id,
+                        json!({
+                            "id": id,
+                            "provider": "workbuddy",
+                            "name": id,
+                            "refreshToken": "rt",
+                            "enabled": true,
+                            "priority": 1
+                        })
+                        .to_string()
+                    ],
+                )
+            })
+            .expect("db")
+            .expect("insert");
+        }
+        let store = AccountStore::with_db(Some(db));
+        let body = json!({ "model": "deepseek-v3" });
+        let headers = HeaderMap::new();
+
+        // 1. forward_conversation 内部懒续期直接返回 refresh_token_expired：立即标 needsRelogin，不重复调 refresh_access_token
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let adapter = MockReloginForwardAdapter {
+            forward_err: GatewayError::with_status(401, "12153: invalid_grant: refresh token revoked")
+                .with_code("refresh_token_expired"),
+            refresh_err: GatewayError::with_status(500, "should not be called"),
+            refresh_calls: Arc::clone(&refresh_calls),
+        };
+        let telemetry = Arc::new(RequestTelemetry::new());
+        telemetry.note_attempt_started("workbuddy", "wb-fwd-direct");
+        let mut budget = auth_refresh_budget();
+        let err = forward(&adapter, &store, "wb-fwd-direct", &body, &headers, None, false, &telemetry, &mut budget)
+            .await
+            .err()
+            .expect("应返回错误");
+        assert_eq!(err.code.as_deref(), Some("refresh_token_expired"));
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+        assert!(store.needs_relogin("wb-fwd-direct"));
+
+        // 2. forward_conversation 返回普通 401 -> 调一次 refresh_access_token 返回 refresh_token_expired：标 needsRelogin
+        let refresh_calls = Arc::new(AtomicUsize::new(0));
+        let adapter = MockReloginForwardAdapter {
+            forward_err: GatewayError::with_status(401, "token expired").with_code("workbuddy_upstream"),
+            refresh_err: GatewayError::with_status(401, "12153: invalid_grant: refresh token revoked")
+                .with_code("refresh_token_expired"),
+            refresh_calls: Arc::clone(&refresh_calls),
+        };
+        let telemetry = Arc::new(RequestTelemetry::new());
+        telemetry.note_attempt_started("workbuddy", "wb-fwd-refresh");
+        let mut budget = auth_refresh_budget();
+        let err = forward(&adapter, &store, "wb-fwd-refresh", &body, &headers, None, false, &telemetry, &mut budget)
+            .await
+            .err()
+            .expect("应返回错误");
+        assert_eq!(err.status_code, 401);
+        assert_eq!(refresh_calls.load(Ordering::SeqCst), 1);
+        assert!(store.needs_relogin("wb-fwd-refresh"));
     }
 }

@@ -83,6 +83,11 @@ pub struct WindowState {
     browser_exited: Arc<Notify>,
     /// 是否已收到 WebView2 Evergreen 运行时热更新通知（`NewBrowserVersionAvailable`）。
     webview_update_pending: AtomicBool,
+    /// 主窗口是否已进入 WebView2 连续崩溃熔断待恢复态（收起失效黑屏壳、等待用户重置）。
+    webview_circuit_broken: AtomicBool,
+    /// WebView2 熔断恢复原生提示框当前是否已弹出（同一轮熔断只弹一次，防止重复堆叠）。
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    webview_recovery_dialog_open: AtomicBool,
     /// 建窗后已应用自定义还原位置，待真正展示窗口时再执行最大化（避免 Windows 隐藏态提前弹出）。
     pending_maximize: AtomicBool,
     /// 主窗口几何状态（位置、尺寸、最大化）追踪与持久化。
@@ -283,6 +288,25 @@ impl WindowState {
     pub fn clear_webview_update_pending(&self) {
         self.webview_update_pending.store(false, Ordering::SeqCst);
     }
+
+    pub fn set_webview_circuit_broken(&self, value: bool) -> bool {
+        self.webview_circuit_broken.swap(value, Ordering::SeqCst)
+    }
+
+    pub fn is_webview_circuit_broken(&self) -> bool {
+        self.webview_circuit_broken.load(Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn begin_webview_recovery_dialog(&self) -> bool {
+        !self.webview_recovery_dialog_open.swap(true, Ordering::SeqCst)
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn finish_webview_recovery_dialog(&self) {
+        self.webview_recovery_dialog_open
+            .store(false, Ordering::SeqCst);
+    }
 }
 
 /// 一次进行中的登录的可取消信号与前端请求追踪标识。
@@ -382,5 +406,17 @@ mod tests {
         assert!(state.webview_update_pending());
         state.clear_webview_update_pending();
         assert!(!state.webview_update_pending());
+
+        // 熔断与恢复弹窗防重入状态原子切换
+        assert!(!state.is_webview_circuit_broken());
+        assert!(!state.set_webview_circuit_broken(true));
+        assert!(state.is_webview_circuit_broken());
+        assert!(state.begin_webview_recovery_dialog());
+        assert!(!state.begin_webview_recovery_dialog());
+        state.finish_webview_recovery_dialog();
+        assert!(state.begin_webview_recovery_dialog());
+        state.finish_webview_recovery_dialog();
+        assert!(state.set_webview_circuit_broken(false));
+        assert!(!state.is_webview_circuit_broken());
     }
 }

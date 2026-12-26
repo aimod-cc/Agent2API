@@ -7,6 +7,7 @@ use serde_json::Value;
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum PackageSource {
     Local { path: String },
+    Uploaded { filename: String, sha256: String },
     Magpie {
         file: String,
         integrity: String,

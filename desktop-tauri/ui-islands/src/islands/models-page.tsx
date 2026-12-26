@@ -16,6 +16,15 @@ import { costModeOf, effectiveCreditRateOf, loadPricingSettings, updateCachedDis
   type ModelPricingSettings, } from './model-pricing'
 import { loadPersistedFingerprints } from './model-fingerprint-store'
 import { ModelTestDialog, type ModelTestTarget } from './model-test-dialog'
+import { ModelTestResultDialog } from './model-test-result-dialog'
+import {
+  findCompletedSingleTaskForModel,
+  findRunningBatchTask,
+  findRunningSingleTaskForModel,
+  focusModelTestTask,
+  useModelTestTasksSnapshot,
+} from './model-test-tasks-store'
+import { modelTestBridge } from './model-test-shared'
 import { ModelBatchDialog } from './models-batch-dialog'
 import { ModelsBatchTestDialog, type BatchTestMode } from './models-batch-test-dialog'
 import { ModelCell } from './models-cells'
@@ -37,7 +46,7 @@ import {
   expandGroup, getSnapshot, isAllCustomView, isManageLoadActiveOrDone, openAddCustomProvider, openCustomModel, providerLabelOf,
   refreshAll, refreshModels, registerColumnSettings, removeCustomProvider, render, resolveProvider,
   restoreSavedFilters, pruneForeignTableNodes, rowEnabled, rowKeyOf, selectProvider, setSearch, setSort,
-  setSourceFilter, setStateFilter, setVisibilityFilter, setTableEl, visibilityOf, shared, subscribe,
+  setSourceFilter, setStateFilter, setVisibilityFilter, setTableEl, toast, visibilityOf, shared, subscribe,
   syncHead, viewData, visibleColumns,
 } from './models-panel-state'
 import { t } from '../i18n'
@@ -159,7 +168,46 @@ function ModelsPage() {
   const [batchTestMode, setBatchTestMode] = React.useState<BatchTestMode | null>(null)
   const [selection, setSelection] = React.useState<ReadonlySet<string>>(new Set())
   const [filterOpen, setFilterOpen] = React.useState(false)
+  const { tasks: testTasks, focusedTaskId } = useModelTestTasksSnapshot()
+  const focusedTask = React.useMemo(
+    () => testTasks.find(item => item.id === focusedTaskId) || null,
+    [testTasks, focusedTaskId],
+  )
   const pricingDisplay = usePricingDisplay()
+
+  React.useEffect(() => {
+    if (!focusedTaskId) return
+    setTestTarget(null)
+    setBatchTestMode(null)
+  }, [focusedTaskId])
+
+  const openModelTest = React.useCallback((target: ModelTestTarget) => {
+    const running = findRunningSingleTaskForModel(target.provider, target.id)
+    if (running) {
+      focusModelTestTask(running.id)
+      return
+    }
+    const completed = findCompletedSingleTaskForModel(target.provider, target.id, target.initialMode)
+    if (completed) {
+      focusModelTestTask(completed.id)
+      return
+    }
+    setTestTarget(target)
+  }, [])
+
+  const openBatchTest = React.useCallback((mode: BatchTestMode) => {
+    const running = findRunningBatchTask()
+    if (running) {
+      focusModelTestTask(running.id)
+      if (running.mode === mode) {
+        toast(t('已有批量测试正在后台运行，已为你展开'))
+      } else {
+        toast(t('当前已有批量测试正在后台运行，请等待完成或先中止后再开启新任务'), 'err')
+      }
+      return
+    }
+    setBatchTestMode(mode)
+  }, [])
   const tableWrapRef = React.useRef<HTMLDivElement>(null)
   const deferredSearch = React.useDeferredValue(state.search)
   const customMissing = custom && !isAllCustomView() && directoryReady() && !customSource.record(provider)
@@ -421,7 +469,7 @@ function ModelsPage() {
         }}
       >
         <ModelCell model={model} selection={selection} togglePick={togglePick}
-          setTestTarget={setTestTarget} onOpenDrawer={openDrawer} columns={columns}
+          setTestTarget={openModelTest} onOpenDrawer={openDrawer} columns={columns}
           pricingDisplay={pricingDisplay} pending={state.pending} />
       </TableRow>
     )
@@ -711,7 +759,7 @@ function ModelsPage() {
 
             <ModelsBatchBar
               models={selectedModels}
-              onOpenBatchTest={setBatchTestMode}
+              onOpenBatchTest={openBatchTest}
               onOpenAdvanced={() => setBatchOpen(true)}
               onClear={() => setSelection(new Set())}
             />
@@ -799,7 +847,7 @@ function ModelsPage() {
           onNavigate={model => setDrawer(prev => prev ? { ...prev, provider: model.provider || '', id: model.id } : null)}
           onTabChange={tab => setDrawer(prev => prev ? { ...prev, tab } : null)}
           onClose={() => setDrawer(null)}
-          onOpenTest={setTestTarget}
+          onOpenTest={openModelTest}
           onSavedPricing={reloadPricingAndManage}
         />
       ) : null}
@@ -812,6 +860,27 @@ function ModelsPage() {
           mode={batchTestMode}
           models={selectedModels}
           onClose={() => setBatchTestMode(null)}
+        />
+      ) : null}
+      {focusedTask?.kind === 'single' ? (
+        <ModelTestResultDialog
+          key={focusedTask.id}
+          task={focusedTask}
+          onEditParams={task => {
+            modelTestBridge().wbApp?.showPage?.('gateway')
+            setTestTarget({
+              provider: task.provider,
+              id: task.modelId,
+              initialMode: task.mode,
+            })
+          }}
+        />
+      ) : null}
+      {focusedTask?.kind === 'batch' ? (
+        <ModelsBatchTestDialog
+          key={focusedTask.id}
+          task={focusedTask}
+          onClose={() => {}}
         />
       ) : null}
       {batchOpen ? (

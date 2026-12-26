@@ -150,7 +150,7 @@ export type RouteAttempt = {
   parallelBatch?: string
   parallelOutcome?: 'winner' | 'cancelled' | 'failed'
   errorPolicy?: import('../../../ui-shared/routing-errors-types').ErrorPolicyRecord
-  retries?: Array<{ reason?: string; status?: number | null; delayMs?: number }>
+  retries?: Array<{ reason?: string; status?: number | null; delayMs?: number; error?: string | null }>
 }
 export type ReplayRow = {
   traceKey?: string

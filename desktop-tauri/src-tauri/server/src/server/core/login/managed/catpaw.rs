@@ -58,7 +58,14 @@ fn protocol() -> GatewayError { GatewayError::with_status(502, "CatPaw 登录服
 fn transport() -> GatewayError { GatewayError::with_status(502, "CatPaw 登录请求失败，未切换出口或重试；请重新发起") }
 fn expired() -> GatewayError { GatewayError::with_status(504, "CatPaw 本次登录请求超时，未重放登录材料；请重新发起") }
 
-pub(super) fn applies(provider: &str, method: u64) -> bool { provider == "catpaw" && method == 0 }
+pub(super) fn applies(provider: &str, method: u64) -> bool {
+    provider == "catpaw"
+        && method == 0
+        && super::uses_legacy_loopback(
+            provider,
+            &[crate::server::core::plugin_host::wasm::managed_policy::CATPAW_PROFILE],
+        )
+}
 
 fn random_hex() -> Result<String, GatewayError> {
     let mut bytes = [0; 16];

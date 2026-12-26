@@ -59,7 +59,7 @@ type AttemptDetail = {
 }
 
 /** 一轮内部的一次退避重试 */
-type AttemptRetry = { reason?: unknown; status?: unknown; delayMs?: unknown }
+type AttemptRetry = { reason?: unknown; status?: unknown; delayMs?: unknown; error?: unknown }
 
 /** 关键词替换命中明细（后端 SensitiveHit） */
 type SensitiveHit = { word?: unknown; count?: unknown }
@@ -198,6 +198,8 @@ function RetryRows({ item }: { item: AttemptDetail }) {
       </div>
       {retries.map((retry, index) => {
         const reason = String(retry?.reason ?? '').trim()
+        const rawError = String(retry?.error ?? '').trim()
+        const retryError = rawError && rawError !== reason ? rawError : ''
         const status = Number(retry?.status)
         const hasStatus = retry?.status !== null && retry?.status !== undefined && Number.isFinite(status)
         const delayMs = Number(retry?.delayMs)
@@ -208,15 +210,22 @@ function RetryRows({ item }: { item: AttemptDetail }) {
           : ''
         return (
           <div key={index} className='rh-retry-row min-w-0 break-words'>
-            <span className='rh-retry-why mr-1 text-subtle [overflow-wrap:anywhere]'>
-              {reason || t('未知原因')}
-            </span>
-            {hasStatus ? (
-              <span className='rh-retry-status mr-1 text-muted-foreground tabular-nums whitespace-nowrap'>
-                {`HTTP ${String(status)}`}
+            <div>
+              <span className='rh-retry-why mr-1 text-subtle [overflow-wrap:anywhere]'>
+                {reason || t('未知原因')}
               </span>
+              {hasStatus ? (
+                <span className='rh-retry-status mr-1 text-muted-foreground tabular-nums whitespace-nowrap'>
+                  {`HTTP ${String(status)}`}
+                </span>
+              ) : null}
+              {delay ? <span className='rh-dim text-muted-foreground'>{delay}</span> : null}
+            </div>
+            {retryError ? (
+              <div className='rh-retry-err mt-0.5 text-[11.5px] leading-snug text-destructive [overflow-wrap:anywhere]'>
+                {retryError}
+              </div>
             ) : null}
-            {delay ? <span className='rh-dim text-muted-foreground'>{delay}</span> : null}
           </div>
         )
       })}

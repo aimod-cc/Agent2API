@@ -1,35 +1,7 @@
 import { locale, t } from './i18n'
 import { formatUnitCompact, numberLocaleTag } from './units'
 
-const PROVIDER_LABELS: Record<string, string> = {
-  codebuddy: 'CodeBuddy',
-  workbuddy: 'WorkBuddy 国内版',
-  'workbuddy-intl': 'WorkBuddy 国际版',
-  raccoon: '小浣熊',
-  catpaw: 'CatPaw',
-  autoclaw: 'AutoClaw 国内版',
-  'autoclaw-intl': 'AutoClaw 国际版',
-  qoder: 'Qoder 中国版',
-  'qoder-intl': 'Qoder 国际版',
-  zcode: 'ZCode 国内版',
-  'zcode-intl': 'ZCode 国际版',
-  codearts: 'CodeArts',
-  officeace: 'OfficeAce 果办',
-  orcaterm: 'OrcaTerm',
-  chatglm: '智谱清言',
-  zhipu: '智谱清言',
-  glm: '智谱 GLM',
-  deepseek: 'DeepSeek',
-  kimi: 'Kimi',
-  'kimi-work': 'Kimi Work',
-  moonshot: 'Kimi',
-  doubao: '豆包',
-  doubaowork: '豆包工作',
-  qwen: '通义千问',
-  tongyi: '通义千问',
-  qwenwork: '千问办公 国内版',
-  'qwenwork-intl': '千问办公 国际版',
-  'qwenwork-enterprise': '千问办公企业版',
+const BUILTIN_PROVIDER_LABELS: Record<string, string> = {
   claude: 'Claude',
   'claude-subscription': 'Claude 订阅',
   anthropic: 'Anthropic',
@@ -38,17 +10,15 @@ const PROVIDER_LABELS: Record<string, string> = {
   'chatgpt-subscription': 'ChatGPT API 订阅',
   gemini: 'Gemini',
   'gemini-subscription': 'Gemini CLI',
-  antigravity: 'Antigravity',
-  cursor: 'Cursor',
-  windsurf: 'Windsurf',
-  trae: 'Trae',
   github: 'GitHub Copilot',
   copilot: 'GitHub Copilot',
   'copilot-subscription': 'GitHub Copilot',
-  augment: 'Augment',
-  iflow: 'iFlow',
-  yuanbao: '腾讯元宝',
-  hunyuan: '腾讯混元',
+  deepseek: 'DeepSeek',
+  kimi: 'Kimi',
+  moonshot: 'Kimi',
+  doubao: '豆包',
+  qwen: '通义千问',
+  tongyi: '通义千问',
   minimax: 'MiniMax',
   'minimax-code': 'MiniMax Code 国内版',
   'minimax-code-global': 'MiniMax Code 国际版',
@@ -56,63 +26,46 @@ const PROVIDER_LABELS: Record<string, string> = {
   baidu: '文心一言',
   'siliconflow-cn': '硅基流动 国内版',
   siliconflow: '硅基流动 国际版',
-  astudio: 'AStudio',
-  quwork: 'QuWork',
-  loomy: 'Loomy',
-  'loomy-plugin': 'Loomy',
-  kuku: 'KukuAI',
-  codar: '科搭 Codar',
-  croli: 'Croli',
-  dumate: 'DuMate',
-  'dumate-plugin': 'DuMate',
-  'intern-inkstone': '书生·墨石',
-  'wps-lingxi': 'WPS 灵犀',
-  deepaicode: 'DeepAICode',
-  'agnes-code': 'Agnes Code',
-  modelscope: 'ModelScope 国内版',
-  'modelscope-intl': 'ModelScope 国际版',
-  atomcode: 'AtomCode',
-  lobsterai: 'LobsterAI',
-  tabbit: 'Tabbit 国内版',
-  'tabbit-intl': 'Tabbit 国际版',
-  monkeycode: 'MonkeyCode 国内版',
-  'monkeycode-intl': 'MonkeyCode 国际版',
-  'cline-free': 'Cline 免费池',
-  cline: 'Cline Free',
-  'cline-pass': 'Cline Pass',
-  accio: 'Accio 国际版',
-  'accio-cn': 'Accio 国内版',
-  'accio-intl': 'Accio 国内版',
-  commandcode: 'Command Code',
-  kiro: 'Kiro',
-  devin: 'Devin',
-  factory: 'Factory',
-  zed: 'Zed',
-  grok: 'Grok (SuperGrok)',
-  opendesign: 'Open Design',
-  'nous-portal': 'Nous Portal',
+  zhipu: '智谱清言',
+  glm: '智谱 GLM',
+  yuanbao: '腾讯元宝',
+  hunyuan: '腾讯混元',
+}
+
+type ProviderLabelEntry = {
+  id?: string | null
+  provider?: string | null
+  name?: string | null
+  label?: string | null
+  providerLabel?: string | null
+  providers?: ReadonlyArray<ProviderLabelEntry> | null
 }
 
 const dynamicProviderLabels: Record<string, string> = {}
 
+function recordProviderLabel(item?: ProviderLabelEntry | null): boolean {
+  const id = (item?.id || item?.provider || '').trim().toLowerCase()
+  const label = (item?.label || item?.providerLabel || item?.name || '').trim()
+  if (id && label && dynamicProviderLabels[id] !== label) {
+    dynamicProviderLabels[id] = label
+    return true
+  }
+  return false
+}
+
 export function syncProviderLabels(
-  list?: Array<{
-    id?: string | null
-    provider?: string | null
-    name?: string | null
-    label?: string | null
-    providerLabel?: string | null
-  }> | null,
+  list?: ReadonlyArray<ProviderLabelEntry> | null,
 ): boolean {
   if (!Array.isArray(list)) return false
   let changed = false
   for (const item of list) {
-    const id = (item?.id || item?.provider || '').trim().toLowerCase()
-    const label = (item?.label || item?.providerLabel || item?.name || '').trim()
-    if (id && label && dynamicProviderLabels[id] !== label) {
-      dynamicProviderLabels[id] = label
-      changed = true
+    if (Array.isArray(item?.providers)) {
+      for (const nested of item.providers) {
+        if (recordProviderLabel(nested)) changed = true
+      }
+      continue
     }
+    if (recordProviderLabel(item)) changed = true
   }
   return changed
 }
@@ -121,7 +74,7 @@ export function providerDisplayName(provider?: string | null, fallbackLabel?: st
   if (fallbackLabel && fallbackLabel.trim()) return t(fallbackLabel.trim())
   const key = (provider || '').trim().toLowerCase()
   if (!key) return t('未知提供商')
-  const mapped = dynamicProviderLabels[key] || PROVIDER_LABELS[key]
+  const mapped = dynamicProviderLabels[key] || BUILTIN_PROVIDER_LABELS[key]
   return mapped ? t(mapped) : provider || key
 }
 

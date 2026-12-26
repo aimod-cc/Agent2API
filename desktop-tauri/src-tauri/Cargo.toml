@@ -20,12 +20,11 @@ homepage = "https://github.com/aimod-cc/Agent2API"
 # （tokio / reqwest / rusqlite…）只编译一次。[profile.release] 由
 # workspace root（本文件）统一提供。
 #
-# 提供商插件化（2026-10 起）：契约库与插件实现已搬到独立仓库
-# `ProvidersPlugin/Agent2Providers`，网关按 **git tag** 引用它的
-# `agent2api-provider-protocol`（见 `server/Cargo.toml`）。
-# 本 workspace 只剩网关本体；插件作者用的 trait / serve 主循环也在那个仓库里。
+# 提供商插件通信协议（已归入主程序仓库 `protocol/`）：
+# 网关与插件共用的线上类型与分帧契约由主程序主导维护，不再反向依赖插件仓库。
+# 插件仓库的 SDK 与实现可单独按版本引用本契约。
 [workspace]
-members = ["server"]
+members = ["protocol", "server"]
 default-members = [".", "server"]
 
 [lib]

@@ -110,67 +110,13 @@ pub fn supports_checkin(account: &Value) -> bool {
         return declared.daily;
     }
     // ── 插件家先分流 ────────────────────────────────────────────
-    // 下面那些判据（edition / isGuest / accio 家族）全是**按内置记录形态**
-    // 写的：插件家的凭证是不透明 JSON，网关不知道里面有没有 `edition`。
-    // 而「这个 id 由插件服务」意味着执行体在插件进程里、能力位来自握手 ——
-    // 所以先问插件，别让下面任何一条按记录字段的判定抢先给出结论
-    // （尤其 `edition == "intl"` 那一条：它对插件家是纯猜测）。
+    // 签到执行体全部由插件提供；未由插件接管的提供商不再靠内置厂商特判猜测。
     if crate::server::core::plugin_host::serves_provider(provider) {
         return crate::server::core::providers::adapter::adapter_by_id(provider)
             .and_then(|adapter| adapter.plugin_checkin_capability())
             .unwrap_or(false);
     }
-    // WorkBuddy 国际版没有国内版的普通签到接口，但上游客户端把它接到同一条
-    // 「每日活跃」调度上（活动探测 + 条件领取 + 免费模型保活），所以它**参与**
-    // 签到目标集合，执行形态在 `checkin_for` 按 provider 分派（workbuddy-intl）。
-    // 它的 provider id 是拆家后的独立 id，不与国内版共用 —— 放行必须写在
-    // 下面的 edition 判定之前，否则会被「intl 一刀切」挡掉。
-    if provider == crate::server::core::providers::workbuddy::Region::Intl.provider_id() {
-        return true;
-    }
-    // Qoder 国际版同理（2026-10 拆家 + issue #140）：它有自己的签到链路
-    // （带设备风控身份领「每日 100 Credits」，见 `providers::qoder::checkin`
-    // 与 `qoder::risk`），放行同样必须写在 edition 判定之前。
-    if provider == crate::server::core::providers::qoder::endpoints::Region::Global.provider_id() {
-        return true;
-    }
-    if account.get("edition").and_then(Value::as_str) == Some("intl") {
-        return false;
-    }
-    // CodeArts **参与**本链（2026-10 按用户要求纳入，见 `auto_checkin::CHECKIN_PROVIDERS`
-    // 里那一条的说明）：它的每日福利是 ops 活动交付（三个接口、两套状态），形态与
-    // 别家差别最大，所以在「今天还能不能再领」「要不要重试」这两件事上与签到同构 ——
-    // 上面那条按 `edition` 的 intl 一刀切与本家无关（它没有版本概念，恒 cn）。
-    // Trae 曾与 CodeArts 同列排除表；SOLO 转积分制后模型调用花的就是签到钱包
-    // 那份钱，它已接入本链（实现现由插件提供），不要再加回来。
-    //
-    // ── 智谱清言的**访客账号**不在签到范围 ──────────────────────
-    // 访客没有积分体系：上游对每日登录积分 / 积分活动 / 任务中心一律 401
-    // （实测；实现已搬到插件，那段说明在插件的 `chatglm/checkin` 模块头），
-    // 所以它进本链的
-    // **唯一**后果是负面的 —— 永远显示「待签」、把「今日签到进度」的分母
-    // 撑大（`checkin_center` 按本判据分组），并在签到记录台账里每天落一条
-    // 失败（那句中性文案不在 `claim_pending` 的白名单里）。因此按访客形态
-    // 排除，改由签到中心的「不参与每日签到」如实说明原因
-    // （`api::checkin_center::out_of_scope_reason`）—— 静默消失比签不上更糟。
-    //
-    // 判据读公开形态的 `isGuest`（插件账号由插件的 `account_view` 给，
-    // 存量账号由 `store_view::public_account` 注入，见那里的说明）：**必须走
-    // 公开形态**，因为签到中心的分组与批量签到的目标解析读的是同一份快照 ——
-    // 判据只此一处，两处才不会分叉。
-    if account.get("isGuest").and_then(Value::as_bool) == Some(true) {
-        return false;
-    }
-    // ── 插件家：能力位来自握手 ─────────────────────────────────
-    // 走到这里说明它不在上面任何一个内置分支里（`edition` / `isGuest` 那些
-    // 账号级判据对插件家没有意义 —— 插件上报的是不透明 JSON，网关不知道
-    // 里面有没有 `edition`）。所以这里问的是握手里那个静态能力位。
-    if crate::server::core::providers::kind_from_id(provider).is_none() {
-        return crate::server::core::providers::adapter::adapter_by_id(provider)
-            .and_then(|adapter| adapter.plugin_checkin_capability())
-            .unwrap_or(false);
-    }
-    !crate::server::core::account_store::is_accio_family(provider)
+    false
 }
 
 /// 账号的提供商 id（缺失时按默认 provider 处理，与账号存储的兜底口径一致）。
@@ -314,12 +260,29 @@ pub async fn checkin_for(
                         "cached": true, "dailyCheckin": daily });
                     return claim_result(id.clone(), name, &display, true, Ok(claim));
                 }
+                let checkin_before = store.credential_stamp(&id);
                 let claim = adapter
                     .checkin_claim_with_options(store, &id, manual)
                     .await
-                    .map_err(|error| error.message);
+                    .map_err(|error| {
+                        if crate::server::core::account_error_semantics::is_relogin_required(
+                            Some(provider_id),
+                            &error,
+                        ) {
+                            crate::server::core::credential_maintenance::note_refresh_failure_for(
+                                store,
+                                Some(provider_id),
+                                &id,
+                                checkin_before,
+                                &error,
+                            );
+                        }
+                        error.message
+                    });
                 let mut row = claim_result(id.clone(), name, &display, true, claim);
-                if provider_id == crate::server::core::providers::DEFAULT_PROVIDER_ID {
+                if provider_id == crate::server::core::providers::DEFAULT_PROVIDER_ID
+                    && !store.needs_relogin(&id)
+                {
                     if let Some(entry) = store.get_session_by_id(&id) {
                         workbuddy::attach_growth(store, &id, &entry.session, &display, &mut row).await;
                     }

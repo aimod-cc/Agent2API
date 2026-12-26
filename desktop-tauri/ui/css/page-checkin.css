@@ -722,11 +722,251 @@ body.ck-chain-dragging { cursor: grabbing; user-select: none; }
   .ck-stats { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* ── 签到中心右下角合作福利浮卡（仅联网有库存时显示）── */
-.ck-voucher-card {
+/* ── 签到中心合作福利配色令牌（右下角浮卡与「福利与任务」第一家共用）── */
+.ck-page {
   --ck-voucher-gold: #986719;
   --ck-voucher-gold-soft: rgba(214, 161, 62, 0.1);
   --ck-voucher-gold-line: rgba(206, 152, 46, 0.56);
+  --ck-voucher-gold-bg: linear-gradient(120deg, rgba(214, 161, 62, 0.08), var(--surface) 64%);
+}
+[data-theme='dark'] .ck-page {
+  --ck-voucher-gold: #f1c86d;
+  --ck-voucher-gold-soft: rgba(232, 191, 101, 0.13);
+  --ck-voucher-gold-line: rgba(232, 191, 101, 0.44);
+  --ck-voucher-gold-bg: linear-gradient(120deg, rgba(232, 191, 101, 0.09), var(--surface) 64%);
+}
+@media (prefers-color-scheme: dark) {
+  [data-theme='system'] .ck-page {
+    --ck-voucher-gold: #f1c86d;
+    --ck-voucher-gold-soft: rgba(232, 191, 101, 0.13);
+    --ck-voucher-gold-line: rgba(232, 191, 101, 0.44);
+    --ck-voucher-gold-bg: linear-gradient(120deg, rgba(232, 191, 101, 0.09), var(--surface) 64%);
+  }
+}
+
+/* ── 左侧提供商栏：合作福利第一家样式 ── */
+.ck-provider-partner-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  overflow: hidden;
+  flex: none;
+  background: var(--control);
+}
+.ck-provider-partner-img {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  display: block;
+}
+.ck-provider-partner-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  flex: none;
+  background: var(--ck-voucher-gold-soft);
+  color: var(--ck-voucher-gold);
+}
+.ck-provider-partner-sep {
+  margin: 6px 8px;
+  border-top: 1px solid var(--hairline);
+}
+.ck-provider-badge-ready {
+  color: var(--ck-voucher-gold);
+  font-weight: 600;
+}
+.ck-provider-badge-claimed {
+  color: var(--ok);
+  font-weight: 600;
+}
+.ck-provider-nav [data-slot='nav-item'][data-active] .ck-provider-badge-ready,
+.ck-provider-nav [data-slot='nav-item'][data-active] .ck-provider-badge-claimed {
+  color: inherit;
+}
+@media (max-width: 767px) {
+  .ck-provider-partner-sep {
+    margin: 4px 6px;
+    border-top: 0;
+    border-left: 1px solid var(--hairline);
+  }
+}
+
+/* ── 右栏「合作福利」区块（置顶第一项）── */
+.ck-partner-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 12px;
+}
+.ck-partner-item {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ck-partner-card {
+  border-radius: var(--r-md, 10px);
+  border: 1px solid var(--ck-voucher-gold-line);
+  background: var(--ck-voucher-gold-bg);
+  overflow: hidden;
+}
+.ck-partner-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.ck-partner-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  overflow: hidden;
+  flex: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.ck-partner-logo-img {
+  width: 34px;
+  height: 34px;
+  object-fit: cover;
+  display: block;
+}
+.ck-partner-logo-fallback {
+  border-color: var(--ck-voucher-gold-line);
+  background: var(--ck-voucher-gold-soft);
+  color: var(--ck-voucher-gold);
+}
+.ck-partner-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ck-partner-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ck-partner-name {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text);
+}
+.ck-partner-headline {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ck-voucher-gold);
+}
+.ck-partner-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.ck-partner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.ck-partner-code-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px 12px 60px;
+  padding: 8px 10px 8px 12px;
+  border-radius: var(--r-sm, 8px);
+  border: 1px dashed var(--ck-voucher-gold-line);
+  background: var(--surface);
+}
+.ck-partner-code-label {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  flex: none;
+}
+.ck-partner-code-value {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: all;
+}
+.ck-partner-code-value:hover {
+  color: var(--ck-voucher-gold);
+}
+.ck-partner-steps {
+  padding: 12px 14px;
+  border-radius: var(--r-md, 10px);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.ck-partner-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+.ck-partner-step-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--ck-voucher-gold-soft);
+  color: var(--ck-voucher-gold);
+  border: 1px solid var(--ck-voucher-gold-line);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-top: 1px;
+}
+.ck-partner-step-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.ck-partner-step-desc {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+@media (max-width: 860px) {
+  .ck-partner-main {
+    flex-wrap: wrap;
+  }
+  .ck-partner-code-strip {
+    margin-left: 14px;
+    flex-wrap: wrap;
+  }
+  .ck-partner-steps {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── 签到中心右下角合作福利浮卡（仅联网有库存时显示）── */
+.ck-voucher-card {
   position: fixed;
   right: 22px;
   bottom: 20px;
@@ -742,16 +982,10 @@ body.ck-chain-dragging { cursor: grabbing; user-select: none; }
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
 }
 [data-theme='dark'] .ck-voucher-card {
-  --ck-voucher-gold: #f1c86d;
-  --ck-voucher-gold-soft: rgba(232, 191, 101, 0.12);
-  --ck-voucher-gold-line: rgba(232, 191, 101, 0.45);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
 }
 @media (prefers-color-scheme: dark) {
   [data-theme='system'] .ck-voucher-card {
-    --ck-voucher-gold: #f1c86d;
-    --ck-voucher-gold-soft: rgba(232, 191, 101, 0.12);
-    --ck-voucher-gold-line: rgba(232, 191, 101, 0.45);
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
   }
 }

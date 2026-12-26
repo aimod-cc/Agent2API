@@ -35,7 +35,7 @@ Agent2API 是一个 **AI 路由网关 + Agent 客户端接管**项目。它将�
 
 ## ❤️ 赞助商
 
-感谢北辰 API、IPWO 和 ProxyLane 三家赞助商对本项目的支持。
+感谢北辰 API 和 IPWO 两家赞助商对本项目的支持。
 
 <table>
 <tr>
@@ -45,10 +45,6 @@ Agent2API 是一个 **AI 路由网关 + Agent 客户端接管**项目。它将�
 <tr>
 <td width="180" align="center"><a href="https://www.ipwo.net/?code=LQW28BAYK"><img src="../desktop-tauri/ui/assets/sponsors/ipwo.png" alt="IPWO" width="140" /><br /><strong>IPWO 家庭住宅 IP</strong></a></td>
 <td><strong>动态、静态与不限量住宅代理，按需选择网络出口。</strong><br />IPWO 提供多地区住宅 IP，支持国家及城市级定位，以及 HTTP(S) / SOCKS5 协议。获取代理地址后，可在 Agent2API「网络代理」中添加，供账号与服务线路使用。<br /><br /><a href="https://www.ipwo.net/?code=LQW28BAYK"><strong>了解套餐 / 获取住宅 IP ↗</strong></a></td>
-</tr>
-<tr>
-<td width="180" align="center"><a href="https://proxylane.dev/zh-cn/isp-proxies?utm_source=agent2api&utm_medium=partnership&utm_campaign=agent2api_202610&utm_content=github_readme"><picture><source media="(prefers-color-scheme: dark)" srcset="../assets/proxylane-logo-for-dark-bg.png" /><img src="../assets/proxylane-logo-for-light-bg.png" alt="ProxyLane" width="140" /></picture><br /><strong>ProxyLane 静态住宅 IP</strong></a></td>
-<td><strong>AI 账号专用原生静态住宅 IP，独享出口不限流量。</strong><br />ProxyLane 提供静态住宅 ISP 代理：IP 来自真实家庭宽带运营商，Scamalytics 欺诈评分低，每个 IP 独享且不限流量，$3.90 起。可在 Agent2API「网络代理」页给每个账号配一个出口，首次购买使用优惠码 <code>AGENT2API25</code> 享 75 折。<br /><br /><a href="https://proxylane.dev/zh-cn/isp-proxies?utm_source=agent2api&utm_medium=partnership&utm_campaign=agent2api_202610&utm_content=github_readme"><strong>了解套餐 / 获取静态住宅 IP ↗</strong></a></td>
 </tr>
 </table>
 

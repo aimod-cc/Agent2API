@@ -69,8 +69,10 @@ RUN { echo '#!/bin/sh -e'; \
 COPY desktop-tauri/src-tauri/Cargo.toml desktop-tauri/src-tauri/Cargo.lock src-tauri/
 # 与桌面端共用 CPU 基线，配置变化也必须使依赖缓存失效。
 COPY desktop-tauri/src-tauri/.cargo/config.toml src-tauri/.cargo/config.toml
+COPY desktop-tauri/src-tauri/protocol/Cargo.toml src-tauri/protocol/
 COPY desktop-tauri/src-tauri/server/Cargo.toml src-tauri/server/
-RUN mkdir -p src-tauri/server/src/bin src-tauri/src \
+RUN mkdir -p src-tauri/protocol/src src-tauri/server/src/bin src-tauri/src \
+    && echo "" > src-tauri/protocol/src/lib.rs \
     && echo "" > src-tauri/server/src/lib.rs \
     && echo "fn main() {}" > src-tauri/server/src/bin/agent2api-server.rs \
     && echo "" > src-tauri/src/lib.rs \
@@ -78,6 +80,7 @@ RUN mkdir -p src-tauri/server/src/bin src-tauri/src \
 # 整棵依赖树编一遍，命中后成为之后每次构建的缓存底座。
 RUN /build/cargo-build.sh
 
+COPY desktop-tauri/src-tauri/protocol/src src-tauri/protocol/src
 COPY desktop-tauri/src-tauri/server/src src-tauri/server/src
 COPY desktop-tauri/src-tauri/server/build.rs src-tauri/server/
 # 内置离线使用文档（manifest.json / zh-CN.json / en.json）由 server/core/docs 编译期编进二进制

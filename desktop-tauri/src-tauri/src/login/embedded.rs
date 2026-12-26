@@ -8,10 +8,10 @@ use serde_json::json;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use super::{
-    clear_active_login, emit_login_state, host_allowed, is_login_callback, is_loopback_host,
-    kuku_cookie_header, kuku_log_bduss_candidates, kuku_sms_script, login_is_current_for,
-    login_window_label, poll_once, social_restore_script, submit_kuku_login, task_gone,
-    LoginState, LoginTarget, PollOutcome, LOGIN_TIMEOUT, POLL_INTERVAL,
+    clear_active_login, emit_login_state, host_allowed, is_loopback_host, kuku_cookie_header,
+    kuku_log_bduss_candidates, kuku_sms_script, login_is_current_for, login_window_label,
+    poll_once, submit_kuku_login, task_gone, HostPolicy, LoginState, LoginTarget, PollOutcome,
+    LOGIN_TIMEOUT, POLL_INTERVAL,
 };
 use crate::login_profile::LoginProfile;
 use crate::state::ActiveLogin;
@@ -58,16 +58,6 @@ pub(super) async fn open_external(
         }
     }
     Err(format!("已打开系统浏览器完成{edition_label}登录，但等待超时（5 分钟），请重试"))
-}
-
-pub(crate) async fn run_cookie_login(
-    app: &AppHandle,
-    provider: &'static str,
-    auth_url: &str,
-    title: &str,
-    flow: &str,
-) -> Result<serde_json::Value, String> {
-    run_cookie_login_with_proxy(app, &LoginTarget::Local, provider, auth_url, title, flow, None).await
 }
 
 pub(crate) async fn run_cookie_login_with_proxy(
@@ -138,11 +128,17 @@ pub(super) async fn run_embedded_with_proxy(
     auth_url: &str,
     title: &str,
     login_state: &str,
-    social_restore: bool,
+    _social_restore: bool,
     kuku_phone: Option<&str>,
     start_hidden: bool,
     proxy: Option<url::Url>,
 ) -> Result<serde_json::Value, String> {
+    // 显式映射仅存的三个内嵌固定窗口调用方；拒绝未知提供商，不再默认回退白名单。
+    let host_policy = match provider {
+        "autoclaw-intl" | "kuku" => HostPolicy::Unrestricted,
+        "deepseek-web" => HostPolicy::DeepSeek,
+        _ => return Err(format!("内嵌固定登录窗口不支持提供商：{provider}")),
+    };
     let window_label = login_window_label(login_state);
     // ── 每次登录一个独立环境（修复：第二次添加账号会看到上一个账号的登录态）──
     // Windows / Linux 用全新临时数据目录，macOS 用 `WKWebsiteDataStore::nonPersistentDataStore`
@@ -183,9 +179,6 @@ pub(super) async fn run_embedded_with_proxy(
     // 临时风控限流（同一凭证几分钟后即恢复，2026-10-07 实测对照），
     // 密集重试只会延长风控窗口。
     let mut kuku_retry_block_until: Option<tokio::time::Instant> = None;
-    let mut doubaowork_submitted = false;
-    let monkeycode_region = crate::server::core::providers::monkeycode::Region::from_provider_id(provider);
-    let mut monkeycode_submitted = false;
     let mut deepseek_submitted = false;
     let mut deepseek_capture = crate::deepseek_login::CredentialCapture::default();
 
@@ -233,37 +226,19 @@ pub(super) async fn run_embedded_with_proxy(
             Some(phone) => window.initialization_script(kuku_sms_script(phone)),
             None => window,
         }
-    } else if provider == "doubaowork" {
-        window.initialization_script(crate::doubaowork_login::capture_script())
-    } else if social_restore {
-        window.initialization_script_for_all_frames(social_restore_script())
     } else {
         window
     };
 
     let window = window
-        // 登录页只允许在上游白名单域名之间跳转：登录页会经过 SSO 中转，
-        // 若页面被注入任意跳转，凭据可能被带到第三方站点。
-        //
-        // ── 为什么回调必须先于白名单判定 ────────────────────────
-        // `host_allowed` 对自定义协议一律 false，先判白名单就会把回调当成
-        // 「非法导航」拦掉 —— 拦掉的动作与「捕获回调」在 WebView2 眼里完全相同，
-        // 症状是用户明明登录成功、网关却永远等不到 code。
-        //
-        // ── AutoClaw 的回调为什么不在这里拦（拆家后）─────────────────
-        // 它的回调落在 z.ai 登记的那四个端口上，**由插件自己绑定并收下**
-        // （插件 `autoclaw/callback_server.rs`）。壳侧不能再截：截走之后插件
-        // 永远收不到授权码（那条链的回调不经过网关）。因此这里只做普通导航
-        // 白名单判定 —— 四个登记端口对 autoclaw 不设限（见 `allowed_hosts`）。
+        // 登录页按调用方显式传入的 `host_policy` 限制导航；
+        // AutoClaw 国际版远端模式下将回环回调转发给远端网关（本地模式下回调直接落到插件端口）。
         .on_navigation(move |url| {
             let remote_autoclaw_callback = is_remote
                 && provider == "autoclaw-intl"
                 && url.scheme() == "http"
                 && url.host_str().is_some_and(is_loopback_host);
-            if is_login_callback(url, provider) || remote_autoclaw_callback {
-                // 返回 false 即阻止这次导航（否则 WebView2 会把它交给系统：
-                // 本机没注册 office-raccoon:// 时是一个错误页）。
-                // 回调处理是网络动作，而本回调是同步的，因此 spawn 出去做。
+            if remote_autoclaw_callback {
                 if !seen_for_nav.swap(true, Ordering::SeqCst) {
                     let login_state = state_for_nav.clone();
                     let callback_url = url.as_str().to_string();
@@ -279,36 +254,12 @@ pub(super) async fn run_embedded_with_proxy(
             if provider == "kuku" {
                 nav_counter_for_nav.fetch_add(1, Ordering::SeqCst);
             }
-            host_allowed(url, provider, social_restore)
+            host_allowed(url, host_policy)
         })
-        // 弹出窗口（window.open）也是回调的可能入口：有的登录页在拿到授权码后会用
-        // `window.open('office-raccoon://…')` 而不是直接改 location —— 那样它就只
-        // 走 NewWindowRequested，导航拦截根本看不到，用户会看到「登录成功了但网关
-        // 没反应」。这里同样**先判回调再统一拒绝**：
-        //   - 是我们的回调 → 拦下并提交（去重标志共用，见上）；
-        //   - 其余一律 Deny —— 这与不注册本回调时的默认行为**完全一致**
-        //     （wry 在没有 handler 时对每个 NewWindowRequested 都 SetHandled(true)），
-        //     所以这不是「放开弹窗」，只是把回调那一种从被静默丢弃变成被接住。
-        //
-        // AutoClaw 的回调由插件自己收（同上），这里不再改道：顶层导航与
-        // window.open 两种形态都会自然落到插件的监听端口上。
-        //
-        // KukuAI 主站例外：它的「登录」按钮可能以弹窗打开 passport 登录页。
-        // 一律 Deny 会让用户点登录毫无反应 —— 这里**放行**（弹窗与主窗口
-        // 同属一个 WebView2 数据目录、共享 Cookie 存储，弹窗里登录成功后
-        // 等待循环照样能从 Cookie 读到 BDUSS）。
+        // 弹窗仅对 DeepSeek 官方白名单与 KukuAI 放行，并在远端 AutoClaw 模式下接住回环回调；
+        // 其余弹窗一律拒绝。
         .on_new_window(move |url, _features| {
-            if let Some(region) = monkeycode_region {
-                return if crate::monkeycode_login::allowed(&url, region) {
-                    tauri::webview::NewWindowResponse::Allow
-                } else {
-                    tauri::webview::NewWindowResponse::Deny
-                };
-            }
             if provider == "deepseek-web" && crate::deepseek_login::allowed(&url) {
-                return tauri::webview::NewWindowResponse::Allow;
-            }
-            if provider == "doubaowork" && crate::doubaowork_login::allowed(&url) {
                 return tauri::webview::NewWindowResponse::Allow;
             }
             if provider == "kuku" {
@@ -318,7 +269,7 @@ pub(super) async fn run_embedded_with_proxy(
                 && provider == "autoclaw-intl"
                 && url.scheme() == "http"
                 && url.host_str().is_some_and(is_loopback_host);
-            if (is_login_callback(&url, provider) || remote_autoclaw_callback) && !seen_for_window.swap(true, Ordering::SeqCst) {
+            if remote_autoclaw_callback && !seen_for_window.swap(true, Ordering::SeqCst) {
                 let login_state = state_for_window.clone();
                 let callback_url = url.as_str().to_string();
                 let target = target_for_window.clone();
@@ -455,26 +406,6 @@ pub(super) async fn run_embedded_with_proxy(
                 Err(error) => {
                     eprintln!("[login] {error}");
                 }
-            }
-        }
-        if let Some(region) = monkeycode_region.filter(|_| !monkeycode_submitted) {
-            match crate::monkeycode_login::credentials(&window, region).await {
-                Ok(Some(credentials)) if login_is_current_for(app, login_state, target) => {
-                    monkeycode_submitted = true;
-                    submit_callback(target, login_state, &credentials).await;
-                }
-                Ok(_) => {}
-                Err(error) => eprintln!("[login] {error}"),
-            }
-        }
-        if provider == "doubaowork" && !doubaowork_submitted {
-            match crate::doubaowork_login::cookie(&window).await {
-                Ok(Some(cookie)) if login_is_current_for(app, login_state, target) => {
-                    doubaowork_submitted = true;
-                    submit_callback(target, login_state, &cookie).await;
-                }
-                Ok(_) => {}
-                Err(error) => eprintln!("[login] 豆包工作 Cookie 读取失败：{error}"),
             }
         }
         match poll_once(target, login_state).await {

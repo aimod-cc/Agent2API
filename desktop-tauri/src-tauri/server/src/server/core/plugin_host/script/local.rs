@@ -4,14 +4,18 @@ use super::storage::{Package, PackageSource};
 
 pub(super) async fn package(path: &Path) -> Result<Package, String> {
     let source = path.canonicalize().map_err(|error| format!("本地插件不存在：{error}"))?;
-    let name = source.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    if source.is_file() && (name.ends_with(".tgz") || name.ends_with(".tar.gz")) {
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if source.is_file() && (name.ends_with(".tgz") || name.ends_with(".tar.gz") || name.ends_with(".tar")) {
         let size = std::fs::metadata(&source).map_err(|error| error.to_string())?.len();
         if size > super::packages::MAX_PACKAGE_BYTES as u64 { return Err("本地插件包过大".into()); }
         let bytes = std::fs::read(&source).map_err(|error| error.to_string())?;
         return super::packages::store_archive(bytes, None, Some(PackageSource::Local { path: source.to_string_lossy().into_owned() })).await;
     }
-    if !source.is_dir() { return Err("请选择提供商插件目录或 npm tgz 包".into()); }
+    if !source.is_dir() { return Err("请选择提供商插件目录或 .tgz / .tar.gz / .tar 压缩包".into()); }
     let path = source.clone();
     let archive = tokio::task::spawn_blocking(move || {
         let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());

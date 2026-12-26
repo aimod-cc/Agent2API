@@ -911,6 +911,7 @@ fn frame_failure(error: &Value) -> GatewayError {
             reset_at,
             credential_scope,
             provider_code: failure.code.clone(),
+            account_semantic: None,
         });
     }
     failure.retry_after_secs = error

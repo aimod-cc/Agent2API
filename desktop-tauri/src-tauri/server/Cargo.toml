@@ -59,17 +59,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 # 刻意只有 serde/base64 —— 它要能被第三方插件作者直接依赖，不能拖进网关的
 # 依赖树（见该 crate 的 Cargo.toml 注释）。
 #
-# ── 契约库从插件仓库按 tag 引用 ─────────────────────────────
-# 契约库随插件仓库独立（ProvidersPlugin/Agent2Providers），不再走本地路径。
-# 改协议时：在插件仓库改 → 打新 tag → 更新下面这行。
-#
-# 本地联调（同时改网关与契约库）：在**仓库根**的 `.cargo/config.toml` 里加
-# ```toml
-# [patch."https://github.com/ProvidersPlugin/Agent2Providers"]
-# agent2api-provider-protocol = { path = "../Agent2Providers/crates/provider-protocol" }
-# ```
-# 不要改这一行 —— 那会让干净 clone 的构建依赖某个人的磁盘布局。
-agent2api-provider-protocol = { git = "https://github.com/ProvidersPlugin/Agent2Providers", tag = "v3.4.0" }
+# ── 契约库归主程序维护（本地 workspace 路径）────────────────
+# 不再反向依赖插件仓库，避免改动协议或构建主程序时受插件仓库牵制。
+agent2api-provider-protocol = { path = "../protocol" }
 # LTS 安全补丁；不链接 WASI，不向插件暴露文件、进程或环境变量。
 # `pulley` 供 ARM64 Linux 在老内核或受限容器不支持 `membarrier` 时自动回退解释执行（Issue #767）。
 wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pooling-allocator", "pulley", "runtime", "std"] }

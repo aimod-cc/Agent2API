@@ -7,7 +7,6 @@ import { accountRequest, closeAddModals, describeError, shared, toast } from './
 import { readProxyDraft, type ProxyDraft } from './accounts-proxy-form'
 import {
   formatBatchImportToast,
-  isProviderFirstAccount,
   type BatchImportFailure,
   type BatchImportOutcome,
 } from './add-dynamic-batch'
@@ -153,7 +152,6 @@ export function ZcodeSwitchImportPanel({
       setError(settingsResult.error)
       return
     }
-    const wasFirstAccount = isProviderFirstAccount(provider)
     setImporting(true)
     onBusyChange(true)
     try {
@@ -190,15 +188,6 @@ export function ZcodeSwitchImportPanel({
         if (outcome.failed === 0) {
           onResetSettings()
           closeAddModals()
-          if (wasFirstAccount) {
-            shared().wbModelsFetchModal?.open?.({
-              providerId: provider,
-              custom: false,
-              name: label || provider,
-              autoFetch: true,
-              onRefreshed: () => { void shared().wbModelsPanel?.load?.({ force: true }) },
-            })
-          }
           return
         }
         setFailures(failureList)

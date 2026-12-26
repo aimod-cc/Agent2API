@@ -6,7 +6,7 @@ import { confirmDialog } from '@ui'
 import type { PluginNotes } from './plugins-notes'
 import type { PluginSettingsPaneId } from './plugins-settings'
 import { api, bridge, errorMessage, pluginName, toast } from './plugins-shared'
-import { clampMaxPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall, type UnifiedInstallTab } from './plugins-file-install'
+import { clampMaxPackBytes, clampMaxScriptPackBytes, LEGACY_MAX_PACK_BYTES, usePluginFileInstall, type UnifiedInstallTab } from './plugins-file-install'
 import { pluginOperationNotice, samePackOperation } from '../../../ui-shared/plugins'
 import type { PackSummary, PluginMutation, PluginOperation, PluginUpdate, PluginsPayload, PluginsStorePayload, ReleaseState, StorePlugin } from './plugins-types'
 import { mergePluginsPayloads, readCachedInstalledPlugins, writeCachedInstalledPlugins } from './plugins-cache'
@@ -90,6 +90,7 @@ function PluginsPage(): React.ReactElement {
     [installedPayload, storePayload],
   )
   const [maxPackBytes, setMaxPackBytes] = React.useState(() => clampMaxPackBytes(initialCached?.payload?.maxPackBytes))
+  const [maxScriptPackBytes, setMaxScriptPackBytes] = React.useState(() => clampMaxScriptPackBytes(initialCached?.payload?.maxScriptPackBytes))
   const [error, setError] = React.useState('')
   const [syncError, setSyncError] = React.useState('')
   const [busy, setBusy] = React.useState('')
@@ -284,6 +285,7 @@ function PluginsPage(): React.ReactElement {
         const packsUiChanged = packsSig !== lastPacksSignature.current
         lastPacksSignature.current = packsSig
         setMaxPackBytes(clampMaxPackBytes(next.maxPackBytes))
+        setMaxScriptPackBytes(clampMaxScriptPackBytes(next.maxScriptPackBytes))
         setInstalledPayload(next)
         writeCachedInstalledPlugins(gatewayBaseRef.current, next, rev)
         if (next.scope !== 'installed') {
@@ -494,15 +496,38 @@ function PluginsPage(): React.ReactElement {
       if (path.startsWith('/api/task-plugins/')) {
         throw new Error(t('当前安装位置为「当前电脑」，仅支持本机采集插件；如需安装定时任务插件，请将安装位置切到「远程服务器」'))
       }
+      if (path.startsWith('/api/plugins/scripts/')) {
+        throw new Error(t('当前安装位置为「当前电脑」，仅支持本机采集插件；如需安装脚本插件，请将安装位置切到「远程服务器」'))
+      }
     }
     return api(method, path, body, options)
   }, [remoteMode, installTarget])
+
+  const desktopPickFolder = React.useMemo<((currentPath?: string) => Promise<string | null>) | undefined>(() => {
+    if (remoteMode) return undefined
+    const desktop = (window as unknown as {
+      workbuddyDesktop?: {
+        platform?: string
+        pickFolder?: (defaultDir?: string | null) => Promise<{ canceled?: boolean; path?: string } | null | undefined>
+      }
+    }).workbuddyDesktop
+    if (desktop?.platform === 'web' || typeof desktop?.pickFolder !== 'function') return undefined
+    const pick = desktop.pickFolder
+    return async currentPath => {
+      const result = await pick(currentPath ?? null)
+      if (!result || result.canceled || typeof result.path !== 'string') return null
+      const trimmed = result.path.trim()
+      return trimmed || null
+    }
+  }, [remoteMode])
 
   const fileInstall = usePluginFileInstall({
     request: installRequest,
     t,
     scope: remoteMode ? installTarget : 'server',
     maxPackBytes,
+    maxScriptPackBytes,
+    scriptsAvailable: !(remoteMode && installTarget === 'client') && Boolean(payload?.scripts),
     previewAvailable: (remoteMode && installTarget === 'client') || payload?.supportsPackPreview === true,
     disabled: Boolean(busy) || scriptBusy || batch.running,
     accept,
@@ -1178,6 +1203,8 @@ function PluginsPage(): React.ReactElement {
       locked={locked}
       checking={busy === 'check' || catalog?.checking === true}
       maxPackBytes={maxPackBytes}
+      maxScriptPackBytes={maxScriptPackBytes}
+      onPickLocalFolder={desktopPickFolder}
       fileInstall={fileInstall}
       installTab={installTab}
       installTabRequest={installTabRequest}

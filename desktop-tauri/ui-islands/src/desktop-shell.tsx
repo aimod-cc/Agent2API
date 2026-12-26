@@ -8,6 +8,7 @@ import { BrandLogo } from '../../ui-shared/brand-logo'
 import { CheckinVerificationNotice } from './islands/checkin-verification-notice'
 import { DeepLinkImportDialog } from './islands/deep-link-import-dialog'
 import { TaskCaptchaNotice } from './islands/task-captcha-notice'
+import { TopbarModelTestCapsule } from './islands/topbar-model-test-capsule'
 import { ConnectionBanner } from './connection-banner'
 import { setConnectionRecoveredHandler } from './connection-status'
 import { RemoteCompatBanner, RemoteCompatBlockDialog } from './remote-compat-notice'
@@ -237,6 +238,7 @@ function Frame() {
           </Tooltip> : null}
           <div className='crumb min-w-0'><span className='max-w-[200px] truncate' title={branding.displayName}>{branding.displayName}</span><span className='sep'>/</span><span className='cur' id='crumb-page'>{label}</span></div>
           <div className='spacer' />
+          <TopbarModelTestCapsule />
           <div className='topbar-actions' id='topbar-status' title={title}><TopbarStatus /></div>
           <div id='page-refresh-actions' />
         </PageHeader>

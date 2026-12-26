@@ -8,9 +8,11 @@ import { createRoot } from 'react-dom/client'
 import { t } from '../i18n'
 import {
   Badge, Button, Card, Checkbox, Empty, Label, ResponsiveSheet, SearchInput,
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table,
-  Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, cn,
+  Table, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, cn, useMediaQuery,
 } from '@ui'
+import {
+  AccountsStatusLimitFilters, AccountsToolbarMeasureProbe, useAccountsToolbarCompact,
+} from './accounts-toolbar-filters'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { TableFooter, useClientPaging } from './table-shell'
 import { useAccountsList } from './accounts-list-hook'
@@ -548,18 +550,34 @@ function AccountsPage() {
       detailFailed={accountList.detailErrorIds.has(account.id)} onRetryDetail={retrySingleDetail} />
   }
 
-  const statusFilterOptions = [
-    { value: 'all', label: t('状态：全部（{n}）', { n: counts.enabledAll ?? 0 }) },
-    { value: 'enabled', label: t('状态：启用（{n}）', { n: counts.enabled ?? 0 }) },
-    { value: 'disabled', label: t('状态：禁用（{n}）', { n: counts.disabled ?? 0 }) },
-  ]
-  const currentStatusLabel = statusFilterOptions.find(item => item.value === store.filter.enabled)?.label || statusFilterOptions[0].label
-  const limitFilterOptions = [
-    { value: 'all', label: t('限额：全部（{n}）', { n: counts.limitAll ?? 0 }) },
-    { value: 'normal', label: t('限额：正常（{n}）', { n: counts.normal ?? 0 }) },
-    { value: 'limited', label: t('限额：已限流（{n}）', { n: counts.limited ?? 0 }) },
-  ]
-  const currentLimitLabel = limitFilterOptions.find(item => item.value === store.filter.limit)?.label || limitFilterOptions[0].label
+  const toolbarRef = React.useRef<HTMLDivElement | null>(null)
+  const probeStatusRef = React.useRef<HTMLDivElement | null>(null)
+  const probeLimitRef = React.useRef<HTMLDivElement | null>(null)
+  const narrowToolbar = useMediaQuery('(max-width: 767px)')
+  const currentGroupLabel = groupFilterOptions.find(item => item.value === store.filter.group)?.label || t('全部分组')
+  const currentProviderLabel = providerOptions.find(item => item.value === store.filter.provider)?.label || t('全部提供商')
+  const toolbarMeasureKey = [
+    counts.enabledAll ?? 0,
+    counts.enabled ?? 0,
+    counts.disabled ?? 0,
+    counts.limitAll ?? 0,
+    counts.normal ?? 0,
+    counts.limited ?? 0,
+    currentGroupLabel,
+    currentProviderLabel,
+    store.filter.enabled,
+    store.listBusy ? 1 : 0,
+    startingAllUsage ? 1 : 0,
+    anyUsageInflight ? 1 : 0,
+  ].join('|')
+  const compactFilters = useAccountsToolbarCompact({
+    toolbarRef,
+    probeStatusRef,
+    probeLimitRef,
+    narrow: narrowToolbar,
+    hasCustomGroups,
+    measureKey: toolbarMeasureKey,
+  })
 
   return (
     <>
@@ -573,7 +591,7 @@ function AccountsPage() {
       ) : null}
       <Card render={<section />} className='panel account-table'>
         <DesktopLaunchRecovery />
-        <div className='toolbar acct-toolbar'>
+        <div ref={toolbarRef} className='toolbar acct-toolbar'>
           {/* 窄屏「筛选」入口：只在 ≤767px 显示（桌面由 CSS 隐藏）。
               按钮上的角标是当前生效的筛选条数 —— 筛选条件收进抽屉后，
               列表被收窄这件事必须仍然可见，否则用户会以为账号丢了。 */}
@@ -584,19 +602,19 @@ function AccountsPage() {
             {activeFilterCount > 0 ? <Badge variant='brand' shape='tag' className='acct-filter-badge'>{activeFilterCount}</Badge> : null}
           </Button>
 
-          {/* 筛选值受控，切换布局不会改变条件；桌面端控件自解释以保持笔记本小屏单行展示，
-              ≤767px 抽屉内仍保留字段标签便于纵向阅读。 */}
+          {/* 筛选值受控，切换布局不会改变条件；桌面端空间充足时平铺分段按钮、不足时同时收起为下拉框，
+              ≤767px 抽屉内仍保留字段标签和平铺分段按钮便于点按。 */}
           <ResponsiveSheet open={filterOpen} onOpenChange={setFilterOpen} title={t('筛选')}
             inlineClassName='contents' bodyClassName='acct-filter-body'
             actions={<Button variant='ghost' size='sm' disabled={activeFilterCount === 0} onClick={() => clearFilter()}>{t('清空')}</Button>}>
           {hasCustomGroups ? (
-            <div className='group' data-custom-group='1'>
+            <div className='group min-[768px]:shrink-0' data-custom-group='1'>
               <span className='label min-[768px]:hidden'>{t('分组')}</span>
               <SearchableSelect
                 value={store.filter.group}
                 options={groupFilterOptions}
                 onValueChange={setGroupFilter}
-                displayValue={groupFilterOptions.find(item => item.value === store.filter.group)?.label || t('全部分组')}
+                displayValue={currentGroupLabel}
                 searchPlaceholder={t('搜索分组…')}
                 emptyHint={t('没有匹配的分组')}
                 className='max-w-none min-w-0 w-full min-[768px]:max-w-[156px] min-[768px]:min-w-[104px] min-[768px]:w-auto'
@@ -605,13 +623,13 @@ function AccountsPage() {
             </div>
           ) : null}
 
-          <div className='group' data-provider-group='1'>
+          <div className='group min-[768px]:shrink-0' data-provider-group='1'>
             <span className='label min-[768px]:hidden'>{t('提供商')}</span>
             <SearchableSelect
               value={store.filter.provider}
               options={providerOptions}
               onValueChange={setProviderFilter}
-              displayValue={providerOptions.find(item => item.value === store.filter.provider)?.label || t('全部提供商')}
+              displayValue={currentProviderLabel}
               searchPlaceholder={t('搜索提供商…')}
               emptyHint={t('没有匹配的选项')}
               className='max-w-none min-w-0 w-full min-[768px]:max-w-[180px] min-[768px]:min-w-[132px] min-[768px]:w-auto'
@@ -630,43 +648,15 @@ function AccountsPage() {
             />
           </div>
 
-          <div className='group'>
-            <span className='label min-[768px]:hidden'>{t('状态')}</span>
-            <Select value={store.filter.enabled} onValueChange={value => value && setSegmentFilter('enabled', String(value))}>
-              <SelectTrigger className='w-full min-[768px]:w-auto min-[768px]:min-w-[116px]' aria-label={t('启用状态')}>
-                <SelectValue>{currentStatusLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {statusFilterOptions.map(option => (
-                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className='group'>
-            <span className='label min-[768px]:hidden'>{t('限额')}</span>
-            <Select
-              value={store.filter.limit}
-              disabled={store.filter.enabled === 'disabled'}
-              onValueChange={value => value && setSegmentFilter('limit', String(value))}
-            >
-              <SelectTrigger className='w-full min-[768px]:w-auto min-[768px]:min-w-[116px]' aria-label={t('限额状态')}>
-                <SelectValue>{currentLimitLabel}</SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                {limitFilterOptions.map(option => (
-                  <SelectItem
-                    key={option.value}
-                    value={option.value}
-                    disabled={option.value !== 'all' && store.filter.enabled === 'disabled'}
-                  >
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <AccountsStatusLimitFilters
+            compact={compactFilters}
+            narrow={narrowToolbar}
+            enabled={store.filter.enabled}
+            limit={store.filter.limit}
+            counts={counts}
+            onEnabledChange={value => setSegmentFilter('enabled', value)}
+            onLimitChange={value => setSegmentFilter('limit', value)}
+          />
           </ResponsiveSheet>
 
           <div className='actions'>
@@ -705,6 +695,12 @@ function AccountsPage() {
             />
           </div>
         </div>
+        <AccountsToolbarMeasureProbe
+          narrow={narrowToolbar}
+          counts={counts}
+          statusRef={probeStatusRef}
+          limitRef={probeLimitRef}
+        />
 
         <AccountWarmupBanner />
 

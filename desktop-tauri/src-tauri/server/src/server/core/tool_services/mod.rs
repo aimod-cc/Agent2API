@@ -386,7 +386,7 @@ impl ToolConfig {
         if self.selection.search.is_empty() {
             self.selection.search = Selection::default().search;
         }
-        if !is_fetch_provider(&self.selection.fetch) {
+        if self.selection.fetch.trim().is_empty() {
             self.selection.fetch = "tavily".into();
         }
         self.max_global_sources = if self.max_global_sources == 0 {
@@ -586,10 +586,15 @@ pub fn list_services(protocol: Option<&str>) -> Vec<Value> {
     rows
 }
 
-/* ─── 搜索提供商 ───────────────────────────────────────────── */
+/* ─── 搜索与抓取提供商 ─────────────────────────────────────── */
+
+/// 所有已知的工具服务上游提供商（含 API Key 型与任意支持搜索或抓取的账号型插件）
+pub fn is_known_provider(value: &str) -> bool {
+    API_KEY_PROVIDERS.contains(&value) || is_account_provider(value)
+}
 
 pub fn is_search_provider(value: &str) -> bool {
-    API_KEY_PROVIDERS.contains(&value) || is_account_provider(value)
+    API_KEY_PROVIDERS.contains(&value) || is_account_search_provider(value)
 }
 
 pub fn is_account_provider(value: &str) -> bool {
@@ -599,8 +604,25 @@ pub fn is_account_provider(value: &str) -> bool {
                 .is_some_and(|adapter| adapter.web_search_capability().is_some()))
 }
 
+pub fn is_account_search_provider(value: &str) -> bool {
+    !API_KEY_PROVIDERS.contains(&value)
+        && match crate::server::core::plugin_host::lookup(value)
+            .and_then(|adapter| adapter.web_search_capability())
+        {
+            Some(cap) => cap.supports_search,
+            None => BUILTIN_ACCOUNT_PROVIDERS.contains(&value),
+        }
+}
+
+pub fn is_account_fetch_provider(value: &str) -> bool {
+    !API_KEY_PROVIDERS.contains(&value)
+        && crate::server::core::plugin_host::lookup(value)
+            .and_then(|adapter| adapter.web_search_capability())
+            .is_some_and(|cap| cap.supports_fetch)
+}
+
 pub fn is_fetch_provider(value: &str) -> bool {
-    API_KEY_PROVIDERS.contains(&value)
+    API_KEY_PROVIDERS.contains(&value) || is_account_fetch_provider(value)
 }
 
 pub fn provider_display_name(provider: &str) -> String {
@@ -688,7 +710,7 @@ pub fn update_provider(
     keys: Option<Vec<ProviderKeyUpdate>>,
     max_results: Option<Option<usize>>,
 ) -> Result<Value, String> {
-    if !is_search_provider(provider) {
+    if !is_known_provider(provider) {
         return Err("未知的搜索提供商".into());
     }
     let validated_max_results = validate_provider_max_results(provider, max_results)?;

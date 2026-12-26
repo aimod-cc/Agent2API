@@ -64,8 +64,12 @@ pub(crate) enum RecoveryAction {
     LogOnly,
     /// 原地调用 `ICoreWebView2::Reload()` 恢复。
     Reload,
-    /// 销毁并重建主窗口；`suggest_compatibility` 为 true 时一并提示可关闭硬件加速。
-    Rebuild { suggest_compatibility: bool },
+    /// 销毁并重建主窗口；`suggest_compatibility` 为 true 时一并提示可关闭硬件加速；
+    /// `clear_gpu_cache` 为 true 时在旧进程退出后顺手清理 WebView2 GPU 着色器缓存。
+    Rebuild {
+        suggest_compatibility: bool,
+        clear_gpu_cache: bool,
+    },
     /// 窗口期内已达到自动恢复上限，停止自动循环，等待用户手动重置或切换兼容模式。
     RateLimited { suggest_compatibility: bool },
 }
@@ -148,10 +152,14 @@ impl RecoveryTracker {
                 suggest_compatibility,
             };
         }
+        // GPU 崩溃或当前滑动窗口内的最后一次自动重建配额，顺手清理 GPU 着色器缓存以破除坏缓存死循环。
+        let clear_gpu_cache =
+            suggest_compatibility || self.rebuilds.len() + 1 >= MAX_AUTO_REBUILDS_PER_WINDOW;
         self.rebuilds.push_back(now);
         self.last_rebuild = Some(now);
         RecoveryAction::Rebuild {
             suggest_compatibility,
+            clear_gpu_cache,
         }
     }
 
@@ -159,6 +167,15 @@ impl RecoveryTracker {
     fn try_escalate_rebuild(&mut self, now: Instant) -> RecoveryAction {
         Self::prune(&mut self.rebuilds, now);
         self.try_rebuild(now, false)
+    }
+
+    fn reset(&mut self) {
+        self.reloads.clear();
+        self.rebuilds.clear();
+        self.gpu_failures.clear();
+        self.last_reload = None;
+        self.last_rebuild = None;
+        self.last_gpu_rebuild = None;
     }
 }
 
@@ -182,6 +199,15 @@ pub(crate) async fn wait_browser_process_exit(app: &AppHandle, pid: u32, timeout
     win::wait_browser_process_exit(app, pid, timeout).await;
     #[cfg(not(target_os = "windows"))]
     let _ = (app, pid, timeout);
+}
+
+/// 手动重置界面或从熔断恢复成功后，清空自动恢复计数窗口，重新进入正常监控。
+pub(crate) fn reset_tracker() {
+    #[cfg(target_os = "windows")]
+    {
+        let mut guard = tracker().lock().unwrap_or_else(|e| e.into_inner());
+        guard.reset();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -252,7 +278,7 @@ mod win {
             let app_failed = app_handle.clone();
             let process_failed_handler = ProcessFailedEventHandler::create(Box::new(
                 move |sender, args| {
-                    handle_process_failed(&app_failed, generation, browser_pid, sender, args);
+                    handle_process_failed(&app_failed, generation, sender, args);
                     Ok(())
                 },
             ));
@@ -324,7 +350,6 @@ mod win {
     fn handle_process_failed(
         app: &AppHandle,
         generation: u64,
-        browser_pid: u32,
         sender: Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2>,
         args: Option<ICoreWebView2ProcessFailedEventArgs>,
     ) {
@@ -343,10 +368,9 @@ mod win {
         let detail = describe_failure_args(raw_kind, args.as_ref());
         let failure_kind = classify_kind(raw_kind);
 
-        if failure_kind == FailureKind::BrowserProcessExited && browser_pid != 0 {
-            state.window.clear_webview_browser_pid_if(browser_pid);
-            state.window.notify_browser_exited();
-        }
+        // 注意：此处不提前清空 `webview_browser_pid` 或唤醒 `browser_exited`。
+        // `ProcessFailed(BrowserProcessExited)` 往往早于真正的进程退出释放文件锁几百毫秒到达；
+        // 统一交由 `ICoreWebView2Environment5::BrowserProcessExited` 与 Win32 句柄等待确认旧进程彻底退出。
 
         if state.window.is_rebuilding() {
             crate::server::logging::log(
@@ -387,19 +411,38 @@ mod win {
                         let mut guard = tracker().lock().unwrap_or_else(|e| e.into_inner());
                         guard.try_escalate_rebuild(Instant::now())
                     };
-                    if matches!(escalated, RecoveryAction::Rebuild { .. }) {
-                        crate::rebuild_main_window(
-                            app,
-                            should_show,
-                            "WebView2 渲染异常且重载失败",
-                            true,
-                            false,
-                        );
+                    match escalated {
+                        RecoveryAction::Rebuild {
+                            clear_gpu_cache, ..
+                        } => {
+                            crate::rebuild_main_window(
+                                app,
+                                crate::RebuildOptions {
+                                    show_on_ready: should_show,
+                                    reason: "WebView2 渲染异常且重载失败",
+                                    wait_browser_exit: true,
+                                    notify_on_failure: false,
+                                    clear_gpu_cache,
+                                    reset_recovery_state: false,
+                                },
+                            );
+                        }
+                        RecoveryAction::RateLimited {
+                            suggest_compatibility,
+                        } => {
+                            crate::webview_circuit_breaker::on_circuit_broken(
+                                app,
+                                &detail,
+                                suggest_compatibility,
+                            );
+                        }
+                        RecoveryAction::LogOnly | RecoveryAction::Reload => {}
                     }
                 }
             }
             RecoveryAction::Rebuild {
                 suggest_compatibility,
+                clear_gpu_cache,
             } => {
                 let hint = if suggest_compatibility {
                     "（若在远程桌面或多显示环境下反复出现，建议从托盘选择「以兼容模式重启」或在设置中关闭硬件加速）"
@@ -410,26 +453,25 @@ mod win {
                     "[WebView]",
                     &format!("⚠️ 检测到 WebView2 进程失联，正在自动重建主窗口{hint}: {detail}"),
                 );
-                let wait_exit = failure_kind != FailureKind::BrowserProcessExited;
                 crate::rebuild_main_window(
                     app,
-                    should_show,
-                    &format!("WebView2 自动恢复（{}）", kind_label(raw_kind)),
-                    wait_exit,
-                    false,
+                    crate::RebuildOptions {
+                        show_on_ready: should_show,
+                        reason: &format!("WebView2 自动恢复（{}）", kind_label(raw_kind)),
+                        wait_browser_exit: true,
+                        notify_on_failure: false,
+                        clear_gpu_cache,
+                        reset_recovery_state: false,
+                    },
                 );
             }
             RecoveryAction::RateLimited {
                 suggest_compatibility,
             } => {
-                let suggestion = if suggest_compatibility {
-                    "请从托盘选择「以兼容模式重启」（关闭 GPU 硬件加速）或点击「重置界面」"
-                } else {
-                    "已暂停自动重建以避免循环，请从托盘点击「重置界面」或选择「以兼容模式重启」"
-                };
-                crate::server::logging::log(
-                    "[WebView]",
-                    &format!("❌ WebView2 短时间内多次异常（{detail}）；{suggestion}"),
+                crate::webview_circuit_breaker::on_circuit_broken(
+                    app,
+                    &detail,
+                    suggest_compatibility,
                 );
             }
         }
@@ -466,10 +508,14 @@ mod win {
                 if app_bg.get_webview_window(crate::MAIN_WINDOW_LABEL).is_some() {
                     crate::rebuild_main_window(
                         &app_bg,
-                        false,
-                        "WebView2 Evergreen 运行时已更新（后台无感切换）",
-                        true,
-                        false,
+                        crate::RebuildOptions {
+                            show_on_ready: false,
+                            reason: "WebView2 Evergreen 运行时已更新（后台无感切换）",
+                            wait_browser_exit: true,
+                            notify_on_failure: false,
+                            clear_gpu_cache: false,
+                            reset_recovery_state: false,
+                        },
                     );
                 }
             });
@@ -637,24 +683,26 @@ mod tests {
             ),
             RecoveryAction::Reload
         );
-        // 第三次升级为重建窗口
+        // 第三次升级为重建窗口（窗口期内第 1 次自动重建，暂不清 GPU 缓存）
         assert_eq!(
             tracker.decide(
                 FailureKind::RenderProcessExited,
                 start + Duration::from_secs(8)
             ),
             RecoveryAction::Rebuild {
-                suggest_compatibility: false
+                suggest_compatibility: false,
+                clear_gpu_cache: false,
             }
         );
-        // 连续达到自动重建上限后熔断
+        // 第 2 次自动重建仍快速恢复；第 3 次（熔断前最后一次兜底）自动清理 GPU 缓存
         assert_eq!(
             tracker.decide(
                 FailureKind::BrowserProcessExited,
                 start + Duration::from_secs(11)
             ),
             RecoveryAction::Rebuild {
-                suggest_compatibility: false
+                suggest_compatibility: false,
+                clear_gpu_cache: false,
             }
         );
         assert_eq!(
@@ -663,7 +711,8 @@ mod tests {
                 start + Duration::from_secs(14)
             ),
             RecoveryAction::Rebuild {
-                suggest_compatibility: false
+                suggest_compatibility: false,
+                clear_gpu_cache: true,
             }
         );
         assert_eq!(
@@ -675,6 +724,18 @@ mod tests {
                 suggest_compatibility: false
             }
         );
+        // 手动重置恢复后立刻清空计数窗口
+        tracker.reset();
+        assert_eq!(
+            tracker.decide(
+                FailureKind::BrowserProcessExited,
+                start + Duration::from_secs(18)
+            ),
+            RecoveryAction::Rebuild {
+                suggest_compatibility: false,
+                clear_gpu_cache: false,
+            }
+        );
         // 超过滑动窗口后自动恢复配额
         assert_eq!(
             tracker.decide(
@@ -682,7 +743,8 @@ mod tests {
                 start + RECOVERY_WINDOW + Duration::from_secs(20)
             ),
             RecoveryAction::Rebuild {
-                suggest_compatibility: false
+                suggest_compatibility: false,
+                clear_gpu_cache: false,
             }
         );
     }
@@ -702,7 +764,8 @@ mod tests {
                 start + Duration::from_secs(5)
             ),
             RecoveryAction::Rebuild {
-                suggest_compatibility: true
+                suggest_compatibility: true,
+                clear_gpu_cache: true,
             }
         );
         // GPU 重建冷却期内不反复折腾窗口
@@ -720,7 +783,8 @@ mod tests {
                 start + Duration::from_secs(26)
             ),
             RecoveryAction::Rebuild {
-                suggest_compatibility: true
+                suggest_compatibility: true,
+                clear_gpu_cache: true,
             }
         );
     }

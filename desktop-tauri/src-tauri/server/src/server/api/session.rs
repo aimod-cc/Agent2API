@@ -468,13 +468,17 @@ async fn read_login_methods(
                 return Err(GatewayError::with_status(502, "插件凭据文件声明无效"));
             }
         }
+        let has_desktop_credentials =
+            crate::server::core::plugin_host::wasm::has_desktop_credentials_capability(
+                adapter.provider_id(),
+            );
         if method.local_only && method.browser_mode.as_deref() == Some("none")
-            && crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "desktop.credentials.v1") {
+            && has_desktop_credentials {
             method.kind = LoginMethodType::Desktop;
         }
         if matches!(method.kind, LoginMethodType::Desktop) && (!method.local_only || method.browser_mode.as_deref() != Some("none")
             || method.manual_callback || !method.prompts.is_empty()
-            || !crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "desktop.credentials.v1")) {
+            || !has_desktop_credentials) {
             return Err(GatewayError::with_status(502, "插件本机导入契约无效"));
         }
         if method.local_only && matches!(method.kind, LoginMethodType::Api) {
@@ -821,6 +825,15 @@ async fn start_plugin_web_login(
     if (start.url.is_empty() || local_only) && start.poll_interval_ms == 0 {
         start.poll_interval_ms = 1_000;
     }
+    let webview_capture = method_index.and_then(|index| {
+        crate::server::core::plugin_host::wasm::webview_capture_rule(&provider, index)
+    });
+    if let (Some(rule), false) = (&webview_capture, start.url.is_empty()) {
+        if !rule.allows_start_url(&start.url) {
+            let _ = adapter.login_cancel_async(&start.flow).await;
+            return management_error(502, "插件返回的网页登录地址不在声明的目标来源或允许域名内");
+        }
+    }
     // 版本标签只有 WorkBuddy 系有意义（`workbuddy` → cn / `workbuddy-intl` → intl），
     // 别家传空串。判据按 provider id 反查地区，不猜 —— 猜错会让国际版账号
     // 的登录完成摘要显示成国内版。
@@ -867,6 +880,11 @@ async fn start_plugin_web_login(
     let mut response = login_start_response(&start, &provider, edition, manual_callback, callback_input);
     if let Some(index) = method_index { response["methodIndex"] = json!(index); }
     if method_index.is_some() { response["localOnly"] = json!(local_only); }
+    if let Some(rule) = &webview_capture {
+        if let Ok(value) = serde_json::to_value(rule) {
+            response["webviewCapture"] = value;
+        }
+    }
     crate::server::core::plugin_host::script::decorate_login(&provider, &start.flow, &mut response);
     // 所有返回字段均来自已校验的元数据与 LoginStart，不把 options / inputs 回显。
     ok_json(response)

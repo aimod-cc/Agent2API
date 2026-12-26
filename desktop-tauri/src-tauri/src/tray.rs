@@ -139,7 +139,24 @@ pub(crate) fn refresh_menu(app: &AppHandle) -> tauri::Result<()> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return Ok(());
     };
-    tray.set_menu(Some(build_menu(app, native_ui::current())?))
+    tray.set_menu(Some(build_menu(app, native_ui::current())?))?;
+    sync_tooltip(app);
+    Ok(())
+}
+
+/// 根据当前是否处于 WebView2 熔断待恢复态更新托盘悬停提示文字。
+pub(crate) fn sync_tooltip(app: &AppHandle) {
+    let tooltip = if app.state::<AppState>().window.is_webview_circuit_broken() {
+        native_ui::tray_tooltip_circuit_broken(crate::app_title())
+    } else {
+        crate::app_title().to_string()
+    };
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+    });
 }
 
 /// 在 macOS 上基于默认应用菜单替换末尾的原生 Quit（Cmd+Q）为自定义菜单项：
@@ -291,6 +308,10 @@ pub fn show_main_window(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.window.is_rebuilding() {
         state.window.request_rebuild_show();
+        return;
+    }
+    if state.window.is_webview_circuit_broken() {
+        crate::recover_main_window_from_circuit_breaker(app, "用户从托盘唤起以恢复熔断窗口");
         return;
     }
     if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) {

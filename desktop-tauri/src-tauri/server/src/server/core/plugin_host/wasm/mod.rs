@@ -21,6 +21,8 @@ mod doubao_upload;
 mod doubao_turn;
 mod deepseek_pow;
 mod monkeycode_cap;
+mod pow;
+pub(crate) mod webview_capture;
 pub(crate) mod codearts_login;
 mod client_device;
 mod doubao_rewards;
@@ -150,7 +152,10 @@ pub(crate) fn contract() -> serde_json::Value {
             "browserModes": ["external"], "captcha": { "engine": "aliyun", "protocol": "v2" },
             "input": "current_trusted_call_once", "lifetime": "login_task" },
         "sms": { "capability": "login.sms.v1", "methods": ["login.sms.send", "login.sms.verify"],
-            "transport": "admin.action", "state": "host_owned_opaque_ticket", "sendStatus": ["sent", "captcha"] } })
+            "transport": "admin.action", "state": "host_owned_opaque_ticket", "sendStatus": ["sent", "captcha"] },
+        "pow": pow::contract(),
+        "webviewCapture": webview_capture::contract(),
+        "desktopCredentials": desktop_credentials::declarative::contract() })
 }
 
 pub(crate) fn forget(provider: &str) {
@@ -165,6 +170,35 @@ pub fn owns(provider: &str) -> bool {
 pub(crate) fn has_capability(provider: &str, capability: &str) -> bool {
     super::host_for_provider(provider).and_then(|host| host.options.wasm.clone())
         .is_some_and(|options| options.allows(capability))
+}
+
+pub(crate) fn has_desktop_credentials_capability(provider: &str) -> bool {
+    has_capability(provider, "desktop.credentials.v1")
+        || has_capability(provider, desktop_credentials::declarative::CAPABILITY)
+}
+
+pub(crate) fn webview_capture_rule(provider: &str, method: u64) -> Option<webview_capture::CaptureRule> {
+    let options = super::host_for_provider(provider)?.options.wasm.clone()?;
+    if !options.allows(webview_capture::CAPABILITY) {
+        return None;
+    }
+    options.manifest.webview_capture.as_ref()?.rule_for_method(method).cloned()
+}
+
+pub(crate) fn uses_legacy_loopback_profile(provider: &str, legacy_profile_ids: &[&str]) -> bool {
+    let Some(host) = super::host_for_provider(provider) else {
+        return true;
+    };
+    let Some(options) = host.options.wasm.as_ref() else {
+        return true;
+    };
+    let Some(declaration) = options.manifest.managed_login.as_ref() else {
+        return true;
+    };
+    declaration
+        .loopback_profiles
+        .iter()
+        .any(|id| legacy_profile_ids.contains(&id.as_str()))
 }
 
 pub(crate) fn claim_verification_providers() -> Vec<String> {

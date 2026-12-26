@@ -50,7 +50,7 @@ export const CHECKIN_SECTION_OPTIONS = [
   { value: 'benefits', label: '福利与任务' },
 ] as const
 
-export type BenefitKind = 'all' | 'onboarding' | 'activity' | 'growth'
+export type BenefitKind = 'all' | 'partner' | 'onboarding' | 'activity' | 'growth'
 
 export type OnboardingSettlement = {
   at: number

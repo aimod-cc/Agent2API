@@ -112,6 +112,7 @@ impl Context {
                 Ok(result)
             }
             "credential.kiro.external.refresh" => super::external_refresh::invoke(self, &params).await,
+            "crypto.pow.solve" => super::pow::solve(self, &params).await,
             "crypto.deepseek.pow.solve" => super::deepseek_pow::solve(self, &params).await,
             "crypto.monkeycode.cap.solve" => super::monkeycode_cap::solve(self, &params).await,
             "resource.cookie-file.take" => {

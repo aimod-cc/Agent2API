@@ -175,6 +175,9 @@ pub fn account_usability(account: &Value, keys: &CooldownKeys<'_>, now: i64) -> 
     if matches!(account.get("enabled"), Some(Value::Bool(false))) {
         return AccountUsability { usable: false, reason: Some("disabled") };
     }
+    if matches!(account.get("needsRelogin"), Some(Value::Bool(true))) {
+        return AccountUsability { usable: false, reason: Some("needs-relogin") };
+    }
     if is_rate_limited(account, keys, now) {
         return AccountUsability { usable: false, reason: Some("rate-limited") };
     }
@@ -686,6 +689,10 @@ pub fn plan_route(
         }
         if matches!(account.get("enabled"), Some(Value::Bool(false))) {
             blocked.push(entry("disabled", "已禁用，不参与转发".to_string()));
+            continue;
+        }
+        if matches!(account.get("needsRelogin"), Some(Value::Bool(true))) {
+            blocked.push(entry("no-credentials", "登录凭证已失效，重新登录后才能接请求".to_string()));
             continue;
         }
         if meta.limiter_blocked.contains(&candidate_id) {
@@ -1469,6 +1476,51 @@ mod tests {
         assert_eq!(plan.blocked[0].state, "limiter");
         assert!(plan.blocked[0].reason.contains("限制时段"), "{}", plan.blocked[0].reason);
         assert_eq!(plan.blocked[0].reset_at, 1_700_003_600_000);
+    }
+
+    #[test]
+    fn needs_relogin_account_is_blocked_from_routing_and_priority_pick() {
+        let mut relogin = account("wb-bad", "workbuddy", 1);
+        relogin["needsRelogin"] = json!(true);
+        relogin["enabled"] = json!(true);
+        let mut healthy = account("wb-ok", "workbuddy", 2);
+        healthy["enabled"] = json!(true);
+        let accounts = vec![relogin.clone(), healthy.clone()];
+        let keys = CooldownKeys::new("deepseek-v3");
+        let counts: HashMap<String, usize> = HashMap::new();
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        let usability = account_usability(&relogin, &keys, 1_700_000_000_000);
+        assert!(!usability.usable);
+        assert_eq!(usability.reason, Some("needs-relogin"));
+
+        let picked = pick_account_by_priority(&accounts, &keys, &counts, &[], 1_700_000_000_000)
+            .expect("应跳过需重登账号并选中健康账号");
+        assert_eq!(account_id(&picked), Some("wb-ok"));
+
+        let meta = PlanMeta {
+            strategy: RouteStrategy::Order,
+            sunk: &empty_numbers,
+            resting: &empty_numbers,
+            open: &empty_ids,
+            limiter_blocked: &empty_ids,
+            limiter_reasons: None,
+            limiter_deprioritized: None,
+            cursor: None,
+            provider_cursors: None,
+            sticky_account: Some("wb-bad"),
+            sticky_beats_order: true,
+            rpm_used: None,
+        };
+        let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
+        assert_eq!(plan.ordered.len(), 1);
+        assert_eq!(plan.ordered[0].id, "wb-ok");
+        assert!(!plan.sticky_hit);
+        assert_eq!(plan.blocked.len(), 1);
+        assert_eq!(plan.blocked[0].id, "wb-bad");
+        assert_eq!(plan.blocked[0].state, "no-credentials");
+        assert!(plan.blocked[0].reason.contains("重新登录"));
     }
 }
 

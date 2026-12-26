@@ -274,6 +274,13 @@ async fn a_transient_failure_can_retry_and_then_succeed() {
     let snapshot = telemetry.snapshot();
     assert_eq!(snapshot.attempts_detail[0].retries.len(), 1);
     assert_eq!(snapshot.attempts_detail[0].retries[0].status, Some(503));
+    assert!(
+        snapshot.attempts_detail[0].retries[0]
+            .error
+            .as_deref()
+            .is_some_and(|text| !text.is_empty()),
+        "retry event should capture upstream error detail"
+    );
 }
 
 #[tokio::test]

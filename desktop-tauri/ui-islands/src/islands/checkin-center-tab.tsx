@@ -21,7 +21,13 @@ import { TableFooter, useClientPaging } from './table-shell'
 import { t } from '../i18n'
 import { growthTaskCompleted, growthTaskRunnable } from '../../../ui-shared/checkin'
 import { accountCheckinStatus } from '../../../ui-shared/checkin-result'
+import {
+  extractPartnerCampaignId,
+  partnerProviderId,
+} from '../../../ui-shared/checkin-voucher'
 import { CheckinPluginTasks } from './checkin-plugin-tasks'
+import { PartnerRailLogo } from './checkin-partner-voucher'
+import { consumePartnerFocus, useVoucherStore } from './checkin-voucher-store'
 
 /**
  * 「签到中心」标签页：总览卡 + 每日签到 + 福利与任务（新手福利、限时活动、体验套餐、成长任务）。
@@ -106,11 +112,13 @@ function MetricCell({ label, value, unit, foot, onClick }: {
 }
 
 export function CheckinStats({ center }: { center: CheckinCenter }): React.ReactElement | null {
+  const { items: partnerItems } = useVoucherStore()
   const { daily, extras } = center
   const hasAnything = daily.providers.length > 0 || daily.outOfScope.length > 0
     || extras.onboarding.length > 0 || extras.plans.length > 0 || extras.growth.length > 0
     || (extras.campaigns?.length ?? 0) > 0
     || (center.pluginTasks?.length ?? 0) > 0
+    || partnerItems.length > 0
   if (!hasAnything) return null
   const auto = center.auto
   const outCount = daily.outOfScope.reduce((sum, item) => sum + item.count, 0)
@@ -140,7 +148,13 @@ export function CheckinStats({ center }: { center: CheckinCenter }): React.React
   const benefitTasks = (center.pluginTasks ?? []).filter(
     row => row.category === 'rewards' || row.category === 'growth',
   ).length
+  const partnerUnclaimed = partnerItems.filter(item => !item.claimed?.code).length
   const benefitFootParts: string[] = []
+  if (partnerItems.length > 0) {
+    benefitFootParts.push(partnerUnclaimed > 0
+      ? partnerUnclaimed > 1 ? t('合作福利 {n} 项可领', { n: partnerUnclaimed }) : t('合作福利可领')
+      : t('合作福利已领'))
+  }
   if (onboardingPending > 0) benefitFootParts.push(t('新手待领 {n} 项', { n: onboardingPending }))
   else if (extras.onboarding.length > 0) benefitFootParts.push(t('新手 {n}', { n: extras.onboarding.length }))
   if (activityCount > 0) benefitFootParts.push(t('活动 {n}', { n: activityCount }))
@@ -173,8 +187,18 @@ export function CheckinStats({ center }: { center: CheckinCenter }): React.React
         label={t('福利与任务')}
         value={benefitAccounts > 0
           ? benefitAccounts
-          : benefitTasks > 0 ? benefitTasks : <span className='ck-pending'>{t('无')}</span>}
-        unit={benefitAccounts > 0 ? t('个账号') : benefitTasks > 0 ? t('项任务') : undefined}
+          : benefitTasks > 0
+            ? benefitTasks
+            : partnerItems.length > 0
+              ? partnerItems.length
+              : <span className='ck-pending'>{t('无')}</span>}
+        unit={benefitAccounts > 0
+          ? t('个账号')
+          : benefitTasks > 0
+            ? t('项任务')
+            : partnerItems.length > 0
+              ? t('项福利')
+              : undefined}
         foot={benefitFootParts.length > 0 ? benefitFootParts.join(' · ') : t('暂无可用的福利与任务')}
         onClick={() => goTab('benefits')}
       />
@@ -198,6 +222,7 @@ function providerLabel(id: string): string {
 }
 
 export function CenterTab({ center }: { center: CheckinCenter }): React.ReactElement {
+  const { items: partnerItems } = useVoucherStore()
   const { daily, extras } = center
   const section = store.centerSection
   const runningAll = store.runningAll || center.auto?.running === true
@@ -215,6 +240,27 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
     daily: '', benefits: '',
   })
   const [benefitKind, setBenefitKind] = React.useState<BenefitKind>('all')
+  React.useEffect(() => {
+    const applyPending = () => {
+      const pending = consumePartnerFocus()
+      if (!pending) return
+      setProviderIds(current => ({ ...current, benefits: pending }))
+      setBenefitKind('all')
+      setFilters(current => ({ ...current, benefits: 'all' }))
+    }
+    applyPending()
+    const onTabSwitch = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: string; providerId?: string }>).detail
+      if (detail?.tab === 'benefits' && typeof detail.providerId === 'string') {
+        consumePartnerFocus()
+        setProviderIds(current => ({ ...current, benefits: detail.providerId ?? '' }))
+        setBenefitKind('all')
+        setFilters(current => ({ ...current, benefits: 'all' }))
+      }
+    }
+    window.addEventListener('wb:checkin-tab', onTabSwitch)
+    return () => window.removeEventListener('wb:checkin-tab', onTabSwitch)
+  }, [])
   // 活动福利的「已领 / 总数 / 可见数」由行内查询结果决定，所以由 PlansSection 上报
   const [plansCounts, setPlansCounts] = React.useState<PlansCounts>({
     claimed: 0, total: 0, visible: 0, campaignVisible: 0, planVisible: 0, claimable: 0, busy: false, byProvider: {},
@@ -268,14 +314,30 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
     ...extras.growth.map(row => row.id),
   ])
 
+  const partnerRailOptions: ProviderOption[] = section === 'benefits'
+    ? partnerItems.map(item => ({
+      id: partnerProviderId(item.id),
+      label: item.sponsorName,
+      done: null,
+      total: 1,
+      isPartner: true,
+      customIcon: <PartnerRailLogo item={item} />,
+      badgeText: item.claimed?.code ? t('已领') : t('可领'),
+      badgeTone: item.claimed?.code ? 'claimed' : 'ready',
+    }))
+    : []
+
   const railOptions: ProviderOption[] = section === 'daily'
     ? daily.providers.map(group => ({ id: group.id, label: group.label, done: group.doneCount, total: group.totalCount }))
-    : [...benefitAccountMap].map(([id, ids]) => ({
-      id,
-      label: providerLabel(id),
-      done: null,
-      total: ids.size,
-    }))
+    : [
+      ...partnerRailOptions,
+      ...[...benefitAccountMap].map(([id, ids]) => ({
+        id,
+        label: providerLabel(id),
+        done: null,
+        total: ids.size,
+      })),
+    ]
 
   const railTaskCategories = section === 'daily' ? ['checkin'] : ['rewards', 'growth']
   for (const row of center.pluginTasks ?? []) {
@@ -284,12 +346,16 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
   }
 
   const providerId = rawProviderId && railOptions.some(option => option.id === rawProviderId) ? rawProviderId : ''
+  const selectedPartnerId = section === 'benefits' ? extractPartnerCampaignId(providerId) : ''
+  const isPartnerFocused = Boolean(selectedPartnerId)
+  const focusedPartner = isPartnerFocused ? partnerItems.find(item => item.id === selectedPartnerId) ?? null : null
+  const accountProviderId = isPartnerFocused ? '__partner_only__' : providerId
 
   const railTotal = section === 'daily'
     ? railOptions.reduce<{ done: number; all: number }>((sum, option) => ({
       done: sum.done + (option.done ?? 0), all: sum.all + option.total,
     }), { done: 0, all: 0 })
-    : { done: null, all: uniqueBenefitIds.size }
+    : { done: null, all: uniqueBenefitIds.size + partnerItems.length }
 
   /* ── 每日签到判据 ── */
 
@@ -305,8 +371,20 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
 
   /* ── 福利与任务判据 ── */
 
+  const partnerDone = (item: typeof partnerItems[number]) => Boolean(item.claimed?.code)
+  const scopedPartnerItems = isPartnerFocused
+    ? (focusedPartner ? [focusedPartner] : [])
+    : providerId
+      ? []
+      : partnerItems
+  const visiblePartnerItems = isPartnerFocused
+    ? scopedPartnerItems
+    : byStatus(scopedPartnerItems, filter, partnerDone)
+
   const onboardingDone = (row: OnboardingEntry) => onboardingSummary(onboardingOf(row.id)).claimed
-  const scopedOnboarding = providerId ? extras.onboarding.filter(row => (row.provider || '') === providerId) : extras.onboarding
+  const scopedOnboarding = isPartnerFocused
+    ? []
+    : providerId ? extras.onboarding.filter(row => (row.provider || '') === providerId) : extras.onboarding
   const onboardingRows = byStatus(scopedOnboarding, filter, onboardingDone)
   const onboardingBusy = store.onboardingBatch !== null || onboardingRows.some(row => {
     const cache = onboardingOf(row.id)
@@ -320,23 +398,34 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
     return cache.tasks.filter(task => growthTaskRunnable(task, 'full'))
       .every(task => growthTaskCompleted(task))
   }
-  const scopedGrowth = providerId ? extras.growth.filter(row => (row.provider || '') === providerId) : extras.growth
+  const scopedGrowth = isPartnerFocused
+    ? []
+    : providerId ? extras.growth.filter(row => (row.provider || '') === providerId) : extras.growth
   const growthRows = byStatus(scopedGrowth, filter, growthDone)
   const growthBusy = store.growthBatch !== null || growthRows.some(row => {
     const cache = growthOf(row.id)
     return cache.status === 'loading' || cache.running || cache.runningSchool
   })
 
-  const scopedCampaigns = providerId ? campaignRows.filter(row => (row.provider || '') === providerId) : campaignRows
-  const scopedPlans = providerId ? plansRows.filter(row => (row.provider || '') === providerId) : plansRows
-  const scopedRewardsTasks = (center.pluginTasks ?? []).filter(
-    row => (!providerId || row.provider === providerId) && row.category === 'rewards',
-  )
-  const scopedGrowthTasks = (center.pluginTasks ?? []).filter(
-    row => (!providerId || row.provider === providerId) && row.category === 'growth',
-  )
+  const scopedCampaigns = isPartnerFocused
+    ? []
+    : providerId ? campaignRows.filter(row => (row.provider || '') === providerId) : campaignRows
+  const scopedPlans = isPartnerFocused
+    ? []
+    : providerId ? plansRows.filter(row => (row.provider || '') === providerId) : plansRows
+  const scopedRewardsTasks = isPartnerFocused
+    ? []
+    : (center.pluginTasks ?? []).filter(
+      row => (!providerId || row.provider === providerId) && row.category === 'rewards',
+    )
+  const scopedGrowthTasks = isPartnerFocused
+    ? []
+    : (center.pluginTasks ?? []).filter(
+      row => (!providerId || row.provider === providerId) && row.category === 'growth',
+    )
 
   const availableBenefitKinds: Array<Exclude<BenefitKind, 'all'>> = []
+  if (scopedPartnerItems.length > 0) availableBenefitKinds.push('partner')
   if (scopedOnboarding.length > 0) availableBenefitKinds.push('onboarding')
   if (scopedCampaigns.length > 0 || scopedPlans.length > 0 || scopedRewardsTasks.length > 0) availableBenefitKinds.push('activity')
   if (scopedGrowth.length > 0 || scopedGrowthTasks.length > 0) availableBenefitKinds.push('growth')
@@ -345,12 +434,17 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
     ? benefitKind
     : 'all'
 
-  const showOnboarding = activeBenefitKind === 'all' || activeBenefitKind === 'onboarding'
-  const showActivity = activeBenefitKind === 'all' || activeBenefitKind === 'activity'
-  const showGrowth = activeBenefitKind === 'all' || activeBenefitKind === 'growth'
+  const showPartner = activeBenefitKind === 'all' || activeBenefitKind === 'partner'
+  const showOnboarding = !isPartnerFocused && (activeBenefitKind === 'all' || activeBenefitKind === 'onboarding')
+  const showActivity = !isPartnerFocused && (activeBenefitKind === 'all' || activeBenefitKind === 'activity')
+  const showGrowth = !isPartnerFocused && (activeBenefitKind === 'all' || activeBenefitKind === 'growth')
 
   let benefitsTotal = 0
   let benefitsDone = 0
+  if (showPartner) {
+    benefitsTotal += scopedPartnerItems.length
+    benefitsDone += scopedPartnerItems.filter(partnerDone).length
+  }
   if (showOnboarding) {
     benefitsTotal += scopedOnboarding.length
     benefitsDone += scopedOnboarding.filter(onboardingDone).length
@@ -377,14 +471,24 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
     ? daily.providers.find(group => group.id === providerId)?.doneCount ?? 0
     : dutyDone
 
-  const headerTitle = section === 'daily' ? t('每日签到') : t('福利与任务')
+  const headerTitle = section === 'daily'
+    ? t('每日签到')
+    : isPartnerFocused && focusedPartner
+      ? focusedPartner.sponsorName
+      : t('福利与任务')
   const headerSummary = section === 'daily'
     ? (daily.todayEligible > 0
       ? t('{done} / {total} 个账号已签', { done: daily.todayDone, total: daily.todayEligible })
       : t('今天没有需要签到的账号'))
-    : (onboardingPending > 0
-      ? t('新手福利、活动套餐与成长任务 · {n} 项待领', { n: onboardingPending })
-      : t('新手福利、活动套餐与成长任务'))
+    : isPartnerFocused
+      ? t('合作福利 · 领取后保存在本机，随时可复制使用')
+      : partnerItems.length > 0
+        ? (onboardingPending > 0
+          ? t('合作福利、新手福利、活动套餐与成长任务 · {n} 项待领', { n: onboardingPending })
+          : t('合作福利、新手福利、活动套餐与成长任务'))
+        : (onboardingPending > 0
+          ? t('新手福利、活动套餐与成长任务 · {n} 项待领', { n: onboardingPending })
+          : t('新手福利、活动套餐与成长任务'))
 
   const dailyEmptyText = dailyScopedTotal === 0
     ? t('没有可签到的账号')
@@ -498,7 +602,7 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
                       onValueChange={setFilter}
                     />
                   </>
-                ) : (
+                ) : !isPartnerFocused ? (
                   <>
                     {availableBenefitKinds.length > 1 ? (
                       <SegmentedControl
@@ -507,7 +611,13 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
                           { value: 'all' as const, label: t('全部') },
                           ...availableBenefitKinds.map(kind => ({
                             value: kind,
-                            label: kind === 'onboarding' ? t('新手') : kind === 'activity' ? t('活动') : t('成长'),
+                            label: kind === 'partner'
+                              ? t('合作福利')
+                              : kind === 'onboarding'
+                                ? t('新手')
+                                : kind === 'activity'
+                                  ? t('活动')
+                                  : t('成长'),
                           })),
                         ]}
                         value={activeBenefitKind}
@@ -523,7 +633,7 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
                       />
                     ) : null}
                   </>
-                )}
+                ) : null}
               </CardAction>
             </CardHeader>
 
@@ -552,10 +662,12 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
               ) : (
                 <BenefitsPanel
                   center={center}
-                  providerId={providerId}
+                  providerId={accountProviderId}
                   filter={filter}
                   onFilterChange={setFilter}
                   benefitKind={activeBenefitKind}
+                  partnerItems={benefitsPaging.page === 1 || isPartnerFocused || activeBenefitKind === 'partner' ? visiblePartnerItems : []}
+                  partnerFocused={isPartnerFocused}
                   onboardingRows={onboardingRows}
                   onboardingBusy={onboardingBusy}
                   growthRows={growthRows}
@@ -582,7 +694,9 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
             ) : section === 'benefits' && benefitAccountCount > 0 ? (
               <TableFooter
                 className="ck-task-foot"
-                leading={<span>{t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}</span>}
+                leading={<span>{partnerItems.length > 0
+                  ? t('点击账号行展开明细 · 已领取的合作福利兑换码保存在本机，可随时回来复制')
+                  : t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}</span>}
                 total={benefitAccountCount}
                 range={benefitsPaging.paged ? { start: benefitsPaging.rangeStart, end: benefitsPaging.rangeEnd } : null}
                 page={benefitsPaging.page}
@@ -595,7 +709,11 @@ export function CenterTab({ center }: { center: CheckinCenter }): React.ReactEle
               <CardFooter className="ck-task-foot">
                 {section === 'daily'
                   ? t('单账号签到不受范围限制')
-                  : t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}
+                  : isPartnerFocused
+                    ? t('已领取的兑换码保存在本机，活动结束后仍可随时回来复制')
+                    : partnerItems.length > 0
+                      ? t('点击账号行展开明细 · 已领取的合作福利兑换码保存在本机，可随时回来复制')
+                      : t('点击账号行展开明细 · 资格、额度与有效期以官方返回为准，不会购买或订阅套餐')}
               </CardFooter>
             )}
           </Card>

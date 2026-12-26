@@ -347,60 +347,101 @@ pub enum UpstreamErrorClass {
     },
 }
 
-/// 账号型网页搜索插件声明的能力边界（由 `web-search.capabilities` 返回）。
+/// 账号型网页搜索与网页抓取插件声明的能力边界（由 `web-search.capabilities` 返回）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WebSearchCapability {
-    pub max_query_chars: usize,
+    pub supports_search: bool,
+    pub supports_fetch: bool,
+    pub max_query_chars: Option<usize>,
     pub supports_max_results: bool,
     pub default_max_results: Option<usize>,
     pub max_results_limit: Option<usize>,
+    pub max_fetch_urls: Option<usize>,
 }
 
 impl WebSearchCapability {
-    /// 解析插件返回的 `web-search.capabilities` 元数据；旧版未申报条数参数时保持兼容关闭。
+    /// 解析插件返回的 `web-search.capabilities` 元数据：
+    /// - 至少声明 `search: true` 或 `fetch: true` 之一；
+    /// - 旧版仅声明 `search: true`（未含 `fetch`）时自动按 `supports_fetch = false` 兼容；
+    /// - 允许插件仅声明 `fetch: true`（无需填写搜索字数上限）以接入批量网页抓取提供商。
     pub fn from_metadata(metadata: &Value) -> Option<Self> {
-        if metadata.get("version").and_then(Value::as_u64) != Some(1)
-            || metadata.get("search").and_then(Value::as_bool) != Some(true)
-        {
+        if metadata.get("version").and_then(Value::as_u64) != Some(1) {
             return None;
         }
-        let max_query_chars = metadata
-            .get("max_query_chars")
-            .and_then(Value::as_u64)
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| (1..=16000).contains(value))?;
-        let supports_max_results = metadata
-            .get("supports_max_results")
+        let supports_search = metadata
+            .get("search")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let max_results_limit = if supports_max_results {
-            metadata
-                .get("max_results_limit")
-                .and_then(Value::as_u64)
-                .and_then(|value| usize::try_from(value).ok())
-                .filter(|value| (1..=1000).contains(value))
-                .or(Some(10))
-        } else {
-            None
-        };
-        let default_max_results = if supports_max_results {
-            let limit = max_results_limit.unwrap_or(10);
-            Some(
-                metadata
-                    .get("default_max_results")
+        let supports_fetch = metadata
+            .get("fetch")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !supports_search && !supports_fetch {
+            return None;
+        }
+        let (max_query_chars, supports_max_results, default_max_results, max_results_limit) =
+            if supports_search {
+                let max_query_chars = metadata
+                    .get("max_query_chars")
                     .and_then(Value::as_u64)
                     .and_then(|value| usize::try_from(value).ok())
-                    .map(|value| value.clamp(1, limit))
-                    .unwrap_or_else(|| limit.min(10)),
-            )
+                    .filter(|value| (1..=16000).contains(value))?;
+                let supports_max_results = metadata
+                    .get("supports_max_results")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let max_results_limit = if supports_max_results {
+                    metadata
+                        .get("max_results_limit")
+                        .and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok())
+                        .filter(|value| (1..=1000).contains(value))
+                        .or(Some(10))
+                } else {
+                    None
+                };
+                let default_max_results = if supports_max_results {
+                    let limit = max_results_limit.unwrap_or(10);
+                    Some(
+                        metadata
+                            .get("default_max_results")
+                            .and_then(Value::as_u64)
+                            .and_then(|value| usize::try_from(value).ok())
+                            .map(|value| value.clamp(1, limit))
+                            .unwrap_or_else(|| limit.min(10)),
+                    )
+                } else {
+                    None
+                };
+                (
+                    Some(max_query_chars),
+                    supports_max_results,
+                    default_max_results,
+                    max_results_limit,
+                )
+            } else {
+                (None, false, None, None)
+            };
+        let max_fetch_urls = if supports_fetch {
+            let max_urls = metadata
+                .get("max_fetch_urls")
+                .and_then(Value::as_u64)
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|value| *value >= 1)
+                .map(|value| value.min(10))
+                .unwrap_or(10);
+            Some(max_urls)
         } else {
             None
         };
         Some(Self {
+            supports_search,
+            supports_fetch,
             max_query_chars,
             supports_max_results,
             default_max_results,
             max_results_limit,
+            max_fetch_urls,
         })
     }
 }

@@ -13,6 +13,10 @@ use crate::server::http::{ok_json, parse_body};
 const MAX_PACK_BASE64_BYTES: usize = (MAX_PACK_BYTES + 2) / 3 * 4;
 // 仅插件上传路由使用：96 MiB ZIP 的 base64 为 128 MiB，另留有限的 JSON 开销。
 pub(crate) const MAX_PACK_UPLOAD_BYTES: usize = MAX_PACK_BASE64_BYTES + 1024 * 1024;
+const MAX_SCRIPT_ARCHIVE_BYTES: usize = plugin_host::script::MAX_PACKAGE_BYTES;
+const MAX_SCRIPT_ARCHIVE_BASE64_BYTES: usize = (MAX_SCRIPT_ARCHIVE_BYTES + 2) / 3 * 4;
+pub(crate) const MAX_SCRIPT_ARCHIVE_UPLOAD_BYTES: usize =
+    MAX_SCRIPT_ARCHIVE_BASE64_BYTES + 1024 * 1024;
 
 pub async fn startup() -> Response {
     ok_json(plugin_host::startup::snapshot())
@@ -44,6 +48,118 @@ pub async fn install_script(body: Bytes) -> Response {
     let trusted = payload["trusted"].as_bool().unwrap_or(false);
     let expected_id = payload["id"].as_str().map(str::to_string);
     match plugin_host::script::install(name, version, trusted, expected_id) {
+        Ok(operation) => ok_json(json!({ "operation": operation })),
+        Err(error) => management_error(400, error),
+    }
+}
+
+fn script_archive_size_error() -> String {
+    format!(
+        "脚本插件包必须为非空且不超过 {} MiB 的 .tgz / .tar.gz / .tar 压缩包",
+        MAX_SCRIPT_ARCHIVE_BYTES / (1024 * 1024)
+    )
+}
+
+fn decode_script_archive_bytes(payload: &Value) -> Result<Vec<u8>, String> {
+    let encoded = payload
+        .get("archiveB64")
+        .or_else(|| payload.get("packB64"))
+        .or_else(|| payload.get("fileB64"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "缺少 archiveB64".to_string())?;
+    let encoded = encoded
+        .split_once("base64,")
+        .map(|(_, text)| text)
+        .unwrap_or(encoded)
+        .trim();
+    if encoded.len() > MAX_SCRIPT_ARCHIVE_BASE64_BYTES {
+        return Err(script_archive_size_error());
+    }
+    let padding = encoded
+        .bytes()
+        .rev()
+        .take_while(|byte| *byte == b'=')
+        .take(2)
+        .count();
+    let estimated =
+        (encoded.len() / 4 * 3 + encoded.len() % 4 * 3 / 4).saturating_sub(padding);
+    if estimated == 0 || estimated > MAX_SCRIPT_ARCHIVE_BYTES {
+        return Err(script_archive_size_error());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| format!("脚本插件包内容不是合法 base64：{error}"))?;
+    if bytes.is_empty() || bytes.len() > MAX_SCRIPT_ARCHIVE_BYTES {
+        return Err(script_archive_size_error());
+    }
+    Ok(bytes)
+}
+
+pub async fn install_script_archive(
+    axum::extract::Query(query): axum::extract::Query<InstallQuery>,
+    body: Bytes,
+) -> Response {
+    if body.is_empty() {
+        return management_error(400, "请求体是空的：请选择 .tgz / .tar.gz / .tar 脚本插件包后重试");
+    }
+    if body.len() > MAX_SCRIPT_ARCHIVE_UPLOAD_BYTES {
+        return management_error(400, script_archive_size_error());
+    }
+    let payload = match parse_body(&body) {
+        Ok(payload) => payload,
+        Err(error) => return management_error(400, error.message),
+    };
+    let bytes = match decode_script_archive_bytes(&payload) {
+        Ok(bytes) => bytes,
+        Err(error) => return management_error(400, error),
+    };
+    if query.preview {
+        return match tokio::task::spawn_blocking(move || plugin_host::script::preview_archive(&bytes))
+            .await
+        {
+            Ok(Ok(preview)) => ok_json(json!({ "preview": preview })),
+            Ok(Err(error)) => management_error(400, error),
+            Err(error) => management_error(500, format!("脚本插件校验任务中断：{error}")),
+        };
+    }
+    let trusted = payload["trusted"].as_bool().unwrap_or(false);
+    let file_name = payload["fileName"]
+        .as_str()
+        .unwrap_or("plugin.tgz")
+        .to_string();
+    let expected_id = payload["expectedId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or(query.expected_id);
+    let expected_name = payload["expectedName"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let expected_version = payload["expectedVersion"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or(query.expected_version);
+    let expected_sha256 = payload["expectedSha256"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or(query.expected_sha256);
+    match plugin_host::script::install_archive(
+        bytes,
+        file_name,
+        trusted,
+        expected_id,
+        expected_name,
+        expected_version,
+        expected_sha256,
+    ) {
         Ok(operation) => ok_json(json!({ "operation": operation })),
         Err(error) => management_error(400, error),
     }

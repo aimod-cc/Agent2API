@@ -24,6 +24,8 @@ export function UnifiedPluginInstallDialog({
   onInstallTargetChange,
   remoteServerName,
   maxPackBytes,
+  maxScriptPackBytes,
+  onPickLocalFolder,
   request,
   scripts,
   disabled,
@@ -44,6 +46,8 @@ export function UnifiedPluginInstallDialog({
   onInstallTargetChange?: (next: UnifiedInstallTarget) => void
   remoteServerName?: string
   maxPackBytes: number
+  maxScriptPackBytes?: number
+  onPickLocalFolder?: (currentPath?: string) => Promise<string | null>
   request: PluginRequest
   scripts?: ScriptPluginsState | null
   disabled: boolean
@@ -110,13 +114,20 @@ export function UnifiedPluginInstallDialog({
   const pendingConfirmHasScriptPath = React.useMemo(() => {
     if (!confirmAction) return false
     const targetState: LocalFileState = confirmAction === 'retry' ? 'failed' : 'ready'
-    return fileModel.results.some(item => item.state === targetState && item.preview?.kind === 'script_local_path')
+    return fileModel.results.some(
+      item => item.state === targetState
+        && (item.preview?.kind === 'script_local_path' || item.preview?.kind === 'script_archive'),
+    )
   }, [confirmAction, fileModel.results])
 
   const requestLocalStart = (action: PendingLocalAction) => {
     const targetState: LocalFileState = action === 'retry' ? 'failed' : 'ready'
     const needsConfirm = fileModel.results.some(
-      item => item.state === targetState && (item.preview?.signed === false || item.preview?.kind === 'script_local_path'),
+      item => item.state === targetState && (
+        item.preview?.signed === false
+        || item.preview?.kind === 'script_local_path'
+        || item.preview?.kind === 'script_archive'
+      ),
     )
     if (needsConfirm) {
       setConfirmAction(action)
@@ -199,7 +210,9 @@ export function UnifiedPluginInstallDialog({
             <PluginLocalInstallPanel
               model={fileModel}
               maxPackBytes={maxPackBytes}
+              maxScriptPackBytes={maxScriptPackBytes}
               scriptsAvailable={Boolean(scripts)}
+              onPickLocalFolder={onPickLocalFolder}
               t={t}
             />
           ) : (
@@ -299,7 +312,7 @@ export function UnifiedPluginInstallDialog({
             <AlertDialogBody className='gap-2.5'>
               {pendingConfirmHasScriptPath ? (
                 <Alert variant='warning'>
-                  {t('本机路径脚本插件不是安全沙箱，可以访问网关所在电脑的文件和网络。不要安装来历不明的插件。')}
+                  {t('兼容脚本插件不是安全沙箱，可以访问网关所在电脑的文件和网络。不要安装来历不明的插件。')}
                 </Alert>
               ) : null}
               <AlertDialogDescription className='m-0 text-[13px] leading-relaxed text-foreground'>

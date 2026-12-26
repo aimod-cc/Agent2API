@@ -94,6 +94,145 @@ fn allow_catalog_fallback(
         }
 }
 
+async fn activate_installed_package(
+    mut package: super::storage::Package,
+    executable: std::path::PathBuf,
+    expected_id: Option<&str>,
+) -> Result<super::storage::Package, String> {
+    super::dependencies::install(&package, &executable).await?;
+    if expected_id.is_some_and(|id| id != package.id) {
+        return Err("下载的脚本插件包名与待更新插件不一致，未替换原插件".into());
+    }
+    if let Ok(mut value) = state().lock() {
+        value["target"]["id"] = json!(package.id);
+        value["target"]["name"] = json!(package.name);
+        value["target"]["version"] = json!(package.version);
+    }
+    let before = super::storage::read()?;
+    let mut after = before.clone();
+    if let Some(db) = super::identities::shared_db() {
+        if let Some(accounts) = super::identities::account_providers(&db) {
+            super::identities::prune_unused(&mut after, &accounts);
+        }
+    }
+    if let Some(previous) = after.packages.iter_mut().find(|item| item.id == package.id) {
+        package.enabled = previous.enabled;
+        package.installed_at = previous.installed_at;
+        package.providers = previous.providers.clone();
+        package.options = previous.options.clone();
+        package.provider_options = previous.provider_options.clone();
+        package.settings_schema = previous.settings_schema.clone();
+        package.provider_aliases = previous.provider_aliases.clone();
+        package.disabled_providers = previous.disabled_providers.clone();
+        *previous = package.clone();
+    } else {
+        if let Some(aliases) = after.identities.get(&package.id) {
+            package.provider_aliases = aliases.clone();
+            package.providers = aliases.values().cloned().collect();
+        }
+        if after.packages.len() >= 64 {
+            return Err("最多安装 64 个脚本插件".into());
+        }
+        after.packages.push(package.clone());
+    }
+    switch(before, after, executable, None).await?;
+    Ok(package)
+}
+
+fn sanitize_archive_filename(raw: &str) -> String {
+    let base = raw
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(180)
+        .collect::<String>();
+    if base.is_empty() {
+        "plugin.tgz".to_string()
+    } else {
+        base
+    }
+}
+
+pub fn preview_archive(bytes: &[u8]) -> Result<Value, String> {
+    super::packages::preview_archive(bytes)
+}
+
+pub fn install_archive(
+    bytes: Vec<u8>,
+    filename: String,
+    trusted: bool,
+    expected_id: Option<String>,
+    expected_name: Option<String>,
+    expected_version: Option<String>,
+    expected_sha256: Option<String>,
+) -> Result<Value, String> {
+    use sha2::{Digest, Sha256};
+    if !trusted {
+        return Err("安装脚本插件前必须确认信任来源；脚本并非操作系统沙箱".into());
+    }
+    if bytes.is_empty() || bytes.len() > super::packages::MAX_PACKAGE_BYTES {
+        return Err(format!(
+            "脚本插件包必须为非空且不超过 {} MiB 的 .tgz / .tar.gz / .tar 压缩包",
+            super::packages::MAX_PACKAGE_BYTES / (1024 * 1024)
+        ));
+    }
+    let sha256 = format!("{:x}", Sha256::digest(&bytes));
+    if expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .is_some_and(|expected| !expected.eq_ignore_ascii_case(&sha256))
+    {
+        return Err("脚本插件压缩包与预览时的内容不同，请重新选择文件".into());
+    }
+    let clean_name = sanitize_archive_filename(&filename);
+    let before_registry = super::storage::read()?;
+    let existing = expected_id.as_deref().and_then(|id| {
+        before_registry
+            .packages
+            .iter()
+            .find(|package| package.id == id)
+    });
+    let mut target = json!({
+        "source": format!("upload:{clean_name}"),
+        "name": expected_name.as_deref().unwrap_or(&clean_name),
+        "version": expected_version.as_deref().unwrap_or(""),
+    });
+    if let Some(id) = expected_id.as_deref().filter(|id| !id.is_empty()) {
+        target["id"] = json!(id);
+    }
+    begin(if existing.is_some() { "update" } else { "install" }, target)?;
+    let expected_manifest = expected_name
+        .filter(|name| !name.is_empty())
+        .zip(expected_version.filter(|ver| !ver.is_empty()));
+    crate::spawn_task(async move {
+        let result = async {
+            let executable = super::bun::ensure().await?;
+            stage("package", "正在解包并校验上传的脚本插件");
+            let source = super::storage::PackageSource::Uploaded {
+                filename: clean_name,
+                sha256,
+            };
+            let package = super::packages::store_archive(bytes, expected_manifest, Some(source)).await?;
+            let package = activate_installed_package(package, executable, expected_id.as_deref()).await?;
+            Ok(package)
+        }
+        .await;
+        let finish_result = match result {
+            Ok(package) => {
+                super::updates::record_installed(&package, true).await;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        finished(finish_result);
+    });
+    Ok(operation())
+}
+
 pub fn install(
     name: String, version: String, trusted: bool, expected_id: Option<String>,
 ) -> Result<Value, String> {
@@ -136,44 +275,8 @@ pub fn install(
     crate::spawn_task(async move {
         let result = async {
             let executable = super::bun::ensure().await?;
-            let (mut package, installed_latest) = source.download(allow_fallback).await?;
-            super::dependencies::install(&package, &executable).await?;
-            if expected_id.as_ref().is_some_and(|id| id != &package.id) {
-                return Err("下载的脚本插件包名与待更新插件不一致，未替换原插件".into());
-            }
-            if let Ok(mut value) = state().lock() {
-                value["target"]["id"] = json!(package.id);
-                value["target"]["name"] = json!(package.name);
-                value["target"]["version"] = json!(package.version);
-            }
-            let before = super::storage::read()?;
-            let mut after = before.clone();
-            if let Some(db) = super::identities::shared_db() {
-                if let Some(accounts) = super::identities::account_providers(&db) {
-                    super::identities::prune_unused(&mut after, &accounts);
-                }
-            }
-            if let Some(previous) = after.packages.iter_mut().find(|item| item.id == package.id) {
-                package.enabled = previous.enabled;
-                package.installed_at = previous.installed_at;
-                package.providers = previous.providers.clone();
-                package.options = previous.options.clone();
-                package.provider_options = previous.provider_options.clone();
-                package.settings_schema = previous.settings_schema.clone();
-                package.provider_aliases = previous.provider_aliases.clone();
-                package.disabled_providers = previous.disabled_providers.clone();
-                *previous = package.clone();
-            } else {
-                if let Some(aliases) = after.identities.get(&package.id) {
-                    package.provider_aliases = aliases.clone();
-                    package.providers = aliases.values().cloned().collect();
-                }
-                if after.packages.len() >= 64 {
-                    return Err("最多安装 64 个脚本插件".into());
-                }
-                after.packages.push(package.clone());
-            }
-            switch(before, after, executable, None).await?;
+            let (package, installed_latest) = source.download(allow_fallback).await?;
+            let package = activate_installed_package(package, executable, expected_id.as_deref()).await?;
             Ok((package, installed_latest))
         }
         .await;

@@ -179,7 +179,7 @@ pub async fn put_selection(body: Bytes) -> Response {
 
 /// PUT /api/tools/providers/{provider} `{api_key?, account_id?, enabled?, max_results?}`
 pub async fn put_provider(State(state): State<ServerState>, Path(provider): Path<String>, body: Bytes) -> Response {
-    if !tool_services::is_search_provider(&provider) {
+    if !tool_services::is_known_provider(&provider) {
         return errors::management_error(400, "未知的搜索提供商");
     }
     let payload = match parse_body(&body) {
@@ -243,7 +243,7 @@ pub async fn delete_provider_key(Path(provider): Path<String>) -> Response {
 pub async fn test_provider(
     State(state): State<ServerState>, Path(provider): Path<String>, Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    if !tool_services::is_search_provider(&provider) {
+    if !tool_services::is_known_provider(&provider) {
         return errors::management_error(400, "未知的搜索提供商");
     }
     let key_id = query.get("key_id").map(String::as_str).filter(|id| !id.trim().is_empty());
@@ -251,8 +251,13 @@ pub async fn test_provider(
     if !matches!(operation, "search" | "fetch") {
         return errors::management_error(400, "operation 必须是 search 或 fetch");
     }
-    if tool_services::is_account_provider(&provider) && (key_id.is_some() || operation == "fetch") {
-        return errors::management_error(400, "已有账号搜索不支持密钥检查或网页抓取");
+    if tool_services::is_account_provider(&provider) {
+        if key_id.is_some() {
+            return errors::management_error(400, "已有账号来源不支持密钥检查");
+        }
+        if operation == "fetch" && !tool_services::is_account_fetch_provider(&provider) {
+            return errors::management_error(400, "该提供商暂不支持账号网页抓取");
+        }
     }
     ok_json(tool_services::test_provider(state.store(), &provider, key_id, operation).await)
 }

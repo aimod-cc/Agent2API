@@ -62,10 +62,6 @@ fn with_port(host: &str, port: u16) -> String {
     }
 }
 
-fn authorized(headers: &HeaderMap) -> bool {
-    model_access::authenticate(headers, "tool").is_ok()
-}
-
 fn unauthorized() -> Response {
     json_response(
         StatusCode::UNAUTHORIZED,
@@ -172,7 +168,7 @@ async fn run_tool_operation(
             .await
             .map(|run| (run.payload, run.successful))
     } else {
-        tool_services::run_fetch(items)
+        tool_services::run_fetch(state.store(), scope, items)
             .await
             .map(|run| (run.payload, run.successful))
     };
@@ -199,10 +195,10 @@ pub async fn skill_search(State(state): State<ServerState>, headers: HeaderMap, 
 
 /// POST /skill/web-search/fetch
 pub async fn skill_fetch(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !authorized(&headers) {
+    let Ok(access) = model_access::authenticate(&headers, "tool") else {
         return unauthorized();
-    }
-    skill_operation(&state, None, body, "fetch").await
+    };
+    skill_operation(&state, access.scope.as_ref(), body, "fetch").await
 }
 
 /* ─── REST API 端点 ────────────────────────────────────────── */
@@ -241,10 +237,10 @@ pub async fn api_search(State(state): State<ServerState>, headers: HeaderMap, bo
 
 /// POST /api/web-search/fetch
 pub async fn api_fetch(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    if !authorized(&headers) {
+    let Ok(access) = model_access::authenticate(&headers, "tool") else {
         return unauthorized();
-    }
-    api_operation(&state, None, body, "fetch").await
+    };
+    api_operation(&state, access.scope.as_ref(), body, "fetch").await
 }
 
 /* ─── MCP 端点 ─────────────────────────────────────────────── */

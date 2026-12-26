@@ -39,6 +39,8 @@ export function PluginsPageDialogs({
   locked,
   checking,
   maxPackBytes,
+  maxScriptPackBytes,
+  onPickLocalFolder,
   fileInstall,
   installTab,
   installTabRequest,
@@ -93,6 +95,8 @@ export function PluginsPageDialogs({
   locked: boolean
   checking: boolean
   maxPackBytes: number
+  maxScriptPackBytes?: number
+  onPickLocalFolder?: (currentPath?: string) => Promise<string | null>
   fileInstall: PluginFileInstallModel
   installTab: UnifiedInstallTab
   installTabRequest: number
@@ -149,6 +153,8 @@ export function PluginsPageDialogs({
       onInstallTargetChange={onInstallTargetChange}
       remoteServerName={remoteServerName}
       maxPackBytes={maxPackBytes}
+      maxScriptPackBytes={maxScriptPackBytes}
+      onPickLocalFolder={onPickLocalFolder}
       request={installRequest || api}
       scripts={installTarget === 'client' ? null : payload?.scripts}
       disabled={locked}

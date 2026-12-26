@@ -26,6 +26,14 @@ export type ProviderOption = {
   total: number
   /** 仅由插件自动化任务挂载（无逐账号列表），不归入「暂无账号」折叠组 */
   isTask?: boolean
+  /** 合作福利（兑换码），置顶排在提供商第一位并用细分隔线与账号类提供商隔开 */
+  isPartner?: boolean
+  /** 自定义图标（合作福利展示合作方 Logo） */
+  customIcon?: React.ReactNode
+  /** 右侧状态文字（如「可领」「已领」） */
+  badgeText?: string
+  /** 右侧状态色调 */
+  badgeTone?: 'ready' | 'claimed'
 }
 
 export function ProviderRail({ options, selected, total, onSelect }: {
@@ -34,8 +42,9 @@ export function ProviderRail({ options, selected, total, onSelect }: {
   total: { done: number | null; all: number }
   onSelect: (id: string) => void
 }): React.ReactElement {
-  const isEmptyOption = (option: ProviderOption) => !option.isTask && option.total === 0
-  const activeOptions = options.filter(option => !isEmptyOption(option))
+  const isEmptyOption = (option: ProviderOption) => !option.isTask && !option.isPartner && option.total === 0
+  const partnerOptions = options.filter(option => option.isPartner)
+  const activeOptions = options.filter(option => !option.isPartner && !isEmptyOption(option))
   const emptyOptions = options.filter(isEmptyOption)
   const [emptyExpanded, setEmptyExpanded] = React.useState(false)
   const hasSelectedEmpty = emptyOptions.some(option => option.id === selected)
@@ -48,11 +57,17 @@ export function ProviderRail({ options, selected, total, onSelect }: {
     <NavItem
       key={option.id}
       active={selected === option.id}
-      icon={<ProviderLogo id={option.id} label={option.label} />}
-      trailing={<Count done={option.done} total={option.total} taskOnly={option.isTask} />}
+      icon={option.customIcon ?? <ProviderLogo id={option.id} label={option.label} />}
+      trailing={option.badgeText ? (
+        <span className={`ck-provider-count${option.badgeTone === 'ready' ? ' ck-provider-badge-ready' : option.badgeTone === 'claimed' ? ' ck-provider-badge-claimed' : ''}`}>
+          {option.badgeText}
+        </span>
+      ) : (
+        <Count done={option.done} total={option.total} taskOnly={option.isTask} />
+      )}
       onClick={() => onSelect(option.id)}
     >
-      {t(option.label)}
+      {option.isPartner ? option.label : t(option.label)}
     </NavItem>
   )
 
@@ -71,6 +86,10 @@ export function ProviderRail({ options, selected, total, onSelect }: {
         >
           {t('全部提供商')}
         </NavItem>
+        {partnerOptions.map(renderOption)}
+        {partnerOptions.length > 0 && (activeOptions.length > 0 || emptyOptions.length > 0) ? (
+          <div className='ck-provider-partner-sep' />
+        ) : null}
         {activeOptions.map(renderOption)}
         {emptyOptions.length > 0 ? (
           <Collapsible open={emptyExpanded} onOpenChange={setEmptyExpanded} className='ck-provider-empty-group'>
@@ -90,7 +109,11 @@ export function ProviderRail({ options, selected, total, onSelect }: {
         ) : null}
       </NavList>
       {emptyOptions.length === 0 ? (
-        <p className='ck-provider-note'>{t('只列当前任务里有账号的提供商。')}</p>
+        <p className='ck-provider-note'>
+          {partnerOptions.length > 0
+            ? t('合作福利排在第一位，已领兑换码始终保留在本地，随时可回来复制。')
+            : t('只列当前任务里有账号的提供商。')}
+        </p>
       ) : null}
     </aside>
   )

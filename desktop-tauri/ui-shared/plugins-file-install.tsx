@@ -12,9 +12,17 @@ const MIB = 1024 * 1024
 const MAX_TASK_SCRIPT_BYTES = 256 * 1024
 export const LEGACY_MAX_PACK_BYTES = 24 * MIB
 const HARD_MAX_PACK_BYTES = 96 * MIB
+export const DEFAULT_MAX_SCRIPT_PACK_BYTES = 32 * MIB
+const HARD_MAX_SCRIPT_PACK_BYTES = 64 * MIB
 
 export function clampMaxPackBytes(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? Math.min(value, HARD_MAX_PACK_BYTES) : LEGACY_MAX_PACK_BYTES
+}
+
+export function clampMaxScriptPackBytes(value: unknown): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? Math.min(value, HARD_MAX_SCRIPT_PACK_BYTES)
+    : DEFAULT_MAX_SCRIPT_PACK_BYTES
 }
 
 export type LocalPackPreview = {
@@ -26,7 +34,7 @@ export type LocalPackPreview = {
   sha256: string
   previousVersion?: string | null
   enabled: boolean
-  kind?: 'provider' | 'task_script' | 'local_collector' | 'script_local_path'
+  kind?: 'provider' | 'task_script' | 'local_collector' | 'script_archive' | 'script_local_path'
   offlineOnly?: boolean
   origins?: string[]
   requires?: string[]
@@ -49,7 +57,7 @@ type TaskParseResponse = {
 }
 
 export type LocalFileState = 'preparing' | 'ready' | 'installing' | 'installed' | 'warning' | 'unconfirmed' | 'failed' | 'invalid' | 'duplicate'
-export type LocalSourceKind = 'zip' | 'task-script-file' | 'script-local-path'
+export type LocalSourceKind = 'zip' | 'task-script-file' | 'script-archive' | 'script-local-path'
 
 export type PluginFileResult = {
   key: string
@@ -65,20 +73,40 @@ export type PluginFileResult = {
   percent?: number | null
 }
 
-async function readZipPack(file: File, maxPackBytes: number, t: PluginTranslate): Promise<string> {
-  if (!file.size || file.size > maxPackBytes || !file.name.toLowerCase().endsWith('.zip')) {
-    throw new Error(t('请选择非空且不超过 {n} MiB 的 zip 插件包', { n: maxPackBytes / MIB }))
+async function readBase64Archive(file: File, maxBytes: number, limitMessage: string, t: PluginTranslate): Promise<string> {
+  if (!file.size || file.size > maxBytes) {
+    throw new Error(limitMessage)
   }
   const data = await readFileAsDataUrl(file, t('读取文件失败'))
   const encoded = data.slice(data.indexOf('base64,') + 7)
-  if (encoded.length > Math.ceil(maxPackBytes / 3) * 4) {
-    throw new Error(t('插件包大小不能超过 {n} MiB', { n: maxPackBytes / MIB }))
+  if (encoded.length > Math.ceil(maxBytes / 3) * 4) {
+    throw new Error(limitMessage)
   }
   return encoded
 }
 
+async function readZipPack(file: File, maxPackBytes: number, t: PluginTranslate): Promise<string> {
+  const limitMessage = t('请选择非空且不超过 {n} MiB 的 zip 插件包', { n: maxPackBytes / MIB })
+  if (!file.name.toLowerCase().endsWith('.zip')) {
+    throw new Error(limitMessage)
+  }
+  return readBase64Archive(file, maxPackBytes, limitMessage, t)
+}
+
+async function readScriptArchive(file: File, maxScriptPackBytes: number, t: PluginTranslate): Promise<string> {
+  const limitMessage = t('请选择非空且不超过 {n} MiB 的 .tgz / .tar.gz / .tar 脚本插件包', { n: maxScriptPackBytes / MIB })
+  if (!isScriptArchiveFileName(file.name)) {
+    throw new Error(limitMessage)
+  }
+  return readBase64Archive(file, maxScriptPackBytes, limitMessage, t)
+}
+
 function isTaskScriptFileName(name: string): boolean {
   return /\.(js|mjs|txt)$/i.test(name)
+}
+
+export function isScriptArchiveFileName(name: string): boolean {
+  return /\.(tar\.gz|tgz|tar)$/i.test(name)
 }
 
 export type FileInstallSummary = {
@@ -109,6 +137,8 @@ export function summarizeFileInstall(results: PluginFileResult[]): FileInstallSu
 
 export function usePluginFileInstall({
   maxPackBytes,
+  maxScriptPackBytes = DEFAULT_MAX_SCRIPT_PACK_BYTES,
+  scriptsAvailable = true,
   previewAvailable,
   disabled,
   accept,
@@ -124,6 +154,8 @@ export function usePluginFileInstall({
   t: PluginTranslate
   scope?: string
   maxPackBytes: number
+  maxScriptPackBytes?: number
+  scriptsAvailable?: boolean
   previewAvailable: boolean
   disabled: boolean
   accept(result: PluginMutation): Promise<void>
@@ -188,7 +220,11 @@ export function usePluginFileInstall({
           item.file && item.file.name === file.name && item.file.size === file.size && item.file.lastModified === file.lastModified,
         )
         const lower = file.name.toLowerCase()
-        const sourceKind: LocalSourceKind = isTaskScriptFileName(lower) ? 'task-script-file' : 'zip'
+        const sourceKind: LocalSourceKind = isTaskScriptFileName(lower)
+          ? 'task-script-file'
+          : isScriptArchiveFileName(lower)
+            ? 'script-archive'
+            : 'zip'
         rows.current.push({
           key,
           sourceKind,
@@ -237,8 +273,45 @@ export function usePluginFileInstall({
             continue
           }
 
+          if (sourceKind === 'script-archive') {
+            if (!scriptsAvailable) {
+              throw new Error(
+                scope === 'client'
+                  ? t('当前安装位置为「当前电脑」，仅支持本机采集插件；如需安装脚本插件，请将安装位置切到「远程服务器」')
+                  : t('当前网关暂不支持脚本插件，无法安装 .tgz / .tar.gz / .tar 压缩包'),
+              )
+            }
+            const archiveB64 = await readScriptArchive(file, maxScriptPackBytes, t)
+            if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
+            const response = await request<{ preview: LocalPackPreview }>(
+              'POST',
+              '/api/plugins/scripts/install-archive?preview=true',
+              { archiveB64, fileName: file.name },
+              { retry: 'never' },
+            )
+            if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
+            if (!response?.preview?.id) throw new Error(t('无法读取脚本插件压缩包信息，请更新网关后重试'))
+            const same = rows.current.some(item =>
+              item.key !== key
+              && item.preview?.kind === 'script_archive'
+              && item.preview?.id === response.preview.id
+              && item.preview?.version === response.preview.version
+              && !['invalid', 'failed', 'duplicate'].includes(item.state),
+            )
+            update(key, {
+              preview: response.preview,
+              state: same ? 'duplicate' : 'ready',
+              error: same ? t('同一插件的相同版本，已跳过') : undefined,
+            })
+            continue
+          }
+
           if (!lower.endsWith('.zip')) {
-            throw new Error(t('仅支持 .zip 插件包，或 .js / .mjs / .txt 定时任务单文件脚本'))
+            throw new Error(
+              scriptsAvailable
+                ? t('仅支持 .zip 插件包、.tgz / .tar.gz / .tar 脚本插件包，或 .js / .mjs / .txt 定时任务单文件脚本')
+                : t('仅支持 .zip 插件包，或 .js / .mjs / .txt 定时任务单文件脚本'),
+            )
           }
           if (!previewAvailable) throw new Error(t('当前网关不支持安装前预览，请更新网关后重试'))
           const packB64 = await readZipPack(file, maxPackBytes, t)
@@ -293,7 +366,7 @@ export function usePluginFileInstall({
       error: duplicate ? t('重复路径，已跳过') : undefined,
       preview: duplicate ? undefined : {
         id: source,
-        name: seg.replace(/\.tgz$/i, ''),
+        name: seg.replace(/\.(tar\.gz|tgz|tar)$/i, ''),
         version: t('本机路径'),
         signed: false,
         sha256: '',
@@ -322,6 +395,32 @@ export function usePluginFileInstall({
             await request('POST', '/api/task-plugins/import', { rawScript: item.rawScript }, { retry: 'never' })
             if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
             try { await onTaskPluginInstalled?.() } catch { /* ignore */ }
+            update(item.key, { state: 'installed', error: undefined, percent: 100 })
+            try { await refresh() } catch { /* ignore */ }
+            continue
+          }
+
+          if (item.sourceKind === 'script-archive') {
+            if (!item.file || !item.preview) throw new Error(t('无法读取脚本插件压缩包信息，请重新选择文件'))
+            const archiveB64 = await readScriptArchive(item.file, maxScriptPackBytes, t)
+            if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
+            const response = await request<{ operation?: ScriptOperation }>('POST', '/api/plugins/scripts/install-archive', {
+              archiveB64,
+              fileName: item.fileName,
+              trusted: true,
+              expectedId: item.preview.id,
+              expectedName: item.preview.name,
+              expectedVersion: item.preview.version,
+              expectedSha256: item.preview.sha256,
+            }, { retry: 'never' })
+            if (response?.operation) {
+              const finalOp = await waitScriptOperation(response.operation, request, t)
+              if (finalOp.error || finalOp.stage === 'failed') {
+                throw new Error(finalOp.error || t('脚本插件安装失败'))
+              }
+            }
+            refreshPluginStartup()
+            if (!alive.current || scopeRef.current !== scope || sessionRef.current !== session) return
             update(item.key, { state: 'installed', error: undefined, percent: 100 })
             try { await refresh() } catch { /* ignore */ }
             continue

@@ -26,6 +26,7 @@ import {
   formatDateTime,
   formatDuration,
   providerDisplayName,
+  syncProviderLabels,
 } from '../core/format'
 import { formatCost, pricingSourceLabel, syncPricingDisplay, usePricingDisplay } from '../core/pricing'
 import { t } from '../core/i18n'
@@ -278,9 +279,11 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
   const loadFilters = async () => {
     try {
       const opts = await fetchRequestFilters()
+      const providers = Array.isArray(opts?.providers) ? opts.providers : []
+      syncProviderLabels(providers)
       setFilterOptions({
         models: Array.isArray(opts?.models) ? opts.models : [],
-        providers: Array.isArray(opts?.providers) ? opts.providers : [],
+        providers,
       })
     } catch {
       /* ignore */

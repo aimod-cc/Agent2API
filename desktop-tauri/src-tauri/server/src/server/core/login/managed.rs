@@ -33,6 +33,13 @@ struct RuntimeBinding {
 
 pub(super) const MAX_MANAGED_STEPS: u8 = 6;
 
+pub(super) fn uses_legacy_loopback(provider: &str, legacy_profile_ids: &[&str]) -> bool {
+    crate::server::core::plugin_host::wasm::uses_legacy_loopback_profile(
+        provider,
+        legacy_profile_ids,
+    )
+}
+
 struct State {
     step: Option<Step>,
     active: Option<String>,

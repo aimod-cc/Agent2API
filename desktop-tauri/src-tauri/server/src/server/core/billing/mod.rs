@@ -205,10 +205,25 @@ impl BillingService {
             ));
         };
         let store: AccountStore = self.auth.store();
+        let before = store.credential_stamp(account_id);
         adapter
             .admin_action(&store, account_id, action, payload)
             .await
-            .map_err(BillingError::from_gateway)
+            .map_err(|error| {
+                if crate::server::core::account_error_semantics::is_relogin_required(
+                    Some(provider),
+                    &error,
+                ) {
+                    crate::server::core::credential_maintenance::note_refresh_failure_for(
+                        &store,
+                        Some(provider),
+                        account_id,
+                        before,
+                        &error,
+                    );
+                }
+                BillingError::from_gateway(error)
+            })
     }
 
     /// 转发一次管理动作到插件（`admin.action`）。

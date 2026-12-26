@@ -294,6 +294,7 @@ pub(in super::super) async fn attempt_custom(
                                     &reason,
                                     Some(i64::from(error.status_code)),
                                     delay,
+                                    Some(&error.message),
                                 );
                                 upstream::error_policy_send::sleep_or_cancel(ctx.telemetry, delay).await;
                                 proxy = Some(next);
@@ -307,7 +308,7 @@ pub(in super::super) async fn attempt_custom(
                             // 原错误更有信息量（上游为什么拒），换出口那件事
                             // 如实记一句到明细里，便于排障时区分两种成因
                             Err(reason) => {
-                                ctx.telemetry.note_attempt_retry(&reason, None, 0);
+                                ctx.telemetry.note_attempt_retry(&reason, None, 0, None);
                             }
                         }
                     }
@@ -315,7 +316,7 @@ pub(in super::super) async fn attempt_custom(
                 if decision.retries() {
                     let delay = decision.retry_delay(0);
                     if budget.take_retry_for(&decision, delay) {
-                        ctx.telemetry.note_attempt_retry("按统一错误规则在原账号重发", Some(i64::from(error.status_code)), delay);
+                        ctx.telemetry.note_attempt_retry("按统一错误规则在原账号重发", Some(i64::from(error.status_code)), delay, Some(&error.message));
                         upstream::error_policy_send::sleep_or_cancel(ctx.telemetry, delay).await;
                         last_error = Some(error);
                         continue;

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tauri::{AppHandle, WebviewWindow};
+use tauri::WebviewWindow;
 
 const DOMAINS: &[&str] = &["doubao.com", "feishu.cn", "larksuite.com"];
 const CONTEXT_SCRIPT: &str = r#"(() => {
@@ -88,36 +88,6 @@ pub fn allowed(url: &url::Url) -> bool {
                 .iter()
                 .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
         })
-}
-
-pub async fn start(app: &AppHandle, mode: &str, proxy: Option<Value>) -> Result<Value, String> {
-    if mode == "external" {
-        return Err("豆包工作网页登录只支持内嵌窗口；系统浏览器登录后请粘贴完整 Cookie。".into());
-    }
-    let started = crate::login::start_provider_login("doubaowork", proxy).await?;
-    let flow = started["state"]
-        .as_str()
-        .ok_or("后端未返回登录状态")?
-        .to_string();
-    let url = started["authUrl"]
-        .as_str()
-        .ok_or("后端未返回登录链接")?
-        .to_string();
-    let parsed = url::Url::parse(&url).map_err(|_| "豆包工作登录链接无效")?;
-    if !allowed(&parsed) || parsed.host_str() != Some("www.doubao.com") {
-        return Err("豆包工作登录链接不是官方站点".into());
-    }
-    let result =
-        crate::login::run_cookie_login(app, "doubaowork", &url, "登录豆包工作账号", &flow).await;
-    if result.as_ref().map(|value| value["ok"].as_bool()) != Ok(Some(true)) {
-        let _ = crate::gateway::call(
-            "POST",
-            "/api/session/login/cancel",
-            Some(&json!({"state":flow})),
-        )
-        .await;
-    }
-    result
 }
 
 pub async fn cookie(window: &WebviewWindow) -> Result<Option<String>, String> {

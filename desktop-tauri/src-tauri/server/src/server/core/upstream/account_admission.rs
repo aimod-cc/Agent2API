@@ -332,6 +332,7 @@ pub(super) fn inspect_busy(
         };
         if account["enabled"] == false
             || account["hasCredentials"] == false
+            || account["needsRelogin"] == true
             || tried.contains(&crate::server::core::routing_groups::attempt_key(account))
         {
             continue;

@@ -10,11 +10,23 @@ use serde_json::Value;
 
 use crate::server::config::error_policy::{
     CooldownMode, CooldownScope, DeclaredErrorPolicy, ErrorAction, ErrorKind, ErrorRule,
-    PluginErrorClassification, PluginErrorRule,
+    PluginErrorClassification, PluginErrorRule, PluginErrorSemantic,
 };
+use crate::server::core::account_error_semantics::AccountErrorSemantic;
 
 const MAX_RULES_PER_PROVIDER: usize = 32;
 const MAX_CLASSIFICATIONS_PER_PROVIDER: usize = 64;
+const MAX_SEMANTICS_PER_PROVIDER: usize = 32;
+const MAX_SEMANTIC_CODES_PER_ENTRY: usize = 64;
+const MAX_SEMANTIC_CODE_LEN: usize = 128;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawSemantic {
+    semantic: String,
+    #[serde(default)]
+    codes: Vec<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +195,27 @@ fn parse_provider(provider: &str, item: &Value) -> DeclaredErrorPolicy {
             });
         }
     }
+    if let Some(items) = item
+        .get("error_semantics")
+        .or_else(|| item.get("errorSemantics"))
+        .and_then(Value::as_array)
+    {
+        for raw in items.iter().take(MAX_SEMANTICS_PER_PROVIDER) {
+            let Ok(entry) = serde_json::from_value::<RawSemantic>(raw.clone()) else { continue };
+            let Some(semantic) = AccountErrorSemantic::parse(&entry.semantic) else { continue };
+            let codes: Vec<String> = entry
+                .codes
+                .into_iter()
+                .map(|c| clean_text(&c, MAX_SEMANTIC_CODE_LEN))
+                .filter(|c| !c.is_empty() && c.len() <= MAX_SEMANTIC_CODE_LEN)
+                .take(MAX_SEMANTIC_CODES_PER_ENTRY)
+                .collect();
+            if codes.is_empty() {
+                continue;
+            }
+            out.semantics.push(PluginErrorSemantic { semantic, codes });
+        }
+    }
     out
 }
 
@@ -194,7 +227,7 @@ pub(super) fn parse(value: &Value) -> BTreeMap<String, DeclaredErrorPolicy> {
             continue;
         };
         let declared = parse_provider(id, item);
-        if !declared.rules.is_empty() || !declared.classifications.is_empty() {
+        if !declared.rules.is_empty() || !declared.classifications.is_empty() || !declared.semantics.is_empty() {
             map.insert(id.to_string(), declared);
         }
     }
@@ -219,4 +252,72 @@ pub(crate) fn all_provider_rules() -> Vec<PluginErrorRule> {
         out.extend(policy.rules);
     }
     out
+}
+
+pub(crate) fn semantic_for(provider: &str, code: &str) -> Option<AccountErrorSemantic> {
+    if provider.is_empty() || code.is_empty() {
+        return None;
+    }
+    let policy = for_provider(provider);
+    policy
+        .semantics
+        .iter()
+        .find(|entry| entry.codes.iter().any(|candidate| candidate == code))
+        .map(|entry| entry.semantic)
+}
+
+pub(crate) fn semantic_for_any(code: &str) -> Option<AccountErrorSemantic> {
+    if code.is_empty() {
+        return None;
+    }
+    for id in super::installed_ids() {
+        if let Some(semantic) = semantic_for(&id, code) {
+            return Some(semantic);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_and_bounds_error_semantics_strictly() {
+        let many_codes: Vec<String> = (0..80).map(|i| format!("code_{i}")).collect();
+        let mut entries: Vec<Value> = (0..40)
+            .map(|i| json!({ "semantic": "no_usage_retry", "codes": [format!("entry_{i}")] }))
+            .collect();
+        entries[0] = json!({
+            "semantic": "relogin_required",
+            "codes": many_codes,
+        });
+        entries[1] = json!({
+            "semantic": "unknown_semantic",
+            "codes": ["ignored_code"],
+        });
+        entries[2] = json!({
+            "semantic": "refresh_unconfirmed",
+            "codes": ["a".repeat(200), "   ", "ok_code"],
+        });
+
+        let parsed = parse(&json!([
+            { "id": "demo", "error_semantics": entries },
+            { "id": "camel", "errorSemantics": [{ "semantic": "account_ineligible", "codes": ["camel_code"] }] }
+        ]));
+
+        let demo = parsed.get("demo").expect("仅含 error_semantics 也应入表");
+        assert_eq!(demo.semantics.len(), 31, "40 条裁剪到 32 条后跳过 1 条非法语义");
+        assert_eq!(demo.semantics[0].semantic, AccountErrorSemantic::ReloginRequired);
+        assert_eq!(demo.semantics[0].codes.len(), MAX_SEMANTIC_CODES_PER_ENTRY);
+        assert_eq!(demo.semantics[1].semantic, AccountErrorSemantic::RefreshUnconfirmed);
+        assert_eq!(demo.semantics[1].codes[0].len(), MAX_SEMANTIC_CODE_LEN);
+        assert_eq!(demo.semantics[1].codes[1], "ok_code");
+
+        let camel = parsed.get("camel").expect("应兼容 camelCase errorSemantics");
+        assert_eq!(camel.semantics.len(), 1);
+        assert_eq!(camel.semantics[0].semantic, AccountErrorSemantic::AccountIneligible);
+        assert_eq!(camel.semantics[0].codes, vec!["camel_code"]);
+    }
 }

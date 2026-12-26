@@ -165,42 +165,21 @@ pub fn resolve_batch_targets_from(
 }
 
 pub(crate) fn is_verification_required(code: Option<&str>) -> bool {
-    matches!(
-        code,
-        Some("usage_verification_required" | "antigravity_verification_required" | "antigravity_account_action")
-    )
+    crate::server::core::account_error_semantics::is_verification_required(None, code)
 }
 
 pub(crate) fn is_usage_notice_code(code: Option<&str>) -> bool {
-    matches!(
-        code,
-        Some(
-            "usage_not_configured"
-                | "usage_unavailable"
-                | "account_origin_authorization_required"
-                | "account_origin_proxy_unsupported"
-                | "antigravity_eligibility"
-                | "antigravity_scope_relogin"
-        )
-    )
+    crate::server::core::account_error_semantics::is_usage_notice(None, code)
 }
 
-fn no_usage_retry(code: Option<&str>) -> bool {
+pub(super) fn no_usage_retry_for(provider: Option<&str>, code: Option<&str>) -> bool {
     recovery::requires_action(code)
-        || is_verification_required(code)
-        || is_usage_notice_code(code)
-        || crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(code)
-        || code.is_some_and(|code| {
-            matches!(
-                code,
-                "account_proxy_unavailable"
-                    | "refresh_token_expired"
-                    | "credential_refresh_unavailable"
-                    | "plugin_busy"
-                    | "antigravity_service_restricted"
-                    | "accio_auth"
-            ) || code.starts_with("cline_refresh_")
-        })
+        || crate::server::core::account_error_semantics::is_no_usage_retry(provider, code)
+}
+
+#[cfg(test)]
+fn no_usage_retry(code: Option<&str>) -> bool {
+    no_usage_retry_for(None, code)
 }
 
 fn clear_relogin_after_usage_auth_proven(
@@ -225,12 +204,7 @@ fn clear_relogin_after_usage_auth_proven(
 }
 
 fn error_proves_auth_alive(error: &crate::server::errors::GatewayError) -> bool {
-    error.status_code == 403
-        && (is_verification_required(error.code.as_deref())
-            || matches!(
-                error.code.as_deref(),
-                Some("antigravity_eligibility" | "usage_unavailable")
-            ))
+    crate::server::core::account_error_semantics::error_proves_auth_alive(None, error)
 }
 
 /// 查询一个账号的余额 / 积分（**按账号所属 provider 分流到适配器**）。
@@ -280,6 +254,16 @@ async fn query_usage_inner(
             501,
         ));
     };
+    query_usage_with_adapter(store, adapter.as_ref(), provider_id, id, refresh_available).await
+}
+
+async fn query_usage_with_adapter(
+    store: &AccountStore,
+    adapter: &dyn crate::server::core::providers::adapter::ProviderAdapter,
+    provider_id: &str,
+    id: &str,
+    refresh_available: &mut bool,
+) -> Result<Value, UsageFailure> {
     let query_before = store.credential_stamp(id);
     match adapter.query_usage(store, id).await {
         Ok(usage) => {
@@ -287,7 +271,10 @@ async fn query_usage_inner(
             Ok(usage)
         }
         Err(error) => {
-            if error_proves_auth_alive(&error) {
+            if crate::server::core::account_error_semantics::error_proves_auth_alive(
+                Some(provider_id),
+                &error,
+            ) {
                 clear_relogin_after_usage_auth_proven(
                     store,
                     provider_id,
@@ -295,15 +282,18 @@ async fn query_usage_inner(
                     "余额查询已通过登录鉴权（仅账号验证或资格受限）",
                 );
             }
-            if crate::server::core::credential_maintenance::is_refresh_unconfirmed_code(
-                error.code.as_deref(),
+            if crate::server::core::account_error_semantics::is_relogin_required(
+                Some(provider_id),
+                &error,
             ) {
-                crate::server::core::credential_maintenance::note_refresh_failure(
+                crate::server::core::credential_maintenance::note_refresh_failure_for(
                     store,
+                    Some(provider_id),
                     id,
                     query_before,
                     &error,
                 );
+                return Err(UsageFailure::Request(error.message, error.code, error.status_code));
             }
             // 不支持刷新的家直接返回原错误（CatPaw：重试必然失败，见上）
             if error.status_code != 401 || !adapter.supports_refresh() || store.needs_relogin(id) || !*refresh_available {
@@ -320,8 +310,9 @@ async fn query_usage_inner(
             match adapter.refresh_access_token(store, id).await {
                 Ok(_) => crate::server::core::credential_maintenance::note_refresh_success(store, id),
                 Err(refresh_error) => {
-                    crate::server::core::credential_maintenance::note_refresh_failure(
+                    crate::server::core::credential_maintenance::note_refresh_failure_for(
                         store,
+                        Some(provider_id),
                         id,
                         refresh_before,
                         &refresh_error,
@@ -344,10 +335,25 @@ async fn query_usage_inner(
                     ));
                 }
             }
+            let retry_before = store.credential_stamp(id);
             adapter
                 .query_usage(store, id)
                 .await
-                .map_err(|retry| UsageFailure::Request(retry.message, retry.code, retry.status_code))
+                .map_err(|retry| {
+                    if crate::server::core::account_error_semantics::is_relogin_required(
+                        Some(provider_id),
+                        &retry,
+                    ) {
+                        crate::server::core::credential_maintenance::note_refresh_failure_for(
+                            store,
+                            Some(provider_id),
+                            id,
+                            retry_before,
+                            &retry,
+                        );
+                    }
+                    UsageFailure::Request(retry.message, retry.code, retry.status_code)
+                })
         }
     }
 }
@@ -905,7 +911,158 @@ mod tests {
         assert!(no_usage_retry(Some("refresh_result_unconfirmed")));
         assert!(no_usage_retry(Some("qoder_refresh_unconfirmed")));
         assert!(no_usage_retry(Some("raccoon_refresh_unconfirmed")));
+        assert!(no_usage_retry(Some("refresh_token_expired")));
+        assert!(no_usage_retry(Some("relogin_required")));
         assert!(!no_usage_retry(Some("accio_quota")));
+    }
+
+    struct MockUsageAdapter {
+        query_err: GatewayError,
+        refresh_err: GatewayError,
+        refresh_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::server::core::providers::adapter::ProviderAdapter for MockUsageAdapter {
+        fn kind(&self) -> crate::server::core::providers::ProviderKind {
+            crate::server::core::providers::ProviderKind::WorkBuddy
+        }
+        fn provider_id(&self) -> &'static str {
+            "workbuddy"
+        }
+        fn supports_refresh(&self) -> bool {
+            true
+        }
+        fn supports_usage(&self) -> bool {
+            true
+        }
+        fn list_models(&self) -> Vec<Value> {
+            Vec::new()
+        }
+        fn build_chat_request(
+            &self,
+            _: &Value,
+            _: &Value,
+            _: &axum::http::HeaderMap,
+        ) -> Result<crate::server::core::providers::adapter::ChatRequestPlan, GatewayError> {
+            panic!("not used")
+        }
+        fn ensure_access_token<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+            Box::pin(async { Ok(String::new()) })
+        }
+        fn refresh_access_token<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, GatewayError>> + Send + 'a>> {
+            let err = self.refresh_err.clone();
+            let calls = std::sync::Arc::clone(&self.refresh_calls);
+            Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(err)
+            })
+        }
+        fn query_usage<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, GatewayError>> + Send + 'a>> {
+            let err = self.query_err.clone();
+            Box::pin(async move { Err(err) })
+        }
+        fn refresh_models<'a>(
+            &'a self,
+            _: &'a AccountStore,
+            _: &'a str,
+            _: bool,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::server::core::providers::adapter::ModelRefreshOutcome> + Send + 'a>> {
+            panic!("not used")
+        }
+        fn classify_error(&self, status: u16, _: &Value) -> crate::server::core::providers::adapter::UpstreamErrorClass {
+            crate::server::core::providers::adapter::UpstreamErrorClass::Fatal {
+                status,
+                message: String::new(),
+                upstream_code: None,
+            }
+        }
+        fn is_error_response(&self, status: u16, _: &axum::http::HeaderMap) -> bool {
+            !(200..300).contains(&status)
+        }
+    }
+
+    fn seed_healthy_workbuddy(db: &Db, id: &str) {
+        let data = json!({
+            "id": id,
+            "provider": "workbuddy",
+            "name": "wb-user",
+            "refreshToken": "rt-1",
+            "enabled": true,
+            "priority": 1
+        });
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO accounts(id, provider, priority, enabled, added_at, data)
+                 VALUES(?1, 'workbuddy', 1, 1, 1, ?2)",
+                rusqlite::params![id, data.to_string()],
+            )
+        })
+        .expect("db open")
+        .expect("insert account");
+    }
+
+    #[tokio::test]
+    async fn query_usage_marks_relogin_immediately_without_redundant_refresh() {
+        let dir = TempDir::new().expect("temp dir");
+        let db = Db::open(&dir.path().join("agent2api.db")).expect("temp db");
+        seed_healthy_workbuddy(&db, "wb-direct");
+        seed_healthy_workbuddy(&db, "wb-refresh-revoked");
+        seed_healthy_workbuddy(&db, "wb-refresh-transient");
+        let store = AccountStore::with_db(Some(db));
+
+        // 1. query_usage 内部懒续期直接返回 refresh_token_expired：立即标 needsRelogin，不再多调一次 refresh_access_token
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let adapter = MockUsageAdapter {
+            query_err: GatewayError::with_status(401, "refresh token revoked")
+                .with_code("refresh_token_expired"),
+            refresh_err: GatewayError::with_status(500, "should not be called"),
+            refresh_calls: std::sync::Arc::clone(&calls),
+        };
+        let mut refresh_available = true;
+        let res = query_usage_with_adapter(&store, &adapter, "workbuddy", "wb-direct", &mut refresh_available).await;
+        assert!(res.is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(store.needs_relogin("wb-direct"));
+
+        // 2. 普通 401 -> 调 refresh_access_token 一次返回 refresh_token_expired：标 needsRelogin
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let adapter = MockUsageAdapter {
+            query_err: GatewayError::with_status(401, "WorkBuddy未返回合法JSON"),
+            refresh_err: GatewayError::with_status(401, "12153: invalid_grant: refresh token revoked")
+                .with_code("refresh_token_expired"),
+            refresh_calls: std::sync::Arc::clone(&calls),
+        };
+        let mut refresh_available = true;
+        let res = query_usage_with_adapter(&store, &adapter, "workbuddy", "wb-refresh-revoked", &mut refresh_available).await;
+        assert!(res.is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(store.needs_relogin("wb-refresh-revoked"));
+
+        // 3. 普通 401 -> 调 refresh_access_token 返回普通 workbuddy_upstream（偶发 12153）：不误标 needsRelogin
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let adapter = MockUsageAdapter {
+            query_err: GatewayError::with_status(401, "WorkBuddy未返回合法JSON"),
+            refresh_err: GatewayError::with_status(401, "12153: upstream timeout")
+                .with_code("workbuddy_upstream"),
+            refresh_calls: std::sync::Arc::clone(&calls),
+        };
+        let mut refresh_available = true;
+        let res = query_usage_with_adapter(&store, &adapter, "workbuddy", "wb-refresh-transient", &mut refresh_available).await;
+        assert!(res.is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!store.needs_relogin("wb-refresh-transient"));
     }
 }
 

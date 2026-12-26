@@ -126,7 +126,9 @@ pub(super) struct QueuedCallback {
 }
 
 pub(super) fn applies(provider: &str, method: u64) -> bool {
-    provider == "trae" && method == 0
+    provider == "trae"
+        && method == 0
+        && super::uses_legacy_loopback(provider, &[managed_policy::TRAE_PROFILE])
 }
 fn invalid() -> GatewayError {
     GatewayError::bad_request("Trae 授权材料不属于本次真实回环步骤，未继续")

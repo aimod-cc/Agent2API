@@ -30,7 +30,6 @@ import {
   accountCountOf,
   accountRequest,
   describeError,
-  markProviderModelsConfigured,
   shared,
   toast,
 } from './add-account-bridge'
@@ -38,6 +37,7 @@ import { readCustomCreateDraft, type CustomMode } from './add-custom-provider'
 import { useAddAccountProxy } from './add-account-proxy'
 import { useAddAccountSettings } from './add-account-settings'
 import type { ManageModel } from './models-custom-source'
+import { ModelsFetchError } from './models-fetch-error'
 
 export function normalizeModelKey(id: string): string {
   return id.trim().toLowerCase()
@@ -311,13 +311,11 @@ function CustomModelsPane({
             </div>
           </div>
 
-          {errorText ? (
-            <Alert variant='destructive'>{errorText}</Alert>
-          ) : null}
+          {errorText ? <ModelsFetchError message={errorText} /> : null}
 
           <p className='m-0 text-[12px] leading-relaxed text-muted-foreground'>
             {mode === 'create'
-              ? t('默认不自动全选，按需勾选后再提交即可一并写入，提交后不再强制弹出获取模型窗口。')
+              ? t('默认不自动全选，按需勾选后再提交即可一并写入，')
               : t('已有模型保持不变，新勾选的模型会在添加账号时一并导入。')}
           </p>
         </div>
@@ -544,7 +542,6 @@ function BuiltinModelsPane({
       }
       settings.setBuiltinModelChanges({})
       settings.setModelsConfigured(true)
-      markProviderModelsConfigured(provider)
       await loadCatalog()
       toast(t('✅ 已应用 {count} 项模型启停更改', { count: items.length }), 'ok')
     } catch (error) {
@@ -677,7 +674,7 @@ function BuiltinModelsPane({
             <div className='rounded-md border border-dashed border-hairline px-4 py-8 text-center text-[12.5px] text-muted-foreground'>
               {hasExistingAccount
                 ? t('当前还没有缓存模型，点击上方「刷新模型目录」即可从上游拉取。')
-                : t('这是该提供商的首个账号，完成登录后可自动获取模型目录，并按需勾选要启用的模型。')}
+                : t('添加后可从模型管理中手动刷新目录，按需启用需要的模型。')}
             </div>
           ) : filteredModels.length === 0 ? (
             <div className='rounded-md border border-dashed border-hairline px-4 py-6 text-center text-[12.5px] text-muted-foreground'>

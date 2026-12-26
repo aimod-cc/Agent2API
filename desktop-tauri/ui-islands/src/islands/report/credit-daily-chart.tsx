@@ -4,20 +4,26 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { t } from '../../i18n'
 import { dateTick } from './chart-data'
 import { CreditTooltip } from './chart-tooltips'
-import { creditDayWindow, formatCredit, type CreditPoint } from './credit-data'
+import { creditDayWindow, formatCredit, type CreditFilterMode, type CreditPoint } from './credit-data'
 
 const tick = { fill: 'var(--text-3)', fontSize: 11, fontFamily: 'var(--font-sans)' }
 
-export function CreditDailyChart({ points, start, end, accountLabel, onClear }: {
-  points: Map<string, CreditPoint>; start: string; end: string; accountLabel?: string; onClear: () => void
+export function CreditDailyChart({ points, start, end, mode = 'usage', accountLabel, onClear }: {
+  points: Map<string, CreditPoint>; start: string; end: string; mode?: CreditFilterMode; accountLabel?: string; onClear: () => void
 }) {
   const container = React.useRef<HTMLDivElement>(null)
   const [offset, setOffset] = React.useState(0)
   const { rows, page, pages } = React.useMemo(() => creditDayWindow(start, end, offset, points), [start, end, offset, points])
   const scope = accountLabel ?? t('全部账号')
-  return <section className='report-credit-daily' id='report-credit-daily' aria-label={t('每日消耗')}>
+  const isExpired = mode === 'expired'
+  const heading = isExpired ? t('每日过期') : t('每日消耗')
+  const barFill = isExpired ? 'var(--chart-tokens)' : 'var(--report-slice-1)'
+  const note = accountLabel === undefined
+    ? (isExpired ? t('点选账号可查看该账号每天的过期') : t('点选账号可查看该账号每天的消耗'))
+    : (isExpired ? t('空白表示未测得过期积分') : t('空白表示未测得消耗，不等于没有使用'))
+  return <section className='report-credit-daily' id='report-credit-daily' aria-label={heading}>
     <div className='report-credit-daily-head'>
-      <strong>{t('每日消耗')}</strong><span title={scope}>{scope}</span>
+      <strong>{heading}</strong><span title={scope}>{scope}</span>
       {accountLabel !== undefined && <Button type='button' variant='ghost' size='xs' onClick={onClear}>{t('显示全部')}</Button>}
     </div>
     <div className='report-chart-area' ref={container}>
@@ -27,8 +33,8 @@ export function CreditDailyChart({ points, start, end, accountLabel, onClear }: 
           <XAxis dataKey='date' tickFormatter={dateTick} tick={tick} tickLine={false} axisLine={false} minTickGap={20} interval='preserveStartEnd' />
           <YAxis tickFormatter={formatCredit} tick={tick} tickLine={false} axisLine={false} width='auto' tickMargin={8} />
           <Tooltip cursor={{ fill: 'var(--surface-2)' }} isAnimationActive={false} filterNull={false}
-            wrapperStyle={{ pointerEvents: 'none' }} content={props => <CreditTooltip {...props} container={container} row={rows.find(row => row.date === props.label)} />} />
-          <Bar dataKey='value' name={t('积分')} fill='var(--report-slice-1)' fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={36} isAnimationActive={false} />
+            wrapperStyle={{ pointerEvents: 'none' }} content={props => <CreditTooltip {...props} container={container} row={rows.find(row => row.date === props.label)} mode={mode} />} />
+          <Bar dataKey='value' name={t('积分')} fill={barFill} fillOpacity={0.85} radius={[3, 3, 0, 0]} maxBarSize={36} isAnimationActive={false} />
         </BarChart>
       </ResponsiveContainer>
     </div>
@@ -37,6 +43,6 @@ export function CreditDailyChart({ points, start, end, accountLabel, onClear }: 
       <span>{rows[0].date} — {rows[rows.length - 1].date}</span>
       <Button type='button' variant='outline' size='xs' disabled={page === 0} onClick={() => setOffset(page - 1)}>{t('下一页')}</Button>
     </div>}
-    <p className='report-credit-note'>{accountLabel === undefined ? t('点选账号可查看该账号每天的消耗') : t('空白表示未测得消耗，不等于没有使用')}</p>
+    <p className='report-credit-note'>{note}</p>
   </section>
 }

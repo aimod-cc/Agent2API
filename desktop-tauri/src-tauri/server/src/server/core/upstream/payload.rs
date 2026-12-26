@@ -261,23 +261,37 @@ pub(super) async fn send_body<'a>(
     } else {
         wire.as_ref().map(|target| target.model.clone()).unwrap_or_default()
     };
-    // ── ⓪ 角色归一层（开发者角色兼容开关）───────────────────────────
-    // 在所有改写**之前**：先把 developer 角色归一成 system，后面各层（提示词、
-    // 脱敏、各适配器）看到的就是统一形态 —— 适配器自己的 developer→system 映射
-    // 对归一后的体是幂等的，不会二次改写。开关关着或没有 developer 消息时
-    // 原体直接往下走（零拷贝），只有真要改才付出一次克隆。
+    // ── ⓪ 角色归一层（开发者角色兼容开关）+ 停止词形态归一 ────────────
+    // 在所有改写**之前**：先把 developer 角色归一成 system，并把顶层单字符串
+    // `stop` 归一为单元素数组（空串/空数组移除），让后面各层与各适配器看到统一形态。
+    // 两者均无需改动时保持零拷贝；角色层已克隆时直接在副本上原地归一 `stop`，避免二次克隆。
     let role_base: Cow<'a, Value> =
         match normalize_developer_role(ctx.body, ctx.developer_role_compat) {
-            Some((next, changed)) => {
+            Some((mut next, changed)) => {
                 logging::verbose(
                     "[Upstream]",
                     &format!(
                         "角色归一层：developer → system × {changed} 条 provider={provider_id}（开发者角色兼容）"
                     ),
                 );
+                if super::stop_normalize::normalize_stop_in_place(&mut next) {
+                    logging::verbose(
+                        "[Upstream]",
+                        &format!("停止词形态归一：已将顶层 stop 整理为上游兼容形态 provider={provider_id}"),
+                    );
+                }
                 Cow::Owned(next)
             }
-            None => Cow::Borrowed(ctx.body),
+            None => match super::stop_normalize::normalize_stop(ctx.body) {
+                Some(next) => {
+                    logging::verbose(
+                        "[Upstream]",
+                        &format!("停止词形态归一：已将顶层 stop 整理为上游兼容形态 provider={provider_id}"),
+                    );
+                    Cow::Owned(next)
+                }
+                None => Cow::Borrowed(ctx.body),
+            },
         };
     // ── ① 系统提示词层（网关自有提示词：透传 / 替换 / 追加）──────────────
     // 在脱敏**之前**：与参考项目同序（提示词改写 → 脱敏），于是网关提示词

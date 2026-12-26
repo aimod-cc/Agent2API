@@ -18,11 +18,17 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::storage::{Package, PackageSource};
 
-/// 后台自动检查的最小间隔（仅非强制直接刷新时参考）。
+/// 后台自动检查成功结果的最小复用间隔（仅非强制直接刷新时参考）。
 const REFRESH_MS: i64 = 6 * 3_600_000;
+/// 明确返回 404（仓库/包不存在或已隐藏）时的冷却间隔：6 小时内不再回退实时查询。
+const NOT_FOUND_REFRESH_MS: i64 = 6 * 3_600_000;
 
 fn is_zero(value: &i64) -> bool {
     *value == 0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -35,6 +41,9 @@ struct Entry {
     error: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     checked_at: i64,
+    /// 上次检查已确认上游资源不存在（HTTP 404 / 索引未收录），用于避免定时任务反复穿透实时接口。
+    #[serde(default, skip_serializing_if = "is_false")]
+    not_found: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -110,6 +119,9 @@ enum PackageFingerprint {
 fn package_fingerprint(package: &Package) -> PackageFingerprint {
     match &package.source {
         Some(PackageSource::Local { .. }) => PackageFingerprint::Local(package.version.clone()),
+        Some(PackageSource::Uploaded { sha256, .. }) => {
+            PackageFingerprint::Local(format!("{}:{sha256}", package.version))
+        }
         Some(PackageSource::Magpie { .. }) => PackageFingerprint::Magpie(package.version.clone()),
         Some(PackageSource::Github { repository, reference, commit, .. }) => PackageFingerprint::Github {
             repository: repository.clone(),
@@ -135,7 +147,13 @@ pub(super) async fn refresh(force: bool) -> Value {
 pub(super) async fn record_installed(package: &Package, installed_latest: bool) {
     let now = crate::server::logging::now_ms();
     let entry = if installed_latest {
-        Entry { latest: installed_latest_label(package), available: false, error: None, checked_at: now }
+        Entry {
+            latest: installed_latest_label(package),
+            available: false,
+            error: None,
+            checked_at: now,
+            not_found: false,
+        }
     } else {
         let mut distribution = None;
         match tokio::time::timeout(
@@ -170,6 +188,7 @@ pub(crate) async fn refresh_outcomes(force: bool) -> Result<Vec<CheckOutcome>, S
 fn source_label(package: &Package) -> String {
     match &package.source {
         Some(PackageSource::Local { .. }) => "本地安装".to_string(),
+        Some(PackageSource::Uploaded { .. }) => "本地上传".to_string(),
         Some(PackageSource::Magpie { .. }) => "Magpie 分发源".to_string(),
         Some(PackageSource::Github { repository, .. }) => format!("GitHub ({repository})"),
         None => "npm".to_string(),
@@ -182,6 +201,18 @@ fn reuse_fresh_entry(
     now: i64,
 ) -> Option<Entry> {
     let prev = previous?;
+    if prev.not_found && prev.error.is_some() {
+        if prev.checked_at > 0 && now.saturating_sub(prev.checked_at) < NOT_FOUND_REFRESH_MS {
+            return Some(Entry {
+                latest: String::new(),
+                available: false,
+                error: prev.error.clone(),
+                checked_at: prev.checked_at,
+                not_found: true,
+            });
+        }
+        return None;
+    }
     let prev_at = if prev.checked_at > 0 { prev.checked_at } else { fallback_checked_at };
     if prev.error.is_none()
         && !prev.latest.is_empty()
@@ -193,10 +224,18 @@ fn reuse_fresh_entry(
             available: prev.available,
             error: None,
             checked_at: prev_at,
+            not_found: false,
         })
     } else {
         None
     }
+}
+
+fn stamp_checked_at(mut entry: Entry, now: i64) -> Entry {
+    if entry.error.is_none() || entry.not_found {
+        entry.checked_at = now;
+    }
+    entry
 }
 
 async fn check_entry(
@@ -208,7 +247,7 @@ async fn check_entry(
     distribution: &mut Option<Result<Value, String>>,
 ) -> Entry {
     match &package.source {
-        Some(PackageSource::Local { .. }) => Entry {
+        Some(PackageSource::Local { .. } | PackageSource::Uploaded { .. }) => Entry {
             latest: package.version.clone(),
             checked_at: now,
             ..Entry::default()
@@ -221,10 +260,13 @@ async fn check_entry(
                         latest,
                         error: None,
                         checked_at: now,
+                        not_found: false,
                     };
                 }
                 if let Some(mut reused) = reuse_fresh_entry(previous, fallback_checked_at, now) {
-                    reused.available = reused.latest != package.version;
+                    if reused.error.is_none() {
+                        reused.available = reused.latest != package.version;
+                    }
                     return reused;
                 }
             }
@@ -232,13 +274,7 @@ async fn check_entry(
                 *distribution = Some(super::distribution::index().await);
             }
             match distribution.as_ref().expect("上一行刚填过") {
-                Ok(index) => {
-                    let mut entry = magpie_entry(index, package);
-                    if entry.error.is_none() {
-                        entry.checked_at = now;
-                    }
-                    entry
-                }
+                Ok(index) => stamp_checked_at(magpie_entry(index, package), now),
                 Err(error) => Entry { error: Some(error.clone()), ..Entry::default() },
             }
         }
@@ -250,21 +286,20 @@ async fn check_entry(
                         latest: sha[..12].to_string(),
                         error: None,
                         checked_at: now,
+                        not_found: false,
                     };
                 }
                 if let Some(mut reused) = reuse_fresh_entry(previous, fallback_checked_at, now) {
-                    let prefix_matches = commit
-                        .get(..reused.latest.len())
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&reused.latest));
-                    reused.available = !prefix_matches;
+                    if reused.error.is_none() {
+                        let prefix_matches = commit
+                            .get(..reused.latest.len())
+                            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&reused.latest));
+                        reused.available = !prefix_matches;
+                    }
                     return reused;
                 }
             }
-            let mut entry = github_entry(repository, reference, commit, force).await;
-            if entry.error.is_none() {
-                entry.checked_at = now;
-            }
-            entry
+            stamp_checked_at(github_entry(repository, reference, commit, force).await, now)
         }
         // 没有 source = npm 装的
         None => {
@@ -275,18 +310,17 @@ async fn check_entry(
                         latest,
                         error: None,
                         checked_at: now,
+                        not_found: false,
                     };
                 }
                 if let Some(mut reused) = reuse_fresh_entry(previous, fallback_checked_at, now) {
-                    reused.available = reused.latest != package.version;
+                    if reused.error.is_none() {
+                        reused.available = reused.latest != package.version;
+                    }
                     return reused;
                 }
             }
-            let mut entry = npm_entry(&package.name, &package.version, force).await;
-            if entry.error.is_none() {
-                entry.checked_at = now;
-            }
-            entry
+            stamp_checked_at(npm_entry(&package.name, &package.version, force).await, now)
         }
     }
 }
@@ -368,9 +402,13 @@ fn magpie_entry(index: &Value, package: &Package) -> Entry {
         .unwrap_or("")
         .to_string();
     if latest.is_empty() {
-        return Entry { error: Some("官方分发索引里没有这个包".into()), ..Entry::default() };
+        return Entry {
+            error: Some("官方分发索引里没有这个包".into()),
+            not_found: true,
+            ..Entry::default()
+        };
     }
-    Entry { available: latest != package.version, latest, error: None, checked_at: 0 }
+    Entry { available: latest != package.version, latest, error: None, checked_at: 0, not_found: false }
 }
 
 async fn npm_entry(name: &str, version: &str, force_live: bool) -> Entry {
@@ -389,13 +427,19 @@ async fn npm_entry(name: &str, version: &str, force_live: bool) -> Entry {
             .ok()
             .and_then(|value| value["version"].as_str().map(str::to_string))
             .unwrap_or_default(),
-        Ok(None) => String::new(),
+        Ok(None) => {
+            return Entry {
+                error: Some("npm 上没有这个包的版本信息".into()),
+                not_found: true,
+                ..Entry::default()
+            };
+        }
         Err(error) => return Entry { error: Some(error), ..Entry::default() },
     };
     if latest.is_empty() {
         return Entry { error: Some("npm 上没有这个包的版本信息".into()), ..Entry::default() };
     }
-    Entry { available: latest != version, latest, error: None, checked_at: 0 }
+    Entry { available: latest != version, latest, error: None, checked_at: 0, not_found: false }
 }
 
 fn friendly_github_update_error(error: String, reference: &str) -> String {
@@ -413,9 +457,20 @@ fn friendly_github_update_error(error: String, reference: &str) -> String {
 }
 
 async fn github_entry(repository: &str, reference: &str, commit: &str, force_live: bool) -> Entry {
-    match super::source::fetch_github_commit(repository, reference, force_live).await {
-        Ok(sha) => Entry { available: !sha.eq_ignore_ascii_case(commit), latest: sha[..12].to_string(), error: None, checked_at: 0 },
-        Err(error) => Entry {
+    match super::source::fetch_github_commit_classified(repository, reference, force_live).await {
+        Ok(sha) => Entry {
+            available: !sha.eq_ignore_ascii_case(commit),
+            latest: sha[..12].to_string(),
+            error: None,
+            checked_at: 0,
+            not_found: false,
+        },
+        Err(super::source::CommitFetchError::NotFound(error)) => Entry {
+            error: Some(friendly_github_update_error(error, reference)),
+            not_found: true,
+            ..Entry::default()
+        },
+        Err(super::source::CommitFetchError::Other(error)) => Entry {
             error: Some(friendly_github_update_error(error, reference)),
             ..Entry::default()
         },
@@ -464,7 +519,13 @@ mod tests {
             let mut cached = cache();
             cached.packages.insert(
                 old_pkg.id.clone(),
-                Entry { latest: "4d9d2f32d7c2".into(), available: true, error: None, checked_at: 0 },
+                Entry {
+                    latest: "4d9d2f32d7c2".into(),
+                    available: true,
+                    error: None,
+                    checked_at: 0,
+                    not_found: false,
+                },
             );
             save_cache(&cached);
         }
@@ -478,5 +539,50 @@ mod tests {
 
         remove_entry(&new_pkg.id).await;
         assert!(!cache().packages.contains_key(&new_pkg.id));
+    }
+
+    #[test]
+    fn not_found_entry_reuses_for_6h_and_never_reuses_transient_errors() {
+        let t0 = 1_800_000_000_000i64;
+        let missing = stamp_checked_at(
+            Entry {
+                error: Some("GitHub 仓库不存在或已设为私有，无法检查更新（不影响已安装版本使用）".into()),
+                not_found: true,
+                ..Entry::default()
+            },
+            t0,
+        );
+        assert_eq!(missing.checked_at, t0);
+
+        // 6 小时内复用 404 负缓存，且保持 available = false、保留原始 checked_at 不续期
+        let reused = reuse_fresh_entry(Some(&missing), t0 + 1000, t0 + 3 * 3_600_000)
+            .expect("6 小时内应命中 404 负缓存");
+        assert!(reused.not_found);
+        assert!(!reused.available);
+        assert_eq!(reused.checked_at, t0);
+        assert_eq!(reused.error, missing.error);
+
+        // 超过 6 小时后过期，允许重新探测一次
+        assert!(reuse_fresh_entry(Some(&missing), t0 + 6 * 3_600_000, t0 + NOT_FOUND_REFRESH_MS).is_none());
+
+        // 缺少条目级 checked_at 时绝不用顶层 Cache.checked_at 续命
+        let legacy_missing = Entry {
+            error: Some("npm 上没有这个包的版本信息".into()),
+            not_found: true,
+            checked_at: 0,
+            ..Entry::default()
+        };
+        assert!(reuse_fresh_entry(Some(&legacy_missing), t0 + 1000, t0 + 2000).is_none());
+
+        // 临时网络/限流错误不记入 404 冷却，下次检查允许正常重试
+        let transient = stamp_checked_at(
+            Entry {
+                error: Some("连接官网更新服务超时".into()),
+                ..Entry::default()
+            },
+            t0,
+        );
+        assert_eq!(transient.checked_at, 0);
+        assert!(reuse_fresh_entry(Some(&transient), t0, t0 + 60_000).is_none());
     }
 }

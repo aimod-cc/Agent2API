@@ -686,14 +686,14 @@ function ModelsFetchModal({ options, onClose }: { options: OpenOptions; onClose:
         }}
       >
         <DialogContent className={failed
-          ? 'w-[min(640px,calc(100vw-48px))]'
+          ? 'models-fetch-error-dialog h-[min(500px,calc(100vh-48px))] w-[min(780px,calc(100vw-36px))]'
           : custom
             ? 'h-[min(560px,calc(100vh-48px))] w-[min(680px,calc(100vw-48px))]'
             : 'h-[min(600px,calc(100vh-48px))] w-[min(1012px,calc(100vw-48px))]'}>
           <DialogHeader className='shrink-0'>
-            <DialogTitle>{t('获取模型 — {name}', { name })}</DialogTitle>
+            <DialogTitle>{failed ? t('获取模型失败 — {name}', { name }) : t('获取模型 — {name}', { name })}</DialogTitle>
           </DialogHeader>
-          <DialogBody className={failed ? undefined : 'min-h-0 flex-1 gap-3 overflow-hidden'}>
+          <DialogBody className='min-h-0 flex-1 gap-3 overflow-hidden'>
             {failed ? <ModelsFetchError message={errorText} /> : custom ? (
               <ModelsFetchCustomPanel
                 status={status}

@@ -172,17 +172,6 @@ export type WebLoginController = {
   dispose(): void
 }
 
-/** autoclaw-oauth.js 的控制器 */
-export type OauthController = {
-  provider: string
-  start(vendor: 'zai' | 'google'): void
-  syncTexts(): void
-  cancel(): void
-  dispose(): void
-}
-
-export type SmsController = { dispose(): void }
-
 export type SharedWindow = {
   workbuddyDesktop?: {
     /** 壳的编译目标平台（'macos' / 'windows' / 'linux' / 'web'） */
@@ -236,32 +225,12 @@ export type SharedWindow = {
     activeProvider?: () => string
     cancelIfActive?: (provider: string) => Promise<boolean>
   }
-  /** 手机验证码引擎（sms-login.js）：只调 create，交互全在引擎里 */
-  wbSmsLogin?: {
-    create(config: {
-      provider: string
-      proxy?: () => unknown
-      onBusyChange?: (busy: boolean) => void
-      onSuccess: (data?: unknown) => unknown
-    }): SmsController | null | undefined
-  }
-  /** AutoClaw 国际版 OAuth 引擎（autoclaw-oauth.js）：create / cancel（模块级遍历） */
-  wbAutoclawOauth?: {
-    create(config: {
-      provider: string
-      mode: () => string
-      hint: () => string
-      proxy?: () => unknown
-      onBusyChange?: (busy: boolean) => void
-      cancelId?: string
-      onSuccess: (result?: unknown) => unknown
-    }): OauthController | null | undefined
-    cancel?: () => void
-  }
   /** 自定义提供商的目录操作（custom-provider-ui.js，账号页那一侧的实现） */
   wbCustomProvidersUi?: {
     remove?: (providerId: string) => Promise<boolean>
   }
+  wbModelsFetchModal?: { open?: (options: { providerId: string; custom?: boolean; name?: string; autoFetch?: boolean; onDone?: () => void; onRefreshed?: () => void }) => void }
+  wbModelsPanel?: { load?: (options?: { force?: boolean }) => Promise<unknown> | unknown; render?: () => void }
   /** 本弹窗的命令式外壳（本文件所在子系统提供，跨模块调用走它） */
   wbAddAccountModal?: { open?: () => void; openProvider?: (provider: string) => void; close?: () => void }
   /** 各家表单块的注册表（本子系统提供；account-panel / 模型管理页要调它的两个入口） */
@@ -282,20 +251,6 @@ export type SharedWindow = {
     list?: PresetRecord[]
     presetOf?: (key: string) => PresetRecord | null
     iconOf?: (key: string) => string
-  }
-  wbModelsFetchModal?: {
-    open?: (options: {
-      providerId: string
-      custom?: boolean
-      name?: string
-      autoFetch?: boolean
-      onDone?: () => void
-      onRefreshed?: () => void
-    }) => void
-  }
-  wbModelsPanel?: {
-    load?: (options?: { force?: boolean }) => Promise<unknown> | unknown
-    render?: () => void
   }
   /** 壳的原始 IPC：POST /api/accounts 在桥里没有具名方法，只能直连 */
   __TAURI_INTERNALS__?: { invoke?: (cmd: string, args: unknown) => Promise<unknown> }
@@ -595,44 +550,13 @@ export function closeAddModals(): void {
   shared().wbAddAccountModal?.close?.()
 }
 
-const configuredModelProviders = new Set<string>()
-
-/** 记录本次添加流程中用户已在「模型列表」分栏配置过模型，添加完成后不再强制弹获取模型窗 */
-export function markProviderModelsConfigured(provider: string): void {
-  const id = String(provider || '').trim()
-  if (id) configuredModelProviders.add(id)
-}
-
-export function consumeProviderModelsConfigured(provider: string): boolean {
-  const id = String(provider || '').trim()
-  if (!id) return false
-  return configuredModelProviders.delete(id)
-}
-
-/** 添加成功后统一收尾：关窗、刷新列表、提示；如果是该提供商的首个账号且未在弹窗内配置过模型，自动弹出获取模型窗口 */
-export async function afterAdd(name: string, label: string, result?: unknown, providerId?: string): Promise<void> {
-  const resultObj = resultRecord(result)
-  const accountObj = resultRecord(resultObj?.account)
-  const sessionObj = resultRecord(resultObj?.session)
-  const resolvedProvider = providerId
-    || (typeof accountObj?.provider === 'string' ? accountObj.provider : '')
-    || (typeof sessionObj?.provider === 'string' ? sessionObj.provider : '')
-  const wasFirstAccount = Boolean(resolvedProvider) && accountCountOf(resolvedProvider) === 0
-  const modelsAlreadyConfigured = consumeProviderModelsConfigured(resolvedProvider)
+/** A successful account save refreshes the accounts list; model refreshes stay user initiated. */
+export async function afterAdd(name: string, label: string, result?: unknown): Promise<void> {
   closeAddModals()
   await shared().wbApp?.refresh?.()
   const added = t('✅ {label}账号已添加{name}', { label, name: name ? `：${name}` : '' })
   const notice = accountImportNotice(result)
   toast(notice ? `${added}\n${t(notice.text)}` : added, notice?.warning ? 'warn' : 'ok')
-  if (wasFirstAccount && resolvedProvider && !modelsAlreadyConfigured) {
-    shared().wbModelsFetchModal?.open?.({
-      providerId: resolvedProvider,
-      custom: false,
-      name: label || resolvedProvider,
-      autoFetch: true,
-      onRefreshed: () => { void shared().wbModelsPanel?.load?.({ force: true }) },
-    })
-  }
 }
 
 /* ─── 表单草稿（非受控输入的「关掉再打开还在」）──────────────

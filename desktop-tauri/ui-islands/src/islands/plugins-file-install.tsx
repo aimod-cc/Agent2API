@@ -1,5 +1,6 @@
 export {
   clampMaxPackBytes,
+  clampMaxScriptPackBytes,
   LEGACY_MAX_PACK_BYTES,
   PluginFileInstallProgress,
   usePluginFileInstall,
