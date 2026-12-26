@@ -20,13 +20,14 @@ node_modules
 .env
 certs
 
-# 桌面壳的 Rust 工程不进镜像（tauri 全家桶），但网关 crate（server/）
-# 与 workspace 清单（Cargo.toml / Cargo.lock）必须进
+# 桌面壳的 Rust 工程不进镜像（tauri 全家桶），但网关 crate（server/）、
+# 内嵌协议 crate（protocol/）与 workspace 清单（Cargo.toml / Cargo.lock）必须进
 desktop-tauri/src-tauri/*
 !desktop-tauri/src-tauri/Cargo.toml
 !desktop-tauri/src-tauri/Cargo.lock
 !desktop-tauri/src-tauri/.cargo
 !desktop-tauri/src-tauri/.cargo/config.toml
+!desktop-tauri/src-tauri/protocol
 !desktop-tauri/src-tauri/server
 desktop-tauri/package.json
 desktop-tauri/package-lock.json

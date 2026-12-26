@@ -96,7 +96,7 @@ COPY desktop-tauri/src-tauri/server/assets src-tauri/server/assets
 # 放进桩层会让「只改了一行 Rust」也把整棵依赖树重编一遍。
 COPY desktop-tauri/ui ui
 RUN cd src-tauri \
-    && find server/src -type f -exec touch {} + \
+    && find protocol/src server/src -type f -exec touch {} + \
     && touch server/build.rs \
     && /build/cargo-build.sh
 
