@@ -164,9 +164,11 @@ fn build_hook_command(
     agents_dir: &Path,
     allowed_patterns: &[&str],
 ) -> Result<(String, Vec<(String, String)>), proto::WireError> {
-    let exe = std::env::current_exe().map_err(|_| {
-        proto::WireError::with_code("无法定位主程序可执行文件以配置 agy 工具拦截钩子", "internal")
-    })?;
+    let exe = super::mcp_shim::strip_windows_verbatim_prefix(
+        &std::env::current_exe().map_err(|_| {
+            proto::WireError::with_code("无法定位主程序可执行文件以配置 agy 工具拦截钩子", "internal")
+        })?,
+    );
     let exe_str = exe.to_string_lossy().to_string();
     if exe_str.is_empty()
         || exe_str.contains('\0')
@@ -193,13 +195,9 @@ fn build_hook_command(
                 "internal",
             ));
         }
-        let mut extra_env = Vec::new();
-        let bin_token = if exe_str.is_ascii() {
-            format!("\"{}\"", exe_str.replace('%', "%%"))
-        } else {
-            extra_env.push((ENV_HOOK_BIN.to_string(), exe_str));
-            format!("\"%{ENV_HOOK_BIN}%\"")
-        };
+        // 统一通过环境变量传递主程序路径，同时规避中文/非 ASCII 路径在 CP936 下乱码与 cmd 元字符转义问题。
+        let extra_env = vec![(ENV_HOOK_BIN.to_string(), exe_str)];
+        let bin_token = format!("\"%{ENV_HOOK_BIN}%\"");
         let mut parts = vec![bin_token, format!("\"{INTERNAL_TOOL_GATE_ARG}\"")];
         for pat in allowed_patterns {
             if pat.contains('"') || pat.chars().any(char::is_control) {
