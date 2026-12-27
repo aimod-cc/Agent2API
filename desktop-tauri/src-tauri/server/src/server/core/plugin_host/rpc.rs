@@ -2442,8 +2442,12 @@ impl RpcAdapter {
             private_failure.clone(),
             lease,
             peek_initial_error,
-        ).with_conversation(if stream { conversation.take() } else { None })
-            .with_workbuddy(workbuddy_failure);
+        )
+        .with_idle_timeout(Duration::from_millis(
+            crate::server::config::timeout_settings().stream_idle_ms(),
+        ))
+        .with_conversation(if stream { conversation.take() } else { None })
+        .with_workbuddy(workbuddy_failure);
         if peek_initial_error {
             if let Err(error) = source.peek_initial_inband_error().await {
                 drop(source);
