@@ -161,6 +161,12 @@ pub const KEY_CORS_ENABLED: &str = "corsEnabled";
 /// 开关由管理面 GET/PUT /api/quota 读写；缺失或非布尔值均回退关闭。
 pub const KEY_QUOTA_API_ENABLED: &str = "quotaApiEnabled";
 
+/// 是否允许不受限 API Key 在管理员已注册时访问普通管理接口（默认关闭）。
+///
+/// 环境变量 `AGENT2API_ALLOW_API_KEY_MANAGEMENT`（`1`/`true`/`0`/`false`）可覆写持久化设置。
+/// 即使开启，高危安全与账户变更接口仍硬性要求管理员会话。
+pub const KEY_ALLOW_API_KEY_MANAGEMENT: &str = "allowApiKeyManagement";
+
 /// 「丢弃保活换行分片」开关的键（详见 `core::upstream::sse::is_newline_keepalive`）。
 ///
 /// 打开后，**声明了该能力位的**提供商（目前只有 WorkBuddy 与 AutoClaw）在下发

@@ -14,7 +14,7 @@ use std::task::{Context, Poll};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::Response;
 use futures::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -61,10 +61,13 @@ pub fn gemini_error_response_with_status(status: u16, error: &GatewayError) -> R
 pub async fn list_models(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    extensions: Extensions,
     uri: Uri,
 ) -> Response {
     let scope = if super::model_access::has_gemini_credential(&headers, uri.query()) {
-        match super::model_access::authenticate_gemini(&headers, uri.query(), "") {
+        let auth_result = super::model_access::authenticate_gemini(&headers, uri.query(), "");
+        crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+        match auth_result {
             Ok(access) => access.scope,
             Err(error) => return gemini_error_response(&error),
         }
@@ -86,10 +89,13 @@ pub async fn get_model(
     State(state): State<ServerState>,
     Path(raw_path): Path<String>,
     headers: HeaderMap,
+    extensions: Extensions,
     uri: Uri,
 ) -> Response {
     let scope = if super::model_access::has_gemini_credential(&headers, uri.query()) {
-        match super::model_access::authenticate_gemini(&headers, uri.query(), "") {
+        let auth_result = super::model_access::authenticate_gemini(&headers, uri.query(), "");
+        crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+        match auth_result {
             Ok(access) => access.scope,
             Err(error) => return gemini_error_response(&error),
         }

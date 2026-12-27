@@ -88,6 +88,7 @@
 //! | `decisions` / `systemone` | OpenAI Decisions / System One | `/v1/decisions` / `/v1/systemone` |
 //! | `tts` | OpenAI Speech（**标准透传**） | `/v1/audio/speech` |
 //! | `gemini_tts` | Gemini `generateContent` + AUDIO（**翻译**） | `/v1/audio/speech` |
+//! | `transcription` | OpenAI Audio Transcriptions（multipart 透传） | `/v1/audio/transcriptions` |
 //!
 //! `tts` 与 `gemini_tts` 是**两件事**：前者请求体原样转发、响应音频原样
 //! 回来（上游本身就是 OpenAI 兼容 TTS 时选它）；后者由网关翻译成 Gemini 的
@@ -169,6 +170,12 @@ pub const PROTOCOL_TTS: &str = "tts";
 /// Gemini 的 `generateContent`，再把返回的裸 PCM 包成 WAV。原生 Gemini
 /// TTS（`gemini-2.5-flash-preview-tts` 之类）选它。
 pub const PROTOCOL_GEMINI_TTS: &str = "gemini_tts";
+/// 协议枚举：OpenAI 语音转写（/v1/audio/transcriptions，multipart 标准透传）
+///
+/// 网关对外与上游均使用 OpenAI 标准的 `multipart/form-data`（`file` + `model` +
+/// 可选参数如 `language` / `prompt` / `response_format` / `temperature` 等）；
+/// 兼容 OpenAI Whisper、Groq、SiliconFlow、NewAPI 与本机 whisper 服务。
+pub const PROTOCOL_TRANSCRIPTION: &str = "transcription";
 
 /// 全部合法协议（校验用；顺序即错误文案与前端下拉的顺序）
 pub const PROTOCOLS: &[&str] = &[
@@ -184,11 +191,17 @@ pub const PROTOCOLS: &[&str] = &[
     PROTOCOL_SYSTEMONE,
     PROTOCOL_TTS,
     PROTOCOL_GEMINI_TTS,
+    PROTOCOL_TRANSCRIPTION,
 ];
 
 /// 语音合成类的两个协议（都是「非对话」形态，走 /v1/audio/speech）。
 pub fn is_speech_protocol(protocol: &str) -> bool {
     protocol == PROTOCOL_TTS || protocol == PROTOCOL_GEMINI_TTS
+}
+
+/// 语音转写协议（非对话形态，走 /v1/audio/transcriptions）。
+pub fn is_transcription_protocol(protocol: &str) -> bool {
+    protocol == PROTOCOL_TRANSCRIPTION
 }
 
 /// 展示名长度上限（字符数；1~64 是契约）

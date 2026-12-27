@@ -1,5 +1,6 @@
 pub(crate) mod declaration;
 pub(super) mod binding;
+pub(crate) mod isolated;
 mod lock;
 pub(crate) mod operations;
 mod paths;
@@ -16,7 +17,15 @@ pub(crate) use secret::Secret;
 pub mod local {
     pub use super::super::antigravity_acp::detect_local_active_emails;
     pub use super::declaration::{identifier, text, Client, CredentialPlan, Declaration};
-    pub use super::lock::client_lock;
+    pub use super::isolated::{
+        close_instance as close_isolated_instance, ensure_shared_config_junction,
+        focus_instance as focus_isolated_instance, launch_env as isolated_launch_env,
+        profile_for as isolated_profile_for,
+        running_accounts_for as running_isolated_accounts_for,
+        sanitized_launch_args as isolated_launch_args, supported as isolated_supported,
+        write_isolated_credentials, IsolatedProfile, RunningIsolatedClient,
+    };
+    pub use super::lock::{client_lock, isolated_lock};
     pub use super::operations::{
         settings::{parse_args, revision, Setting},
         LaunchMode, LaunchWarning, PrepareSelection, Selection,
@@ -28,14 +37,15 @@ pub mod local {
     pub use super::secret::Secret;
     pub use super::storage::{edits, pending_list, rollback, targets, Edit, Journal, Target};
     pub use super::windows::{
-        close, hot_switch_targets, running, running_has_args, start, stop_hot_services,
-        wait_hot_services_respawn, HotSwitchRespawn,
+        close, close_isolated, focus_isolated, hot_switch_targets, running, running_has_args,
+        running_isolated, start, start_isolated, stop_hot_services, wait_hot_services_respawn,
+        HotSwitchRespawn,
     };
     pub use tokio_util::sync::CancellationToken;
 }
 
 pub(crate) use binding::{Caller, RemoteCaller};
-pub(crate) use operations::{cancel, confirm, prepare, retry_start, status, restore, settings, configure, LaunchWarning};
+pub(crate) use operations::{cancel, confirm, isolated_close, isolated_focus, prepare, retry_start, status, restore, settings, configure, LaunchWarning};
 
 use serde_json::{json, Value};
 use super::manifest::Options;

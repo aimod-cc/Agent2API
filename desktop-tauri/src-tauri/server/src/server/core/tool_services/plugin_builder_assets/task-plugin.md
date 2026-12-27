@@ -27,6 +27,7 @@ Place the JSON manifest block at the top of `script.js`:
   "description": "Keep login session alive and run daily check-in.",
   "author": "your-name",
   "homepage": "https://github.com/owner/repo",
+  "minAppVersion": "3.7.6",
   "category": "checkin",
   "defaultCron": "15 8 * * *",
   "timeoutSecs": 60,
@@ -182,6 +183,12 @@ export async function onSchedule(ctx) {
   - Keep `pack.json` (`"category": "scheduled_task"`, `"target": "task-script"`) and `script.js` / `plugin.js` at the repository root with matching `id` and `version`, attach `*-task-script.zip` to a non-draft GitHub Release, and add GitHub topic `agent2api-plugin` (or reference `"target": "task-script"` in a `schemaVersion: 2` custom plugin source).
 
 ## 6. Protocol & Distribution Changelog
+
+### After `3.7.6`: Optional `minAppVersion` / `min_app_version` Compatibility Guard
+
+- **What changed**: Scheduled task plugins now support optional `"minAppVersion"` (alias `"min_app_version"`) in both the `@agent2api-task-plugin` header and `pack.json`. Older hosts fail cleanly with an app-upgrade message before import/download. Store catalogs keep incompatible items visible with dedicated compatibility fields (`hostCompatible`, `upgradeAppRequired`, `compatibilityReason`), mark `updatable: false`, and exclude them from update counts and automatic updates.
+- **Effective from**: First Agent2API release after `3.7.6` (built-in Skill `1.0.15`).
+- **Compatibility & migration**: 100% backward-compatible with all existing task scripts and `.zip` packages; no changes required unless you need to enforce a minimum host version.
 
 ### 2026-12 (after `3.6.6`): Interactive CAPTCHA Channel (`permissions.captcha` & `ctx.captcha.solve`)
 

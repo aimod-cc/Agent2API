@@ -33,6 +33,7 @@ Agent2API 的 **定时任务类插件（Scheduled Task Plugin）** 是一种**�
   "id": "demo-site-checkin",
   "name": "示例站点自动签到",
   "version": "1.0.0",
+  "minAppVersion": "3.7.6",
   "description": "支持账号密码或短信验证码登录，并每日自动签到领取积分",
   "defaultCron": "0 9 * * *",
   "defaultTimezone": "Asia/Shanghai",
@@ -127,6 +128,7 @@ export async function onSchedule(ctx) {
 | `id` | 是 | string | 插件唯一标识，仅允许小写字母开头，由 `a-z`、`0-9`、`-` 组成，最长 64 字符 |
 | `name` | 是 | string | 展示给用户的插件名称 |
 | `version` | 否 | string | 语义化版本号（如 `1.0.0`），默认 `1.0.0` |
+| `minAppVersion` | 否 | string | 最低主程序语义化版本（兼容别名 `min_app_version`，也可写在 `pack.json` 中） |
 | `description` | 否 | string | 插件简介 |
 | `defaultCron` | 否 | string | 新建任务时的默认 5 段 Cron 表达式（分 时 日 月 周），默认 `0 9 * * *` |
 | `defaultTimezone` | 否 | string | 默认 IANA 时区（如 `Asia/Shanghai`、`UTC`），默认 `Asia/Shanghai` |
@@ -468,6 +470,12 @@ export async function onAction(action, ctx) {
 ---
 
 ## 8. 协议与分发变更记录
+
+### 2026-12（3.7.6 之后）：支持可选 `minAppVersion` / `min_app_version` 最低版本校验
+
+- **变更内容**：`@agent2api-task-plugin` 头部与 `pack.json` 均支持可选 `"minAppVersion"`（兼容 `"min_app_version"`）；低于该版本时在导入与下载前直接拦截并提示升级主程序。商店目录保留不兼容条目并透传 `hostCompatible`、`upgradeAppRequired`、`compatibilityReason`，将 `updatable` 置为 `false` 且不计入可更新数与后台自动更新。
+- **生效版本**：主程序 `3.7.6` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.15`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**，现有脚本与 `.zip` 包无需强制修改。
 
 ### 2026-12（3.6.6 之后）：定时任务插件开放受控人机验证通道（`permissions.captcha` 与 `ctx.captcha.solve`）
 

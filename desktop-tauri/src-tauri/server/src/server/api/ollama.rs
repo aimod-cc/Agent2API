@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body, Bytes};
 use axum::extract::{Extension, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use serde_json::{json, Map, Value};
@@ -40,8 +40,12 @@ pub async fn ps() -> Response {
 }
 
 /// GET /api/tags
-pub async fn tags(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let scope = match optional_key_scope(&headers) {
+pub async fn tags(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
+    let scope = match optional_key_scope(&headers, &extensions) {
         Ok(scope) => scope,
         Err(resp) => return resp,
     };
@@ -84,9 +88,10 @@ pub async fn tags(State(state): State<ServerState>, headers: HeaderMap) -> Respo
 pub async fn show(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    extensions: Extensions,
     body: Bytes,
 ) -> Response {
-    let scope = match optional_key_scope(&headers) {
+    let scope = match optional_key_scope(&headers, &extensions) {
         Ok(scope) => scope,
         Err(resp) => return resp,
     };
@@ -238,9 +243,12 @@ pub async fn chat(
 
 fn optional_key_scope(
     headers: &HeaderMap,
+    extensions: &Extensions,
 ) -> Result<Option<crate::server::core::key_scope::KeyScope>, Response> {
     if headers.contains_key("x-api-key") || headers.contains_key(header::AUTHORIZATION) {
-        match super::model_access::authenticate(headers, "") {
+        let auth_result = super::model_access::authenticate(headers, "");
+        crate::server::http::record_gateway_auth_outcome(headers, extensions, &auth_result);
+        match auth_result {
             Ok(access) => Ok(access.scope),
             Err(error) => Err(error.payload_response()),
         }

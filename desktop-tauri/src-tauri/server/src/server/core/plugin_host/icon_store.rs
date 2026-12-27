@@ -428,6 +428,7 @@ mod tests {
             support_state: PackSupportState::Supported,
             required_version: None,
             update_required: false,
+            upgrade_app_required: false,
             compatibility_error: None,
             unavailable_reason: None,
             enabled,

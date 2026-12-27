@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchAccounts,
   fetchCustomProviders,
-  fetchUsageSnapshot,
   queryAccounts,
   refreshExpiringAccounts,
   setAccountEnabled,
@@ -10,12 +9,19 @@ import {
   type AccountQueryCounts,
   type AccountQueryGroup,
   type AccountStatusFilter,
-  type UsageRow,
 } from '../core/api'
 import { formatRelativeTime, providerDisplayName, syncProviderLabels } from '../core/format'
 import { t } from '../core/i18n'
 import { serverIdentity } from '../core/servers'
-import { usageDisplayOf } from '../core/usage'
+import { parseMobileQuota, supportsAccountUsage } from '../core/usage-model'
+import {
+  cancelAllUsageQueries,
+  queryBatchUsage,
+  setUsageSettledHandler,
+  syncUsageSnapshot,
+  useUsageClock,
+  useUsageStore,
+} from '../core/usage-controller'
 import { store, useStore } from '../core/store'
 import {
   CommonScaffold,
@@ -27,12 +33,18 @@ import {
   TonalIconButton,
 } from '../ui/components'
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
+import { usageTaskPending } from '../../../ui-shared/usage-query-task'
 import {
   AccountsFilterSheet,
   activeAdvancedFilterCount,
   DEFAULT_ACCOUNT_FILTERS,
   type AccountFilters,
 } from './AccountsFilterSheet'
+import {
+  AccountQuotaSection,
+  BatchQuotaBanner,
+  GroupQuotaHeader,
+} from './MobileQuotaCard'
 
 const PAGE_SIZE = 50
 const COLLAPSED_PROVIDERS_KEY = 'agent2api.mobile.accounts.collapsed'
@@ -109,7 +121,7 @@ export function AccountsView() {
   const [currentByProvider, setCurrentByProvider] = useState<Record<string, string | null>>(
     () => session?.accounts?.currentAccountIds || {},
   )
-  const [usageMap, setUsageMap] = useState<Record<string, UsageRow>>({})
+  const usageState = useUsageStore()
   const [keyword, setKeyword] = useState('')
   const [filters, setFilters] = useState<AccountFilters>(DEFAULT_ACCOUNT_FILTERS)
   const [filterOpen, setFilterOpen] = useState(false)
@@ -249,16 +261,7 @@ export function AccountsView() {
     if (!server?.base) return
     const controller = new AbortController()
     const id = serverIdentity()
-    fetchUsageSnapshot(controller.signal)
-      .then(snap => {
-        if (serverIdentity() !== id) return
-        const next: Record<string, UsageRow> = {}
-        for (const row of snap.results || []) {
-          if (row.id) next[row.id] = row
-        }
-        setUsageMap(next)
-      })
-      .catch(() => {})
+    void syncUsageSnapshot({ signal: controller.signal, forceFull: true })
     fetchCustomProviders(controller.signal)
       .then(customRes => {
         if (serverIdentity() !== id) return
@@ -288,6 +291,60 @@ export function AccountsView() {
     return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [revision, server?.base, keyword, filters, collapsedKey])
+
+  // 额度查询任务完成后自动刷新分组汇总与筛选计数
+  const loadAccountsRef = useRef(loadAccounts)
+  loadAccountsRef.current = loadAccounts
+  useEffect(() => {
+    setUsageSettledHandler(() => {
+      void loadAccountsRef.current()
+    })
+    return () => setUsageSettledHandler(null)
+  }, [])
+
+  const accountFeatures = session?.accountFeatures
+  const hasPendingUsage = useMemo(
+    () => Object.values(usageState.tasks).some(usageTaskPending),
+    [usageState.tasks],
+  )
+  const startingAllUsage = usageState.startingKeys.includes('batch:*')
+  const hasVisibleCountdowns = useMemo(
+    () => accounts.some(acc => {
+      const row = usageState.rows[acc.id]
+      if (!row) return false
+      return parseMobileQuota(row, usageState.dailyBurn[acc.id]).hasLiveCountdown
+    }),
+    [accounts, usageState.rows, usageState.dailyBurn],
+  )
+  const quotaNow = useUsageClock(
+    hasPendingUsage || hasVisibleCountdowns,
+    hasPendingUsage ? 1_000 : 30_000,
+  )
+
+  const queryableIdsByProvider = useMemo(() => {
+    const byId = new Map<string, Account>()
+    for (const acc of session?.accounts?.accounts || []) {
+      if (acc.id) byId.set(acc.id, acc)
+    }
+    for (const acc of accounts) {
+      if (acc.id) byId.set(acc.id, acc)
+    }
+    const map = new Map<string, string[]>()
+    for (const acc of byId.values()) {
+      if (acc.available === false || !supportsAccountUsage(acc, accountFeatures)) continue
+      const key = (acc.provider || 'other').trim().toLowerCase()
+      const list = map.get(key)
+      if (list) list.push(acc.id)
+      else map.set(key, [acc.id])
+    }
+    return map
+  }, [session?.accounts?.accounts, accounts, accountFeatures])
+
+  const totalQueryableCount = useMemo(() => {
+    let n = 0
+    for (const ids of queryableIdsByProvider.values()) n += ids.length
+    return n
+  }, [queryableIdsByProvider])
 
   const [breakerNow, setBreakerNow] = useState(() => Date.now())
   const hasActiveBreaker = useMemo(
@@ -329,6 +386,7 @@ export function AccountsView() {
   const visibleGroups = useMemo<Array<{
     provider: string
     label?: string
+    group?: AccountQueryGroup
     list: Account[]
     matchedCount: number
     isCollapsed: boolean
@@ -345,6 +403,7 @@ export function AccountsView() {
       const result: Array<{
         provider: string
         label?: string
+        group?: AccountQueryGroup
         list: Account[]
         matchedCount: number
         isCollapsed: boolean
@@ -364,6 +423,7 @@ export function AccountsView() {
         result.push({
           provider: rawProvider,
           label: g.label,
+          group: g,
           list,
           matchedCount: Math.max(matchedCount, list.length),
           isCollapsed,
@@ -534,6 +594,18 @@ export function AccountsView() {
           {advCount > 0 ? <span className='fc-filter-badge'>{advCount}</span> : null}
         </button>
       </div>
+      <BatchQuotaBanner
+        batch={usageState.batch}
+        tasks={usageState.tasks}
+        rows={usageState.rows}
+        onlyFailedActive={filters.usage === 'failed'}
+        onToggleOnlyFailed={() =>
+          setFilters(prev => ({
+            ...prev,
+            usage: prev.usage === 'failed' ? 'all' : 'failed',
+          }))
+        }
+      />
     </>
   )
 
@@ -545,6 +617,17 @@ export function AccountsView() {
       stickyHeader={stickyHeader}
       actions={
         <>
+          <TonalIconButton
+            icon={hasPendingUsage ? 'stop' : 'gauge'}
+            primary={hasPendingUsage}
+            spinning={startingAllUsage}
+            disabled={startingAllUsage || (!hasPendingUsage && totalQueryableCount === 0)}
+            onClick={() => {
+              if (hasPendingUsage) void cancelAllUsageQueries()
+              else void queryBatchUsage(undefined, t('全部'))
+            }}
+            title={hasPendingUsage ? t('取消额度查询') : t('查询全部账号额度')}
+          />
           <TonalIconButton
             icon='calendar'
             onClick={() => store.setTab('checkin')}
@@ -599,56 +682,31 @@ export function AccountsView() {
           }
         />
       ) : (
-        visibleGroups.map(({ provider, label, list, matchedCount, isCollapsed }) => (
+        visibleGroups.map(({ provider, label, group, list, matchedCount, isCollapsed }) => {
+          const providerKey = provider.toLowerCase()
+          const groupQueryableIds = queryableIdsByProvider.get(providerKey) || []
+          let groupBusyCount = 0
+          for (const id of groupQueryableIds) {
+            if (usageTaskPending(usageState.tasks[id])) groupBusyCount++
+          }
+
+          return (
           <div
             key={provider}
             style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
           >
-            <button
-              type='button'
-              className='fc-group-header-btn'
-              aria-expanded={!isCollapsed}
-              onClick={() => handleToggleGroup(provider)}
-            >
-              <span
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  minWidth: 0,
-                  flex: 1,
-                }}
-              >
-                <GlyphIcon
-                  name={isCollapsed ? 'chevron-right' : 'chevron-down'}
-                  size={16}
-                />
-                <ProviderAvatar provider={provider} size={22} />
-                <span
-                  style={{
-                    fontSize: 13.5,
-                    fontWeight: 700,
-                    color: 'var(--fc-text)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {providerDisplayName(provider, label)}
-                </span>
-              </span>
-              <span
-                style={{
-                  fontSize: 12,
-                  color: 'var(--fc-text-tertiary)',
-                  flexShrink: 0,
-                }}
-              >
-                {!isCollapsed && hasMore && matchedCount > list.length
-                  ? t('{shown} / {total} 个', { shown: list.length, total: matchedCount })
-                  : t('{n} 个', { n: matchedCount })}
-              </span>
-            </button>
+            <GroupQuotaHeader
+              provider={provider}
+              label={label}
+              group={group}
+              shownCount={list.length}
+              matchedCount={matchedCount}
+              hasMore={hasMore}
+              isCollapsed={isCollapsed}
+              queryableIds={groupQueryableIds}
+              busyCount={groupBusyCount}
+              onToggle={() => handleToggleGroup(provider)}
+            />
             {!isCollapsed
               ? list.map(acc => {
                   const title = accountTitle(acc)
@@ -657,16 +715,10 @@ export function AccountsView() {
                   const isPrimary =
                     currentId === acc.id ||
                     (acc.provider ? currentByProvider[acc.provider] === acc.id : false)
-                  const usage = usageMap[acc.id]
-                  const usageDisplay = usage ? usageDisplayOf(usage) : null
-                  const usageText = usageDisplay?.summary || ''
-                  const usageTone = usageDisplay?.tone === 'danger'
-                    ? 'danger'
-                    : usageDisplay?.tone === 'warning'
-                      ? 'warning'
-                      : usageDisplay?.tone === 'ok'
-                        ? 'primary'
-                        : 'neutral'
+                  const usageRow = usageState.rows[acc.id]
+                  const usageTask = usageState.tasks[acc.id]
+                  const usageStarting = usageState.startingKeys.includes(`single:${acc.id}`)
+                  const accSupportsUsage = supportsAccountUsage(acc, accountFeatures)
                   const expiresAt = acc.accessTokenExpiresAt || acc.tokenExpiresAt || acc.expiresAt
 
                   return (
@@ -753,17 +805,28 @@ export function AccountsView() {
                           if (enabled) return <TonalChip tone='success'>就绪</TonalChip>
                           return <TonalChip>已停用</TonalChip>
                         })()}
-                        {usageText ? <TonalChip tone={usageTone}>{usageText}</TonalChip> : null}
                         {expiresAt ? (
                           <TonalChip>令牌 {formatRelativeTime(expiresAt)}</TonalChip>
                         ) : null}
                       </div>
+
+                      <AccountQuotaSection
+                        account={acc}
+                        row={usageRow}
+                        task={usageTask}
+                        allTasks={usageState.tasks}
+                        starting={usageStarting}
+                        dailyBurn={usageState.dailyBurn[acc.id]}
+                        supportsUsage={accSupportsUsage}
+                        now={quotaNow}
+                      />
                     </RecordCard>
                   )
                 })
               : null}
           </div>
-        ))
+          )
+        })
       )}
 
       {hasMore ? (

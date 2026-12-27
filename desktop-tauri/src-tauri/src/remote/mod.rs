@@ -35,6 +35,8 @@ where
                     | "remote_stream_open"
                     | "remote_stream_read"
                     | "remote_stream_close"
+                    | "export_accounts"
+                    | "export_account_files"
                     | "export_database"
                     | "import_database"
                     | "direct_credentials"

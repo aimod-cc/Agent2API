@@ -37,11 +37,13 @@ Local usage collectors read logs and databases belonging to local AI clients, so
     "wasm32-unknown-unknown": "mytool.wasm"
   },
   "icons": "assets",
-  "homepage": "https://github.com/owner/mytool-collector"
+  "homepage": "https://github.com/owner/mytool-collector",
+  "min_app_version": "3.7.6"
 }
 ```
 
 - `category` **must** be `"local_collector"`, `protocol` **must** be `1`, and `collector.id` / `collector.name` are **required** (lowercase slug `a-z`, `0-9`, `-`). Third-party packages should not reuse official `agent2api-collector-*` IDs.
+- `min_app_version` (optional, alias `minAppVersion`): minimum Agent2API semver required. Unknown `collector.*` capabilities guide users to upgrade the app; any non-`collector.*` network/provider capability remains strictly rejected.
 
 ### `wasm.json`
 
@@ -228,6 +230,12 @@ Compile with `cargo build --release --target wasm32-unknown-unknown`, place `pac
 For third-party distribution: keep `pack.json` (`"category": "local_collector"`, `protocol: 1`, required `collector: { id, name }`) and `wasm.json` (`abi: 1`, zero `origins`, only read-only caps, non-empty `allowed_roots`) at the repository root, release `{id}-{version}-wasm32-unknown-unknown.zip` (≤ 16 MiB, ≤ 128 entries), and either add GitHub topic **`agent2api-plugin`**, share `owner/repo` for GitHub direct install, or list the entry in a `schemaVersion: 2` custom plugin source catalog.
 
 ## 5. Protocol Changelog
+
+### After `3.7.6`: Optional `min_app_version` & Local-Client Compatibility Precheck
+
+- **What changed**: Added optional `"min_app_version"` (alias `"minAppVersion"`) in `pack.json` and per-release `abi` / `requires` / `minAppVersion` catalog prechecks. Unknown `collector.*` capabilities prompt upgrading the app (without setting `error: true` or hiding store items); non-`collector.*` capabilities (e.g. `http.v1`) remain strictly rejected. In remote desktop mode, the desktop client re-validates compatibility against its own local version and capability list before display and download.
+- **Effective from**: First Agent2API release after `3.7.6` (built-in Skill `1.0.15`).
+- **Compatibility & migration**: 100% backward-compatible; existing collector plugins require no changes.
 
 ### After `3.6.2-beta.2`: Unified Third-Party Distribution Support
 

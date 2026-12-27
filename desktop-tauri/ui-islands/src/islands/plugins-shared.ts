@@ -18,13 +18,17 @@ export type PluginBridge = {
     refresh?: () => Promise<boolean>
     refreshPluginPages?: (payload?: PluginMutation) => Promise<void> | void
     updatePluginsBadge?: (count: number) => void
-    showPage?: (page: string) => void
+    showPage?: (page: string, options?: { persist?: boolean; checkUpdate?: boolean }) => void
     readonly currentPage?: string
   }
 }
 
 export function bridge(): PluginBridge {
   return window as unknown as PluginBridge
+}
+
+export function openAppUpdate(): void {
+  bridge().wbApp?.showPage?.('settings', { checkUpdate: true })
 }
 
 export function errorMessage(error: unknown): string {

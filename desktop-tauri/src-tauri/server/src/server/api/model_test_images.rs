@@ -129,6 +129,8 @@ pub(super) async fn finalize(
         request_body,
         raw_body,
         &HeaderMap::new(),
+        None,
+        false,
         telemetry,
         proxy_override,
     )

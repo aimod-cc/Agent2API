@@ -127,6 +127,7 @@ enum TestProtocol {
     Decisions,
     SystemOne,
     Tts,
+    Transcription,
 }
 
 impl TestProtocol {
@@ -147,8 +148,10 @@ impl TestProtocol {
             "decisions" | "decision" | "openai_decisions" => Ok(Self::Decisions),
             "systemone" | "system_one" | "system-one" => Ok(Self::SystemOne),
             "tts" | "speech" | "audio_speech" | "audio/speech" | "gemini_tts" => Ok(Self::Tts),
+            "transcription" | "transcriptions" | "asr" | "stt" | "audio_transcription"
+            | "audio_transcriptions" | "audio/transcriptions" => Ok(Self::Transcription),
             other => Err(format!(
-                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / images_generations / images_edits / embeddings / rerank / decisions / systemone / tts）"
+                "不支持的测试协议 {other}（可选 chat_completions / responses / anthropic / gemini / images_generations / images_edits / embeddings / rerank / decisions / systemone / tts / transcription）"
             )),
         }
     }
@@ -166,6 +169,7 @@ impl TestProtocol {
             Self::Decisions => "decisions",
             Self::SystemOne => "systemone",
             Self::Tts => "tts",
+            Self::Transcription => "transcription",
         }
     }
 
@@ -441,6 +445,23 @@ fn build_protocol_request(
                 "input": prompt,
             });
             Ok((req.clone(), req))
+        }
+        TestProtocol::Transcription => {
+            // 语音转写测试：内置 0.5 秒 16kHz 单声道 PCM WAV，无需用户上传音频即可验通上游。
+            let wav = super::transcriptions::synthetic_test_wav();
+            let mut fields = Vec::new();
+            let trimmed_prompt = prompt.trim();
+            if !trimmed_prompt.is_empty() && trimmed_prompt != DEFAULT_TEST_PROMPT {
+                fields.push(("prompt".to_string(), trimmed_prompt.to_string()));
+            }
+            let (payload, summary) = super::transcriptions::build_internal_payload(
+                model,
+                "connectivity-test.wav",
+                "audio/wav",
+                &wav,
+                &fields,
+            );
+            Ok((summary, payload))
         }
         TestProtocol::SystemOne => {
             let req = json!({
@@ -847,6 +868,55 @@ fn translate_completion(
                 },
             }
         }
+        TestProtocol::Transcription => {
+            let content_type = chat_completion
+                .get("contentType")
+                .and_then(Value::as_str)
+                .unwrap_or("application/json");
+            let encoded = chat_completion
+                .get("bodyBase64")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let decoded = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                encoded.trim(),
+            );
+            let raw_response = decoded
+                .as_ref()
+                .ok()
+                .and_then(|bytes| pipeline::capture_raw_body(bytes));
+            let text = chat_completion
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let reply = if !text.is_empty() {
+                format!("语音转写成功：{text}")
+            } else if let Ok(bytes) = decoded {
+                format!(
+                    "语音转写连通正常（测试静音音频返回空文本，响应 {} 字节，{}）",
+                    bytes.len(),
+                    content_type
+                )
+            } else {
+                return TestOutcome {
+                    status: 502,
+                    error: Some("上游未返回有效的语音转写响应".to_string()),
+                    reply: String::new(),
+                    reasoning_text: String::new(),
+                    raw_response: None,
+                    images: Vec::new(),
+                };
+            };
+            TestOutcome {
+                status,
+                error: None,
+                reply,
+                reasoning_text: String::new(),
+                raw_response,
+                images: Vec::new(),
+            }
+        }
         TestProtocol::Decisions | TestProtocol::SystemOne => TestOutcome {
             status,
             error: None,
@@ -954,6 +1024,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         crate::server::core::providers::decisions::provider_model_is_decision(&provider, &model);
     let is_tts =
         crate::server::core::providers::speech::provider_model_is_speech(&provider, &model);
+    let is_transcription =
+        crate::server::core::providers::transcription::provider_model_is_transcription(&provider, &model);
     let default_decision_protocol = if is_decision {
         crate::server::core::custom_providers::effective_protocol_for(&provider, Some(&model))
             .as_deref()
@@ -981,6 +1053,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         "rerank"
     } else if protocol_raw.is_empty() && is_tts {
         "tts"
+    } else if protocol_raw.is_empty() && is_transcription {
+        "transcription"
     } else if protocol_raw.is_empty() && is_decision {
         default_decision_protocol.as_str()
     } else {
@@ -1043,6 +1117,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
         TestProtocol::Rerank
     } else if protocol_raw.is_empty() && is_tts {
         TestProtocol::Tts
+    } else if protocol_raw.is_empty() && is_transcription {
+        TestProtocol::Transcription
     } else if protocol_raw.is_empty() && is_decision {
         default_decision_protocol
     } else {
@@ -1115,6 +1191,18 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
             "当前模型未配置为语音合成协议，请切换为对应协议测试，或在模型管理中调整请求协议",
         );
     }
+    if is_transcription && protocol != TestProtocol::Transcription {
+        return errors::management_error(
+            400,
+            "语音转写模型请使用 Transcription（/v1/audio/transcriptions）协议测试",
+        );
+    }
+    if !is_transcription && protocol == TestProtocol::Transcription {
+        return errors::management_error(
+            400,
+            "当前模型未配置为语音转写协议，请切换为对应协议测试，或在模型管理中调整请求协议",
+        );
+    }
     if !is_embedding && protocol == TestProtocol::Embeddings {
         return errors::management_error(
             400,
@@ -1178,6 +1266,7 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
                     model_test_images::DEFAULT_IMAGE_EDIT_PROMPT.to_string()
                 }
                 TestProtocol::Tts => DEFAULT_TEST_TTS_PROMPT.to_string(),
+                TestProtocol::Transcription => String::new(),
                 _ => DEFAULT_TEST_PROMPT.to_string(),
             }
         } else {
@@ -1196,6 +1285,8 @@ pub async fn run_model_test(State(state): State<ServerState>, headers: HeaderMap
             | TestProtocol::Rerank
             | TestProtocol::Decisions
             | TestProtocol::SystemOne
+            | TestProtocol::Tts
+            | TestProtocol::Transcription
     ) {
         false
     } else {
@@ -1419,6 +1510,7 @@ async fn run_forward(
             TestProtocol::ImagesEdits => state.upstream().edit_images(request).await,
             TestProtocol::Embeddings => state.upstream().create_embeddings(request).await,
             TestProtocol::Tts => state.upstream().create_speech(request).await,
+            TestProtocol::Transcription => state.upstream().create_transcription(request).await,
             TestProtocol::Rerank => state.upstream().create_rerank(request).await,
             TestProtocol::Decisions => {
                 state

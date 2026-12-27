@@ -23,6 +23,7 @@
   "正在连接服务器…": "Conectando ao servidor…",
   "登录": "Entrar",
   "登录后可在「网关 Key」页为 API 客户端创建密钥": "Após entrar, você pode criar chaves na página “Chave do gateway” para clientes de API",
+  "管理员登录已开启，推荐使用管理员账号登录；若需使用 Key 登录，请先在「设置 → 安全 → 管理接口访问控制」中开启允许。受限模型 Key 不能登录面板。": "O login de administrador está ativado. Recomenda-se entrar com uma conta de administrador. Para entrar com uma chave API, habilite em Configurações → Segurança → Controle de acesso da API de gerenciamento. Chaves de modelo restritas não podem acessar o painel.",
   "管理员账号": "Conta de administrador",
   "继续": "Continuar",
   "至少 8 位": "Mínimo de 8 caracteres",

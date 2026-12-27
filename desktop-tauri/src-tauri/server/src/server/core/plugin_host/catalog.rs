@@ -90,6 +90,216 @@ fn retain_wasm_platforms(item: &mut Value) {
     }
 }
 
+fn evaluate_compatibility_for_version(
+    current_version: &str,
+    category: Option<&str>,
+    protocol: Option<u32>,
+    abi: Option<u32>,
+    requires: &[String],
+    min_app_version: Option<&str>,
+) -> super::wasm::manifest::HostCompatibility {
+    let effective_protocol = protocol.filter(|ver| *ver > 0);
+    match category {
+        Some("local_collector") => {
+            crate::server::core::local_direct::manifest::check_collector_host_compatibility_for_version(
+                current_version,
+                effective_protocol,
+                abi,
+                requires,
+                min_app_version,
+            )
+        }
+        Some("scheduled_task") => {
+            crate::server::core::task_plugins::types::check_task_host_compatibility_for_version(
+                current_version,
+                min_app_version,
+            )
+        }
+        _ => super::wasm::manifest::check_host_compatibility_for_version(
+            current_version,
+            effective_protocol,
+            abi,
+            requires,
+            min_app_version,
+        ),
+    }
+}
+
+fn read_string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .take(256)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn apply_host_compatibility_for_version(item: &mut Value, current_version: &str) {
+    let category = item["category"].as_str();
+    let protocol = item
+        .get("protocol")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let abi = item
+        .get("abi")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let requires = read_string_list(item.get("requires"));
+    let min_app = item
+        .get("minAppVersion")
+        .or_else(|| item.get("min_app_version"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let compat = evaluate_compatibility_for_version(
+        current_version,
+        category,
+        protocol,
+        abi,
+        &requires,
+        min_app.as_deref(),
+    );
+    item["hostCompatible"] = json!(compat.compatible);
+    item["upgradeAppRequired"] = json!(compat.upgrade_app_required);
+    item["missingCapabilities"] = json!(compat.missing_capabilities);
+    item["compatibilityReason"] = json!(compat.reason);
+    if let Some(clean_min) = compat.min_app_version {
+        item["minAppVersion"] = json!(clean_min);
+    }
+    // 兼容旧版缓存：若条目此前仅因版本/协议/能力不兼容被误置为 error: true，则实时纠偏，避免污染全局横幅。
+    if item["error"] == true {
+        let old_reason = item["reason"].as_str().unwrap_or("");
+        if super::wasm::manifest::error_requires_app_upgrade(old_reason)
+            || old_reason.starts_with("插件要求协议 ")
+            || old_reason.starts_with("采集插件要求协议 ")
+            || old_reason.starts_with("插件要求沙箱接口 ")
+            || old_reason.starts_with("采集插件要求沙箱接口 ")
+        {
+            item["error"] = json!(false);
+            item["reason"] = if compat.compatible {
+                Value::Null
+            } else {
+                json!(compat.reason)
+            };
+        }
+    }
+    // 主程序升级后，此前记录的 latestIncompatibleVersion 若在旧缓存中已满足当前主程序，交由下次刷新重新选举。
+}
+
+fn select_catalog_release(
+    entry: &Value,
+    id: &str,
+    detail: &update::PluginDetail,
+    channels: crate::server::config::UpdateChannels,
+    current_version: &str,
+) -> Result<Option<(update::ReleaseAssets, super::wasm::manifest::HostCompatibility, Option<String>, Option<String>)>, UpdateError> {
+    let category = entry["category"].as_str();
+    let fallback_abi = entry
+        .get("abi")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let fallback_requires = read_string_list(entry.get("requires"));
+    let fallback_min_app = entry
+        .get("minAppVersion")
+        .or_else(|| entry.get("min_app_version"))
+        .and_then(Value::as_str)
+        .and_then(|s| super::wasm::manifest::normalize_min_app_version(Some(s)));
+    let proto_opt = (detail.protocol > 0).then_some(detail.protocol);
+
+    let enrich = |mut assets: update::ReleaseAssets| {
+        if assets.abi.is_none() {
+            assets.abi = fallback_abi;
+        }
+        if assets.requires.is_empty() && !fallback_requires.is_empty() {
+            assets.requires = fallback_requires.clone();
+        }
+        if assets.min_app_version.is_none() {
+            assets.min_app_version = fallback_min_app.clone();
+        }
+        let compat = evaluate_compatibility_for_version(
+            current_version,
+            category,
+            proto_opt,
+            assets.abi,
+            &assets.requires,
+            assets.min_app_version.as_deref(),
+        );
+        (assets, compat)
+    };
+
+    if let Some(items) = entry["releases"].as_array() {
+        let mut best_compatible: Option<(update::ReleaseAssets, super::wasm::manifest::HostCompatibility)> = None;
+        let mut best_any: Option<(update::ReleaseAssets, super::wasm::manifest::HostCompatibility)> = None;
+        let mut parse_error: Option<UpdateError> = None;
+        for release in items {
+            if release.is_null() { continue; }
+            let mut assets = match update::pick_release_assets(release, id, Some(detail)) {
+                Some(assets) => assets,
+                None => {
+                    parse_error = Some(UpdateError::new("官网插件版本或附件格式无效"));
+                    continue;
+                }
+            };
+            if !channels.accepts(assets.prerelease) { continue; }
+            if let Err(error) = update::validate_release_urls(release, &assets, id) {
+                parse_error = Some(error);
+                continue;
+            }
+            assets.require_signed = true;
+            let (enriched, compat) = enrich(assets);
+            if best_any.as_ref().is_none_or(|(best, _)| {
+                crate::server::core::update::compare_versions(&enriched.version, &best.version) == Some(1)
+            }) {
+                best_any = Some((enriched.clone(), compat.clone()));
+            }
+            if compat.compatible
+                && best_compatible.as_ref().is_none_or(|(best, _)| {
+                    crate::server::core::update::compare_versions(&enriched.version, &best.version) == Some(1)
+                })
+            {
+                best_compatible = Some((enriched, compat));
+            }
+        }
+        if let Some((compat_rel, compat)) = best_compatible {
+            let (latest_incompat_ver, latest_incompat_reason) = match best_any {
+                Some((any_rel, any_compat))
+                    if !any_compat.compatible
+                        && crate::server::core::update::compare_versions(&any_rel.version, &compat_rel.version) == Some(1) =>
+                {
+                    (Some(any_rel.version), any_compat.reason)
+                }
+                _ => (None, None),
+            };
+            return Ok(Some((compat_rel, compat, latest_incompat_ver, latest_incompat_reason)));
+        }
+        if let Some((any_rel, any_compat)) = best_any {
+            return Ok(Some((any_rel, any_compat, None, None)));
+        }
+        if let Some(error) = parse_error {
+            return Err(error);
+        }
+        return Ok(None);
+    }
+
+    let release = &entry["release"];
+    if release.is_null() {
+        return Ok(None);
+    }
+    let mut assets = update::pick_release_assets(release, id, Some(detail))
+        .ok_or_else(|| UpdateError::new("官网插件版本或附件格式无效"))?;
+    update::validate_release_urls(release, &assets, id)?;
+    if !channels.accepts(assets.prerelease) {
+        return Err(UpdateError::new("官网插件版本不属于当前通道"));
+    }
+    assets.require_signed = true;
+    let (enriched, compat) = enrich(assets);
+    Ok(Some((enriched, compat, None, None)))
+}
+
 fn snapshot_from_state(channels: crate::server::config::UpdateChannels, state: &task_state::TaskState) -> Value {
     let mut result = state
         .value
@@ -106,6 +316,7 @@ fn snapshot_from_state(channels: crate::server::config::UpdateChannels, state: &
     if let Some(items) = result["plugins"].as_array_mut() {
         for item in items.iter_mut() {
             retain_wasm_platforms(item);
+            apply_host_compatibility_for_version(item, GATEWAY_VERSION);
             if let Some(object) = item.as_object_mut() {
                 object.remove("official");
                 if let Some(Value::String(name)) = object.get_mut("name") {
@@ -320,50 +531,9 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
             "version": Value::Null, "page": Value::Null, "notes": "", "prerelease": false,
             "platforms": [], "error": false, "reason": Value::Null,
         });
-        let selected = if let Some(items) = entry["releases"].as_array() {
-            let mut matched: Option<update::ReleaseAssets> = None;
-            let mut parse_error: Option<UpdateError> = None;
-            for release in items {
-                if release.is_null() { continue; }
-                let mut assets = match update::pick_release_assets(release, id, Some(&detail)) {
-                    Some(assets) => assets,
-                    None => {
-                        parse_error = Some(UpdateError::new("官网插件版本或附件格式无效"));
-                        continue;
-                    }
-                };
-                if !channels.accepts(assets.prerelease) { continue; }
-                if let Err(error) = update::validate_release_urls(release, &assets, id) {
-                    parse_error = Some(error);
-                    continue;
-                }
-                assets.require_signed = true;
-                if matched.as_ref().is_none_or(|best| {
-                    crate::server::core::update::compare_versions(&assets.version, &best.version) == Some(1)
-                }) {
-                    matched = Some(assets);
-                }
-            }
-            if matched.is_some() { Ok(matched) }
-            else if let Some(error) = parse_error { Err(error) }
-            else { Ok(None) }
-        } else {
-            let release = &entry["release"];
-            if release.is_null() { Ok(None) } else {
-                update::pick_release_assets(release, id, Some(&detail))
-                    .ok_or_else(|| UpdateError::new("官网插件版本或附件格式无效"))
-                    .and_then(|mut assets| {
-                        update::validate_release_urls(release, &assets, id)?;
-                        if !channels.accepts(assets.prerelease) { return Err(UpdateError::new("官网插件版本不属于当前通道")); }
-                        assets.require_signed = true;
-                        Ok(Some(assets))
-                    })
-            }
-        };
+        let selected = select_catalog_release(entry, id, &detail, channels, GATEWAY_VERSION);
         match selected {
-            Ok(Some(release)) => {
-                let compatibility_error = (detail.protocol != agent2api_provider_protocol::PROTOCOL_VERSION)
-                    .then(|| format!("插件要求协议 {}，当前网关支持 {}", detail.protocol, agent2api_provider_protocol::PROTOCOL_VERSION));
+            Ok(Some((release, compat, latest_incompatible_version, latest_incompatible_reason))) => {
                 let require_signed = value["requireSigned"] == true || release.require_signed;
                 value["requireSigned"] = json!(require_signed);
                 value["version"] = json!(release.version);
@@ -371,14 +541,28 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
                 value["notes"] = json!(release.notes);
                 value["publishedAt"] = json!(release.published_at);
                 value["prerelease"] = json!(release.prerelease);
+                value["abi"] = json!(release.abi);
+                value["requires"] = json!(release.requires);
+                value["minAppVersion"] = json!(compat.min_app_version);
+                value["hostCompatible"] = json!(compat.compatible);
+                value["upgradeAppRequired"] = json!(compat.upgrade_app_required);
+                value["missingCapabilities"] = json!(compat.missing_capabilities);
+                value["compatibilityReason"] = json!(compat.reason);
+                if let Some(ver) = latest_incompatible_version {
+                    value["latestIncompatibleVersion"] = json!(ver);
+                }
+                if let Some(reason) = latest_incompatible_reason {
+                    value["latestIncompatibleReason"] = json!(reason);
+                }
                 let digests = release.digests.clone();
                 value["platforms"] = json!(release.platforms.into_iter().map(|(target, url, size)| {
                     let digest = digests.get(&url).cloned();
                     json!({ "current": target == current || target == super::wasm::manifest::TARGET, "target": target, "url": url, "size": size, "requireSigned": true, "sha256": digest })
                 }).collect::<Vec<_>>());
-                if let Some(reason) = compatibility_error {
-                    value["error"] = json!(true);
-                    value["reason"] = json!(reason);
+                if !compat.compatible {
+                    // 不兼容绝不置 error: true，避免污染全局目录异常横幅。
+                    value["error"] = json!(false);
+                    value["reason"] = json!(compat.reason);
                 }
             }
             Ok(None) => value["reason"] = json!("当前通道暂无可安装的版本"),
@@ -392,6 +576,9 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
                         "publishedAt",
                         "prerelease",
                         "platforms",
+                        "abi",
+                        "requires",
+                        "minAppVersion",
                     ] {
                         if let Some(previous) = old.get(field) {
                             value[field] = previous.clone();
@@ -400,7 +587,7 @@ async fn fetch_catalog(channels: crate::server::config::UpdateChannels) -> Resul
                 }
                 value["error"] = json!(true);
                 value["reason"] = json!(error.message);
-                }
+            }
         }
         retain_wasm_platforms(&mut value);
         value["checkedAt"] = json!(logging::now_ms());
@@ -423,13 +610,20 @@ pub fn updates_with_packs(packs: &[super::PackSummary], catalog: &Value) -> Valu
         let platform = entry.and_then(|entry| entry["platforms"].as_array())
             .and_then(|items| items.iter().find(|item| item["target"] == super::wasm::manifest::TARGET));
         let version = entry.and_then(|item| item["version"].as_str());
+        let host_compatible = entry.and_then(|item| item["hostCompatible"].as_bool()).unwrap_or(true);
+        let upgrade_app_required = entry.and_then(|item| item["upgradeAppRequired"].as_bool()).unwrap_or(false);
+        let missing_capabilities = entry.and_then(|item| item.get("missingCapabilities")).cloned().unwrap_or_else(|| json!([]));
+        let compatibility_reason = entry.and_then(|item| item["compatibilityReason"].as_str()).map(str::to_string);
+        let min_app_version = entry.and_then(|item| item["minAppVersion"].as_str()).map(str::to_string);
+        let latest_incompatible_version = entry.and_then(|item| item["latestIncompatibleVersion"].as_str()).map(str::to_string);
         let supported = pack.support_state == super::PackSupportState::Supported;
-        let available = supported && version.is_some_and(|version| {
+        let incompatible = !host_compatible || upgrade_app_required;
+        let available = supported && !incompatible && version.is_some_and(|version| {
             crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
         }) && platform.is_some();
         let catalog_error = catalog["stale"] == true;
         let item_error = entry.and_then(|item| item["error"].as_bool()).unwrap_or(false);
-        let error = item_error || catalog_error;
+        let error = if incompatible { catalog_error } else { item_error || catalog_error };
         let failure = if catalog_error { catalog }
             else { entry.filter(|item| item["error"] == true).unwrap_or(catalog) };
         json!({
@@ -439,8 +633,16 @@ pub fn updates_with_packs(packs: &[super::PackSummary], catalog: &Value) -> Valu
             "publishedAt": entry.map(|entry| &entry["publishedAt"]),
             "prerelease": entry.map(|entry| entry["prerelease"] == true).unwrap_or(false),
             "asset": platform, "error": error, "catalogError": catalog_error,
+            "hostCompatible": host_compatible,
+            "upgradeAppRequired": upgrade_app_required,
+            "missingCapabilities": missing_capabilities,
+            "minAppVersion": min_app_version,
+            "compatibilityReason": compatibility_reason,
+            "latestIncompatibleVersion": latest_incompatible_version,
             "reason": if !supported { Some(super::support::LEGACY_REASON.to_string()) }
-            else if error {
+            else if incompatible {
+                compatibility_reason.or_else(|| Some("当前软件版本过低，请先升级主程序".to_string()))
+            } else if error {
                 failure["reason"].as_str().map(str::to_string)
             } else if entry.is_none() && catalog["checked"] == true {
                 Some("插件不在官网目录中，暂无可用更新".to_string())
@@ -452,6 +654,111 @@ pub fn updates_with_packs(packs: &[super::PackSummary], catalog: &Value) -> Valu
     }).collect();
     json!({ "updates": updates, "checkedAt": catalog["checkedAt"],
         "checking": catalog["checking"], "error": catalog["error"], "reason": catalog["reason"] })
+}
+
+fn maintenance_entry_status(
+    pack: &super::PackSummary,
+    entry: Option<&Value>,
+    upgrade_outcome: Option<&Result<String, String>>,
+    auto_update: bool,
+    manual: bool,
+) -> (&'static str, String, String, Option<String>) {
+    let platform = entry
+        .and_then(|item| item["platforms"].as_array())
+        .and_then(|list| list.iter().find(|item| item["target"] == super::wasm::manifest::TARGET));
+    let latest = entry.and_then(|item| item["version"].as_str());
+    let latest_incompatible = entry.and_then(|item| item["latestIncompatibleVersion"].as_str());
+    let host_compatible = entry.and_then(|item| item["hostCompatible"].as_bool()).unwrap_or(true);
+    let upgrade_app_required = entry.and_then(|item| item["upgradeAppRequired"].as_bool()).unwrap_or(false);
+    let compat_reason = entry
+        .and_then(|item| item["compatibilityReason"].as_str())
+        .or_else(|| entry.and_then(|item| item["latestIncompatibleReason"].as_str()));
+    let supported = pack.support_state == super::PackSupportState::Supported;
+    let has_higher_compatible = latest.is_some_and(|version| {
+        crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
+    });
+    let has_higher_incompatible = latest_incompatible.is_some_and(|version| {
+        crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
+    });
+    let available = supported && host_compatible && !upgrade_app_required && has_higher_compatible && platform.is_some();
+
+    match upgrade_outcome {
+        Some(Ok(version)) => (
+            "refreshed",
+            format!("已升至 v{version}"),
+            format!("已自动更新到 v{version}"),
+            Some(version.clone()),
+        ),
+        Some(Err(error)) => (
+            "failed",
+            "自动更新失败".to_string(),
+            format!("自动更新失败：{error}"),
+            latest.map(str::to_string),
+        ),
+        None if !supported => (
+            "skipped",
+            "已停止支持".to_string(),
+            super::support::LEGACY_REASON.to_string(),
+            latest.map(str::to_string),
+        ),
+        None if (upgrade_app_required || !host_compatible) && (has_higher_compatible || has_higher_incompatible) => (
+            "skipped",
+            "需升级主程序".to_string(),
+            compat_reason
+                .unwrap_or("发现新版本，但当前主程序版本过低，请先升级主程序")
+                .to_string(),
+            latest_incompatible.or(latest).map(str::to_string),
+        ),
+        None if has_higher_incompatible && !available => (
+            "skipped",
+            "需升级主程序".to_string(),
+            compat_reason
+                .unwrap_or("发现新版本，但需要升级主程序后方可安装")
+                .to_string(),
+            latest_incompatible.map(str::to_string),
+        ),
+        None if entry.is_some_and(|item| item["error"] == true) => (
+            "failed",
+            "信息异常".to_string(),
+            entry.and_then(|item| item["reason"].as_str()).unwrap_or("插件更新检查失败").to_string(),
+            latest.map(str::to_string),
+        ),
+        None if available => {
+            let next = latest.unwrap_or("");
+            let reason = if manual {
+                "发现新版本，手动检查不自动升级"
+            } else if !auto_update {
+                "发现新版本，未开启自动更新"
+            } else if !pack.enabled {
+                "发现新版本，插件当前已停用"
+            } else if !pack.signed {
+                "发现新版本，未签名插件需手动更新"
+            } else {
+                "发现新版本，可前往插件页更新"
+            };
+            ("skipped", format!("可更新 v{next}"), reason.to_string(), Some(next.to_string()))
+        }
+        None if entry.is_none() => (
+            "skipped",
+            "未在目录中".to_string(),
+            "插件不在官网目录中，暂无可用更新".to_string(),
+            None,
+        ),
+        None if !host_compatible || upgrade_app_required => (
+            "skipped",
+            "需升级主程序".to_string(),
+            compat_reason
+                .unwrap_or("当前主程序版本过低，请先升级主程序")
+                .to_string(),
+            latest.map(str::to_string),
+        ),
+        None => (
+            "skipped",
+            "已是最新".to_string(),
+            "已经是最新版本".to_string(),
+            latest.map(str::to_string),
+        ),
+    }
 }
 
 fn finish_maintenance_success(
@@ -472,70 +779,9 @@ fn finish_maintenance_success(
         .enumerate()
         .map(|(index, pack)| {
             let entry = entries.and_then(|list| list.iter().find(|item| item["id"] == pack.id));
-            let platform = entry
-                .and_then(|item| item["platforms"].as_array())
-                .and_then(|list| list.iter().find(|item| item["target"] == super::wasm::manifest::TARGET));
-            let latest = entry.and_then(|item| item["version"].as_str());
-            let supported = pack.support_state == super::PackSupportState::Supported;
-            let available = supported
-                && latest.is_some_and(|version| {
-                    crate::server::core::update::compare_versions(version, &pack.version) == Some(1)
-                })
-                && platform.is_some();
             let display = super::pack_view::display_name(&pack.name);
-            let (status, change_label, message, latest_version) = match upgrades.get(&pack.id) {
-                Some(Ok(version)) => (
-                    "refreshed",
-                    format!("已升至 v{version}"),
-                    format!("已自动更新到 v{version}"),
-                    Some(version.clone()),
-                ),
-                Some(Err(error)) => (
-                    "failed",
-                    "自动更新失败".to_string(),
-                    format!("自动更新失败：{error}"),
-                    latest.map(str::to_string),
-                ),
-                None if !supported => (
-                    "skipped",
-                    "已停止支持".to_string(),
-                    super::support::LEGACY_REASON.to_string(),
-                    latest.map(str::to_string),
-                ),
-                None if entry.is_some_and(|item| item["error"] == true) => (
-                    "failed",
-                    "信息异常".to_string(),
-                    entry.and_then(|item| item["reason"].as_str()).unwrap_or("插件更新检查失败").to_string(),
-                    latest.map(str::to_string),
-                ),
-                None if available => {
-                    let next = latest.unwrap_or("");
-                    let reason = if manual {
-                        "发现新版本，手动检查不自动升级"
-                    } else if !auto_update {
-                        "发现新版本，未开启自动更新"
-                    } else if !pack.enabled {
-                        "发现新版本，插件当前已停用"
-                    } else if !pack.signed {
-                        "发现新版本，未签名插件需手动更新"
-                    } else {
-                        "发现新版本，可前往插件页更新"
-                    };
-                    ("skipped", format!("可更新 v{next}"), reason.to_string(), Some(next.to_string()))
-                }
-                None if entry.is_none() => (
-                    "skipped",
-                    "未在目录中".to_string(),
-                    "插件不在官网目录中，暂无可用更新".to_string(),
-                    None,
-                ),
-                None => (
-                    "skipped",
-                    "已是最新".to_string(),
-                    "已经是最新版本".to_string(),
-                    latest.map(str::to_string),
-                ),
-            };
+            let (status, change_label, message, latest_version) =
+                maintenance_entry_status(pack, entry, upgrades.get(&pack.id), auto_update, manual);
             let raw = json!({
                 "provider": pack.id,
                 "providerLabel": display,
@@ -584,6 +830,8 @@ async fn apply_automatic_tracked(
             continue;
         };
         if entry["error"] == true
+            || entry["hostCompatible"] == false
+            || entry["upgradeAppRequired"] == true
             || super::operations::active(id)
             || entry["version"].as_str().is_none()
         {
@@ -718,4 +966,174 @@ pub fn spawn() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_detail() -> update::PluginDetail {
+        update::PluginDetail {
+            protocol: agent2api_provider_protocol::PROTOCOL_VERSION,
+            repo: "Agent2Builder/agent2api-providers-releases".into(),
+            tag_template: "v{version}".into(),
+            asset_template: "{id}-{version}-{target}.zip".into(),
+            homepage: "https://agent2api.dev".into(),
+            require_signed: true,
+        }
+    }
+
+    fn release_item(version: &str, min_app: Option<&str>, requires: &[&str]) -> Value {
+        let mut obj = json!({
+            "tag_name": format!("v{version}"),
+            "prerelease": false,
+            "assets": [{
+                "name": format!("demo-pack-{version}-wasm32-unknown-unknown.zip"),
+                "browser_download_url": format!(
+                    "https://cdn.agent2api.dev/agent2api/plugins/demo-pack/v{version}/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/demo-pack-{version}-wasm32-unknown-unknown.zip"
+                ),
+                "size": 100
+            }]
+        });
+        if let Some(min) = min_app {
+            obj["minAppVersion"] = json!(min);
+        }
+        if !requires.is_empty() {
+            obj["requires"] = json!(requires);
+        }
+        obj
+    }
+
+    fn make_pack(version: &str) -> super::super::PackSummary {
+        super::super::PackSummary {
+            id: "demo-pack".into(),
+            name: "Demo".into(),
+            description: None,
+            version: version.into(),
+            support_state: super::super::PackSupportState::Supported,
+            required_version: None,
+            update_required: false,
+            upgrade_app_required: false,
+            compatibility_error: None,
+            unavailable_reason: None,
+            enabled: true,
+            signed: true,
+            installed_at: 0,
+            providers: Vec::new(),
+            host: None,
+            startup: None,
+            provider_category: super::super::ProviderCategory::Agent,
+            entry_present: true,
+            protocol: 1,
+            homepage: None,
+            icon: None,
+            source: super::super::install::PackInstallSource::Official,
+            wasm_origins: Vec::new(),
+            wasm_requires: Vec::new(),
+            ui: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn selects_highest_compatible_release_and_records_latest_incompatible() {
+        let entry = json!({
+            "id": "demo-pack",
+            "category": "agent",
+            "releases": [
+                release_item("1.0.0", Some("3.7.0"), &["http.v1"]),
+                release_item("2.0.0", Some("3.8.0"), &["http.v1", "future.cap.v1"]),
+            ]
+        });
+        let channels = crate::server::config::UpdateChannels { stable: true, beta: false };
+        let (selected, compat, latest_incompat, _) =
+            select_catalog_release(&entry, "demo-pack", &sample_detail(), channels, "3.7.6")
+                .expect("ok")
+                .expect("some");
+        assert_eq!(selected.version, "1.0.0");
+        assert!(compat.compatible);
+        assert_eq!(latest_incompat.as_deref(), Some("2.0.0"));
+    }
+
+    #[test]
+    fn selects_latest_when_all_releases_incompatible_without_error_flag() {
+        let entry = json!({
+            "id": "demo-pack",
+            "category": "agent",
+            "releases": [
+                release_item("2.0.0", Some("3.8.0"), &["http.v1"]),
+                release_item("2.1.0", Some("3.9.0"), &["future.cap.v1"]),
+            ]
+        });
+        let channels = crate::server::config::UpdateChannels { stable: true, beta: false };
+        let (selected, compat, latest_incompat, _) =
+            select_catalog_release(&entry, "demo-pack", &sample_detail(), channels, "3.7.6")
+                .expect("ok")
+                .expect("some");
+        assert_eq!(selected.version, "2.1.0");
+        assert!(!compat.compatible);
+        assert!(compat.upgrade_app_required);
+        assert!(latest_incompat.is_none());
+    }
+
+    #[test]
+    fn snapshot_recomputes_compatibility_against_current_version() {
+        let channels = crate::server::config::UpdateChannels { stable: true, beta: false };
+        let mut state = task_state::TaskState::default();
+        state.last_success_at = 1000;
+        state.value = Some(json!({
+            "channels": channels,
+            "plugins": [{
+                "id": "demo-pack",
+                "name": "Demo",
+                "category": "agent",
+                "protocol": 1,
+                "abi": 1,
+                "requires": ["http.v1"],
+                "minAppVersion": "3.7.0",
+                "hostCompatible": false,
+                "upgradeAppRequired": true,
+                "compatibilityReason": "旧缓存提示：请先升级主程序",
+                "error": true,
+                "reason": "旧缓存提示：请先升级主程序",
+                "platforms": []
+            }]
+        }));
+        let snap = snapshot_from_state(channels, &state);
+        assert_eq!(snap["error"], false);
+        assert_eq!(snap["plugins"][0]["hostCompatible"], true);
+        assert_eq!(snap["plugins"][0]["upgradeAppRequired"], false);
+        assert_eq!(snap["plugins"][0]["error"], false);
+    }
+
+    #[test]
+    fn updates_and_maintenance_treat_app_upgrade_as_skipped_not_error() {
+        let catalog = json!({
+            "checked": true,
+            "checkedAt": 100,
+            "stale": false,
+            "plugins": [{
+                "id": "demo-pack",
+                "version": "2.0.0",
+                "hostCompatible": false,
+                "upgradeAppRequired": true,
+                "missingCapabilities": ["future.cap.v1"],
+                "minAppVersion": "3.9.0",
+                "compatibilityReason": "当前软件版本过低，请先升级主程序",
+                "error": false,
+                "platforms": [{ "target": "wasm32-unknown-unknown", "url": "https://example.com/a.zip", "size": 1 }]
+            }]
+        });
+        let pack = make_pack("1.0.0");
+        let updates = updates_with_packs(&[pack.clone()], &catalog);
+        let item = &updates["updates"][0];
+        assert_eq!(item["available"], false);
+        assert_eq!(item["error"], false);
+        assert_eq!(item["upgradeAppRequired"], true);
+        assert_eq!(item["minAppVersion"], "3.9.0");
+
+        let (status, label, _, _) =
+            maintenance_entry_status(&pack, catalog["plugins"].as_array().and_then(|l| l.first()), None, true, false);
+        assert_eq!(status, "skipped");
+        assert_eq!(label, "需升级主程序");
+    }
 }

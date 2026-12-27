@@ -112,6 +112,7 @@ pub(super) struct RemoteOperation {
     pub setting: local::Setting,
     pub launch_args: Vec<String>,
     pub mode: local::LaunchMode,
+    pub isolated: Option<local::IsolatedProfile>,
     pub restart: bool,
     pub hot_switch: bool,
     pub initial_running: bool,
@@ -168,6 +169,12 @@ impl RemoteOperation {
             .unwrap_or_else(|error| error.into_inner());
         let resources = if self.mode == local::LaunchMode::RestartOnly {
             Vec::new()
+        } else if let Some(profile) = &self.isolated {
+            vec![json!({
+                "id": "oauth",
+                "label": "独立窗口登录凭证",
+                "location": profile.token_path.display().to_string(),
+            })]
         } else {
             self.client
                 .resources
@@ -188,6 +195,7 @@ impl RemoteOperation {
                 json!(self.proxy_id.as_deref().unwrap_or("")),
             );
         }
+        let is_isolated = self.mode == local::LaunchMode::IsolatedInstance;
         json!({
             "intent": self.id,
             "provider": self.provider,
@@ -212,11 +220,13 @@ impl RemoteOperation {
             "backup": state.backup,
             "pendingBackup": self.pending_backup,
             "remainingMs": self.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
-            "canRestore": self.mode != local::LaunchMode::RestartOnly
+            "canRestore": !is_isolated
+                && self.mode != local::LaunchMode::RestartOnly
                 && (state.backup.is_some() || self.pending_backup.is_some())
                 && !state.restored
                 && !state.worker,
-            "canRetryStart": !self.client.switch_only
+            "canRetryStart": !is_isolated
+                && !self.client.switch_only
                 && self.mode != local::LaunchMode::SwitchOnly
                 && self.mode != local::LaunchMode::RestartOnly
                 && state.committed
@@ -439,14 +449,29 @@ pub async fn handle(
         None => (path, None),
     };
     if method == "GET" && route == "/api/plugins/desktop-launch/active" {
-        let active = tokio::task::spawn_blocking(local::detect_local_active_emails)
-            .await
-            .map_err(|_| "本机登录状态读取中断")?;
+        let (active, isolated_map) = tokio::task::spawn_blocking(|| {
+            (
+                local::detect_local_active_emails(),
+                local::running_isolated_accounts_for("antigravity"),
+            )
+        })
+        .await
+        .map_err(|_| "本机登录状态读取中断")?;
         let items: Vec<Value> = active
             .into_iter()
             .map(|(client, email)| json!({ "client": client, "email": email }))
             .collect();
-        return Ok(json!({ "active": items }));
+        let mut isolated: Vec<Value> = Vec::new();
+        for (account, clients) in isolated_map {
+            for item in clients {
+                isolated.push(json!({
+                    "account": account,
+                    "client": item.client,
+                    "label": item.label,
+                }));
+            }
+        }
+        return Ok(json!({ "active": items, "isolated": isolated }));
     }
     let Some(_) = local_platform() else {
         return Err("本机切号仅在 Windows 或 Linux 桌面端可用".into());
@@ -498,6 +523,14 @@ pub async fn handle(
             let input: ConfirmInput = parse_body(body)?;
             worker::restore(conn, &input.intent, input.confirmed).await
         }
+        ("POST", "/api/plugins/desktop-launch/isolated/close") => {
+            let selection: local::Selection = parse_body(body)?;
+            isolated_control(conn, selection, false).await
+        }
+        ("POST", "/api/plugins/desktop-launch/isolated/focus") => {
+            let selection: local::Selection = parse_body(body)?;
+            isolated_control(conn, selection, true).await
+        }
         _ => Err("不支持的本机切号请求".into()),
     }
 }
@@ -528,11 +561,26 @@ async fn settings(conn: &str, selection: local::Selection) -> Result<Value, Stri
     valid_parts(&selection.provider, &selection.client, &selection.account)?;
     let (client_decl, package) = fetch_remote_spec(conn, &selection.provider, &selection.client).await?;
     let setting = read_local_setting(&selection.provider, &selection.client)?;
+    let isolated_supported = local::isolated_supported(&selection.provider, &client_decl);
+    let isolated_profile = if isolated_supported {
+        local::isolated_profile_for(&selection.provider, &client_decl.id, &selection.account).ok()
+    } else {
+        None
+    };
     let client_for_probe = client_decl.clone();
     let configured = setting.path.clone();
-    let detected = tokio::task::spawn_blocking(move || local::detect(&client_for_probe, &configured))
-        .await
-        .map_err(|_| "客户端位置检查中断")?;
+    let (detected, isolated_running) = tokio::task::spawn_blocking(move || {
+        let detected = local::detect(&client_for_probe, &configured);
+        let isolated_running = match (&detected, &isolated_profile) {
+            (Ok(Some(exe)), Some(profile)) => {
+                local::running_isolated(exe, &profile.user_data_dir).unwrap_or(false)
+            }
+            _ => false,
+        };
+        (detected, isolated_running)
+    })
+    .await
+    .map_err(|_| "客户端位置检查中断")?;
     store::check(Some(conn))?;
     Ok(json!({
         "provider": selection.provider,
@@ -540,11 +588,42 @@ async fn settings(conn: &str, selection: local::Selection) -> Result<Value, Stri
         "path": setting.path,
         "args": if client_decl.switch_only { "" } else { setting.args.as_str() },
         "switchOnly": client_decl.switch_only,
+        "isolatedSupported": isolated_supported,
+        "isolatedRunning": isolated_running,
         "detected": detected.as_ref().ok().and_then(|p| p.as_ref()).map(|p| p.display().to_string()),
         "error": detected.err(),
         "revision": local::revision(&package, &setting),
         "permission": "per_operation_confirmation",
     }))
+}
+
+async fn isolated_control(
+    conn: &str,
+    selection: local::Selection,
+    focus_only: bool,
+) -> Result<Value, String> {
+    valid_parts(&selection.provider, &selection.client, &selection.account)?;
+    let (client_decl, _) = fetch_remote_spec(conn, &selection.provider, &selection.client).await?;
+    if !local::isolated_supported(&selection.provider, &client_decl) {
+        return Err("当前客户端暂不支持独立窗口多开".into());
+    }
+    let setting = read_local_setting(&selection.provider, &client_decl.id)?;
+    let provider = selection.provider;
+    let account = selection.account;
+    let override_path = setting.path;
+    let res = tokio::task::spawn_blocking(move || {
+        let executable =
+            local::detect(&client_decl, &override_path)?.ok_or("没有找到本机客户端程序")?;
+        if focus_only {
+            local::focus_isolated_instance(&executable, &provider, &client_decl.id, &account)
+        } else {
+            local::close_isolated_instance(&executable, &provider, &client_decl.id, &account)
+        }
+    })
+    .await
+    .map_err(|_| "独立窗口操作中断")??;
+    store::check(Some(conn))?;
+    Ok(res)
 }
 
 async fn configure(
@@ -649,12 +728,27 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
     };
 
     let mode = if client_decl.switch_only {
-        if selection.mode == local::LaunchMode::RestartOnly {
-            return Err("当前客户端不支持重启，仅支持更换凭证".into());
+        if matches!(
+            selection.mode,
+            local::LaunchMode::RestartOnly | local::LaunchMode::IsolatedInstance
+        ) {
+            return Err("当前客户端不支持此操作方式，仅支持更换凭证".into());
         }
         local::LaunchMode::SwitchOnly
     } else {
         selection.mode
+    };
+    let isolated_profile = if mode == local::LaunchMode::IsolatedInstance {
+        if !local::isolated_supported(&selection.provider, &client_decl) {
+            return Err("当前客户端暂不支持独立窗口多开".into());
+        }
+        Some(local::isolated_profile_for(
+            &selection.provider,
+            &client_decl.id,
+            &selection.account,
+        )?)
+    } else {
+        None
     };
     let proxy_supported = mode != local::LaunchMode::SwitchOnly && client_decl.proxy_launch.is_some();
     let explicit_proxy_id = selection.local_proxy_id.as_deref().map(str::trim);
@@ -701,6 +795,7 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
     let client_for_probe = client_decl.clone();
     let override_path = setting.path.clone();
     let selected_proxy_id_for_probe = selected_proxy_id.clone();
+    let isolated_for_probe = isolated_profile.clone();
 
     let (executable, targets, running, hot_switch, proxy_state, pending) =
         tokio::task::spawn_blocking(move || {
@@ -714,7 +809,10 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
             };
             let executable = local::detect(&client_for_probe, &override_path)?
                 .ok_or("没有找到本机客户端，请先选择程序位置")?;
-            let targets = if mode == local::LaunchMode::RestartOnly {
+            let targets = if matches!(
+                mode,
+                local::LaunchMode::RestartOnly | local::LaunchMode::IsolatedInstance
+            ) {
                 BTreeMap::new()
             } else {
                 let targets = local::targets(&client_for_probe, &executable)?;
@@ -723,7 +821,11 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
                 }
                 targets
             };
-            let running = local::running(&executable, client_for_probe.switch_only)?;
+            let running = if let Some(profile) = &isolated_for_probe {
+                local::running_isolated(&executable, &profile.user_data_dir)?
+            } else {
+                local::running(&executable, client_for_probe.switch_only)?
+            };
             let hot_switch = if mode == local::LaunchMode::SwitchAndRestart
                 && running
                 && !client_for_probe.switch_only
@@ -735,7 +837,10 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
             } else {
                 false
             };
-            let pending = if mode == local::LaunchMode::RestartOnly {
+            let pending = if matches!(
+                mode,
+                local::LaunchMode::RestartOnly | local::LaunchMode::IsolatedInstance
+            ) {
                 None
             } else {
                 local::Journal::pending(&executable, &targets)?
@@ -768,7 +873,7 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
     let restart = match mode {
         local::LaunchMode::SwitchAndRestart => running && !hot_switch,
         local::LaunchMode::SwitchOnly => client_decl.switch_only && running,
-        local::LaunchMode::RestartOnly => running,
+        local::LaunchMode::RestartOnly | local::LaunchMode::IsolatedInstance => running,
     };
     let id = random_id()?;
     let op = Arc::new(RemoteOperation {
@@ -786,6 +891,7 @@ async fn prepare(conn: &str, selection: RemotePrepareSelection) -> Result<Value,
         setting,
         launch_args,
         mode,
+        isolated: isolated_profile,
         restart,
         hot_switch,
         initial_running: running,
@@ -833,11 +939,16 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
     let use_proxy = op.proxy.resolved.is_some();
     let launch_args = op.launch_args.clone();
     let mode = op.mode;
+    let isolated_for_confirm = op.isolated.clone();
     let keep_client_untouched = !client.switch_only && mode == local::LaunchMode::SwitchOnly;
 
     let (running, hot_switch, pending) = {
         local::identity(&client, &executable)?;
-        let running = local::running(&executable, client.switch_only)?;
+        let running = if let Some(profile) = &isolated_for_confirm {
+            local::running_isolated(&executable, &profile.user_data_dir)?
+        } else {
+            local::running(&executable, client.switch_only)?
+        };
         let hot_switch = if mode == local::LaunchMode::SwitchAndRestart
             && running
             && !client.switch_only
@@ -848,7 +959,10 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
         } else {
             false
         };
-        let pending = if mode == local::LaunchMode::RestartOnly {
+        let pending = if matches!(
+            mode,
+            local::LaunchMode::RestartOnly | local::LaunchMode::IsolatedInstance
+        ) {
             None
         } else {
             local::Journal::pending(&executable, &targets)?
@@ -859,17 +973,28 @@ fn confirm(conn: &str, intent: &str, restart_confirmed: bool) -> Result<Value, S
     if mode != local::LaunchMode::SwitchOnly {
         op.check_proxy()?;
     }
-    if mode != local::LaunchMode::RestartOnly && (op.pending_backup.is_some() || pending.is_some()) {
+    if !matches!(
+        mode,
+        local::LaunchMode::RestartOnly | local::LaunchMode::IsolatedInstance
+    ) && (op.pending_backup.is_some() || pending.is_some())
+    {
         return Err("上次本机切换未完整结束，请先恢复原凭证".into());
     }
     if !keep_client_untouched && running && !op.initial_running {
-        return Err("客户端在准备后已启动，请重新确认".into());
+        return Err(if mode == local::LaunchMode::IsolatedInstance {
+            "该账号的独立窗口在准备后已启动，请重新确认"
+        } else {
+            "客户端在准备后已启动，请重新确认"
+        }
+        .into());
     }
     if op.hot_switch && running && !hot_switch {
         return Err("客户端后台服务状态已变化，请重新确认".into());
     }
     if op.restart && !restart_confirmed {
-        return Err(if op.client.switch_only {
+        return Err(if mode == local::LaunchMode::IsolatedInstance {
+            "该账号的独立窗口正在运行，请确认已保存内容并允许重启该窗口"
+        } else if op.client.switch_only {
             "客户端正在运行，请确认已保存内容并允许关闭后切换"
         } else {
             "客户端正在运行，请确认已保存内容并允许重启"
@@ -1015,6 +1140,7 @@ async fn recovery_prepare(conn: &str, backup_id: String) -> Result<Value, String
         setting,
         launch_args: Vec::new(),
         mode: local::LaunchMode::SwitchAndRestart,
+        isolated: None,
         restart: running,
         hot_switch: false,
         initial_running: running,

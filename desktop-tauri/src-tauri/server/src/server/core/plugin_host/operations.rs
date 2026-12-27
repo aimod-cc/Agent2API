@@ -442,6 +442,13 @@ pub async fn start(id: &str, action: &str, target: &str) -> Result<Operation, St
             .unwrap_or("插件更新检查失败")
             .to_string());
     }
+    if entry["hostCompatible"] == false || entry["upgradeAppRequired"] == true {
+        return Err(entry["compatibilityReason"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .unwrap_or("当前软件版本过低，请先升级主程序后再安装")
+            .to_string());
+    }
     let version = entry["version"]
         .as_str()
         .ok_or_else(|| "当前通道暂无可安装的版本".to_string())?;

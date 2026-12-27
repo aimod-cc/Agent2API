@@ -87,7 +87,7 @@ import {
   UsageFailurePopover, UsageInlineRightStatus, UsagePlainInlinePill, WarnSmallIcon,
   useUsageFeedbackState, useUsageLiveClock, type UsageFeedbackState,
 } from './accounts-usage-feedback'
-import { DesktopLaunchButton, useRemoteLocalActiveClients } from './accounts-desktop-launch'
+import { DesktopLaunchButton, IsolatedActiveBadges, useRemoteLocalActiveClients, useRemoteLocalIsolatedClients } from './accounts-desktop-launch'
 import { t } from '../i18n'
 import { Empty } from '@ui'
 
@@ -1297,6 +1297,7 @@ function UsageReadingCell({ account, entry, feedback }: {
     ? account.localActiveClients.map(item => String(item || '').trim()).filter(Boolean)
     : []
   const remoteLocalClients = useRemoteLocalActiveClients(account)
+  const remoteIsolatedClients = useRemoteLocalIsolatedClients(account)
   const codexLocalActive = useCodexLocalActive(account)
   const activeBadgeText = isRemoteMode
     ? (remoteLocalClients.length && serverActiveClients.length
@@ -1324,7 +1325,7 @@ function UsageReadingCell({ account, entry, feedback }: {
         : codexLocalActive
           ? t('当前 Codex 客户端正在登录该账号')
           : '')
-  const localActiveBadge = activeBadgeText ? (
+  const localPrimaryBadge = activeBadgeText ? (
     <Badge
       variant='success'
       shape='tag'
@@ -1333,6 +1334,20 @@ function UsageReadingCell({ account, entry, feedback }: {
     >
       {activeBadgeText}
     </Badge>
+  ) : null
+  const localIsolatedClients = isRemoteMode
+    ? remoteIsolatedClients
+    : (Array.isArray(account.localIsolatedClients)
+        ? account.localIsolatedClients.filter(item => item && typeof item.client === 'string' && item.client.trim())
+        : [])
+  const hasIsolatedBadges = localIsolatedClients.length > 0
+  const localActiveBadge = localPrimaryBadge && hasIsolatedBadges ? (
+    <span className='inline-flex items-center gap-1'>
+      {localPrimaryBadge}
+      <IsolatedActiveBadges account={account} items={localIsolatedClients} />
+    </span>
+  ) : localPrimaryBadge ? localPrimaryBadge : hasIsolatedBadges ? (
+    <IsolatedActiveBadges account={account} items={localIsolatedClients} />
   ) : null
   const resetCreditsBadge = hasReading ? <CodexResetCreditsBadge account={account} entry={entry} now={now} /> : null
   const windows = hasReading ? usageWindows(entry, now) : []

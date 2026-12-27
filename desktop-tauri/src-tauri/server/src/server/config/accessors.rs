@@ -31,6 +31,27 @@ pub fn quota_api_enabled() -> bool {
     false
 }
 
+/// 读取环境变量 `AGENT2API_ALLOW_API_KEY_MANAGEMENT` 的覆写值（`None` = 未覆写）。
+pub fn allow_api_key_management_env_override() -> Option<bool> {
+    env_allow_api_key_management()
+}
+
+/// 读取持久化的 `allowApiKeyManagement` 配置值（默认 `false`）。
+pub fn allow_api_key_management_configured() -> bool {
+    if let Ok(guard) = CONFIG.read() {
+        if let Some(config) = guard.as_ref() {
+            return config.allow_api_key_management;
+        }
+    }
+    false
+}
+
+/// 生效的 API Key 管理访问开关：环境变量覆写优先，其次取持久化配置（默认 `false`）。
+pub fn allow_api_key_management() -> bool {
+    allow_api_key_management_env_override()
+        .unwrap_or_else(allow_api_key_management_configured)
+}
+
 pub fn debug_mode_enabled() -> bool {
     if let Ok(guard) = CONFIG.read() {
         if let Some(config) = guard.as_ref() {

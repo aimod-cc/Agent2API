@@ -71,8 +71,13 @@ export function usePluginsCatalogModel({
         ? communityWasmAll.find(item => item.id === detailsStore.id) || detailsStore
         : storeById.get(detailsStore.id) || detailsStore)
     : null
-  const detailsInstallable = Boolean(detailsItem?.version && !detailsItem.error
-    && detailsItem.platforms.some(platform => platform.target === 'wasm32-unknown-unknown'))
+  const detailsInstallable = Boolean(
+    detailsItem?.version
+    && !detailsItem.error
+    && detailsItem.hostCompatible !== false
+    && !detailsItem.upgradeAppRequired
+    && detailsItem.platforms.some(platform => platform.target === 'wasm32-unknown-unknown'),
+  )
 
   const unpublishedCount = React.useMemo(
     () => (!storeLoaded && payload?.scope === 'installed' && typeof payload.unpublishedStoreCount === 'number'

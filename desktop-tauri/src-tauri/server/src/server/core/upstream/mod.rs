@@ -460,36 +460,41 @@ impl UpstreamService {
     ///     一个卡住的前序请求被无限期挂住。
     ///   - **槽位一直占到大半个响应结束**（流式请求也一样，见 InFlightGuard）。
     pub async fn forward(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, None, false, None).await
+        self.forward_request(request, None, false, false, false, false, None, false, None).await
     }
 
     pub async fn forward_native(&self, request: ForwardRequest, native: crate::server::core::protocol::native::NativeRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, None, false, Some(native)).await
+        self.forward_request(request, None, false, false, false, false, None, false, Some(native)).await
     }
 
     pub async fn forward_assistant(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, None, true, None).await
+        self.forward_request(request, None, false, false, false, false, None, true, None).await
     }
 
     pub async fn generate_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, false, None, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Generate), false, false, false, false, None, false, None).await
     }
 
     pub async fn edit_images(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, false, None, false, None).await
+        self.forward_request(request, Some(crate::server::core::providers::images::ImageOperation::Edit), false, false, false, false, None, false, None).await
     }
 
     pub async fn create_embeddings(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, true, false, false, None, false, None).await
+        self.forward_request(request, None, true, false, false, false, None, false, None).await
     }
 
     /// 语音合成：OpenAI 形状的 `POST /v1/audio/speech`（见 `api::tts`）。
     pub async fn create_speech(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, true, None, false, None).await
+        self.forward_request(request, None, false, false, true, false, None, false, None).await
+    }
+
+    /// 语音转写：OpenAI 形状的 `POST /v1/audio/transcriptions`（见 `api::transcriptions`）。
+    pub async fn create_transcription(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
+        self.forward_request(request, None, false, false, false, true, None, false, None).await
     }
 
     pub async fn create_rerank(&self, request: ForwardRequest) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, true, false, None, false, None).await
+        self.forward_request(request, None, false, true, false, false, None, false, None).await
     }
 
     pub async fn create_decisions(
@@ -497,7 +502,7 @@ impl UpstreamService {
         request: ForwardRequest,
         protocol: crate::server::core::protocol::decisions::DecisionProtocol,
     ) -> Result<ForwardOutcome, GatewayError> {
-        self.forward_request(request, None, false, false, false, Some(protocol), false, None).await
+        self.forward_request(request, None, false, false, false, false, Some(protocol), false, None).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -508,6 +513,7 @@ impl UpstreamService {
         embeddings: bool,
         rerank: bool,
         tts: bool,
+        transcription: bool,
         decision: Option<crate::server::core::protocol::decisions::DecisionProtocol>,
         preserve_system_prompt: bool,
         native: Option<crate::server::core::protocol::native::NativeRequest>,
@@ -536,7 +542,7 @@ impl UpstreamService {
         if cancel.as_ref().is_some_and(|token| token.is_cancelled()) {
             return Err(cancellation::cancelled_error());
         }
-        let non_chat = images.is_some() || embeddings || tts || rerank || decision.is_some();
+        let non_chat = images.is_some() || embeddings || tts || transcription || rerank || decision.is_some();
         let resumed_vision = if !non_chat { vision_compat::resume(&mut request)? } else { None };
         let route_model = request.body.get("model").and_then(Value::as_str).unwrap_or("").to_string();
         let route_store = self.store.clone();
@@ -675,6 +681,7 @@ impl UpstreamService {
             images,
             embeddings,
             tts,
+            transcription,
             rerank,
             decision,
             client_headers: &request.client_headers,

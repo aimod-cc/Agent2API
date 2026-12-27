@@ -1771,6 +1771,61 @@ function runUpgradeAndPostInit() {
     void refreshPluginPages();
   });
 }
+function installMobileSwitchButton() {
+  if (!isWebPanel()) return;
+  function isMobileViewport() {
+    const w = window.innerWidth || document.documentElement.clientWidth || 0;
+    const h = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (w > 0 && w <= 767) return true;
+    let coarse = false;
+    try { coarse = Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); } catch {}
+    return Boolean(coarse && h > 0 && h <= 500);
+  }
+  function isLockedDesktop() {
+    try { return localStorage.getItem('agent2api.uiView') === 'desktop'; } catch { return false; }
+  }
+  function syncSwitchButton() {
+    const show = isLockedDesktop() && isMobileViewport();
+    const existing = $('btn-switch-mobile-view');
+    if (!show) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) return;
+    const host = $('page-refresh-actions');
+    if (!host) return;
+    const btn = document.createElement('button');
+    btn.id = 'btn-switch-mobile-view';
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.style.cssText = 'height:28px;padding:0 10px;font-size:12px;border-radius:999px;margin-right:6px;white-space:nowrap;';
+    btn.textContent = wbI18n.t('手机版');
+    btn.title = wbI18n.t('恢复自适应并切换回手机端');
+    btn.addEventListener('click', () => {
+      try { localStorage.removeItem('agent2api.uiView'); } catch {}
+      try { sessionStorage.setItem('agent2api.autoMobile', '1'); } catch {}
+      window.location.href = '/m';
+    });
+    host.parentNode?.insertBefore(btn, host);
+  }
+  let resizeTimer = 0;
+  function checkViewport() {
+    syncSwitchButton();
+    if (!isLockedDesktop() && isMobileViewport()) {
+      try { sessionStorage.setItem('agent2api.autoMobile', '1'); } catch {}
+      window.location.replace('/m');
+    }
+  }
+  function onResize() {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(checkViewport, 250);
+  }
+  syncSwitchButton();
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', onResize);
+}
+
+whenDomReady(installMobileSwitchButton);
 whenDomReady(runUpgradeAndPostInit);
 
 document.addEventListener('visibilitychange', () => {

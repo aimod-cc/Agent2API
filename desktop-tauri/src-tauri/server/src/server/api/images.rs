@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::HeaderMap;
+use axum::http::{Extensions, HeaderMap};
 use axum::response::Response;
 use serde_json::{json, Value};
 
@@ -373,6 +373,7 @@ fn image_client_protocol(operation: image_models::ImageOperation) -> &'static st
 pub async fn generations(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    extensions: Extensions,
     scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
@@ -380,6 +381,8 @@ pub async fn generations(
     body: Bytes,
 ) -> Response {
     let started_at = logging::now_ms();
+    let peer = crate::server::trusted_proxies::peer_from_extensions(&extensions);
+    let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(&extensions);
     let source = pipeline::request_source(&headers, key_identity, client_ip);
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(payload) => payload,
@@ -396,6 +399,8 @@ pub async fn generations(
             ImageExecution {
                 operation: image_models::ImageOperation::Generate,
                 headers,
+                peer,
+                native_tls,
                 scope: scope.map(|Extension(scope)| scope),
                 key_source: key_source.map(|Extension(source)| source),
                 source,
@@ -410,6 +415,7 @@ pub async fn generations(
 pub async fn edits(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    extensions: Extensions,
     scope: Option<Extension<KeyScope>>,
     key_identity: Option<Extension<crate::server::request_stats::ApiKeyIdentity>>,
     key_source: Option<Extension<Arc<crate::server::config::model_key_source::Source>>>,
@@ -417,6 +423,8 @@ pub async fn edits(
     request: axum::extract::Request,
 ) -> Response {
     let started_at = logging::now_ms();
+    let peer = crate::server::trusted_proxies::peer_from_extensions(&extensions);
+    let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(&extensions);
     let source = pipeline::request_source(&headers, key_identity, client_ip);
     let payload = match super::image_input::parse(request, &state).await {
         Ok(payload) => payload,
@@ -432,6 +440,8 @@ pub async fn edits(
             ImageExecution {
                 operation: image_models::ImageOperation::Edit,
                 headers,
+                peer,
+                native_tls,
                 scope: scope.map(|Extension(scope)| scope),
                 key_source: key_source.map(|Extension(source)| source),
                 source,
@@ -453,6 +463,8 @@ fn respond(result: Result<Value, GatewayError>) -> Response {
 pub(super) struct ImageExecution {
     pub operation: image_models::ImageOperation,
     pub headers: HeaderMap,
+    pub peer: Option<std::net::SocketAddr>,
+    pub native_tls: bool,
     pub scope: Option<KeyScope>,
     pub key_source: Option<Arc<crate::server::config::model_key_source::Source>>,
     pub source: crate::server::request_stats::RequestSource,
@@ -480,6 +492,8 @@ pub(super) async fn execute_with_telemetry(
     let ImageExecution {
         operation,
         headers,
+        peer,
+        native_tls,
         mut scope,
         key_source: _,
         source,
@@ -593,7 +607,7 @@ pub(super) async fn execute_with_telemetry(
         };
         match result {
             Ok(ForwardOutcome::Completion { body }) => {
-                super::image_output::normalize(state, &payload, body, &headers, &telemetry).await
+                super::image_output::normalize(state, &payload, body, &headers, peer, native_tls, &telemetry).await
             }
             Ok(ForwardOutcome::Stream { .. } | ForwardOutcome::Native(_)) => Err(GatewayError::with_status(
                 502, "插件错误地把图片响应当作对话流",

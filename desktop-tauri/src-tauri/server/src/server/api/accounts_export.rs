@@ -193,11 +193,15 @@ async fn import_single_account_file(
     selected_proxy: Option<&Value>,
     name: Option<&str>,
 ) -> Response {
-    if account.get("provider").and_then(Value::as_str) != Some(provider) {
-        return management_error(
-            400,
-            "账号文件的提供商与当前选择不一致，请选择对应的提供商后再导入",
-        );
+    match resolve_provider(&account) {
+        Ok(resolved) if resolved == provider => {}
+        Ok(_) => {
+            return management_error(
+                400,
+                "账号文件的提供商与当前选择不一致，请选择对应的提供商后再导入",
+            );
+        }
+        Err(message) => return management_error(400, message),
     }
     let id = account
         .get("id")

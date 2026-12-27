@@ -1152,5 +1152,6 @@
   "（订阅池，模型名带 cline-pass/ 前缀，需要账号有对应订阅）。": "（サブスクプール、モデル名に cline-pass/ プレフィックスが付きます。アカウントに対応するサブスクリプションが必要です）。",
   "，下一次最快 {minutes} 分钟后": "、次回は最短 {minutes} 分後",
   "，已写入 {count} 个模型": "、{count} 件のモデルを保存しました",
-  "，并从 {n} 把 Key 的可用提供商里移除": "、Key {n} 個を利用可能なプロバイダーからも除外しました"
+  "，并从 {n} 把 Key 的可用提供商里移除": "、Key {n} 個を利用可能なプロバイダーからも除外しました",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "OpenAI 互換は /v1 まで入力（/chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech、/audio/transcriptions は不要）"
 }

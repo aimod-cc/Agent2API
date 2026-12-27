@@ -240,6 +240,17 @@ fn push_task_store_item(
     }
     let installed_pack = installed.iter().find(|p| p.id == id);
     let remote_ver = item["version"].as_str().unwrap_or("");
+    let min_app = item
+        .get("minAppVersion")
+        .or_else(|| item.get("min_app_version"))
+        .and_then(Value::as_str);
+    let compat = super::types::check_task_host_compatibility(min_app);
+    let host_compatible = compat.compatible && item["hostCompatible"].as_bool().unwrap_or(true);
+    let upgrade_app_required = compat.upgrade_app_required || item["upgradeAppRequired"].as_bool().unwrap_or(false);
+    let compatibility_reason = compat
+        .reason
+        .or_else(|| item["compatibilityReason"].as_str().map(str::to_string));
+    let incompatible = !host_compatible || upgrade_app_required;
     let same_source = installed_pack.is_some_and(|pack| match (pack.effective_source(), source_kind) {
         (PackInstallSource::Official, "official") => true,
         (PackInstallSource::CommunityWasm { repository }, "community_wasm") => item["repository"]
@@ -251,6 +262,7 @@ fn push_task_store_item(
         _ => false,
     });
     let updatable = same_source
+        && !incompatible
         && !remote_ver.is_empty()
         && asset.is_some()
         && installed_pack.is_some_and(|pack| compare_versions(remote_ver, &pack.version) == Some(1));
@@ -273,6 +285,12 @@ fn push_task_store_item(
         "sourceKind": source_kind,
         "sourceId": source_id,
         "sourceName": source_name,
+        "minAppVersion": compat.min_app_version,
+        "hostCompatible": host_compatible,
+        "upgradeAppRequired": upgrade_app_required,
+        "missingCapabilities": item.get("missingCapabilities").cloned().unwrap_or_else(|| json!([])),
+        "compatibilityReason": compatibility_reason,
+        "latestIncompatibleVersion": item.get("latestIncompatibleVersion"),
         "domains": item["domains"],
         "notify": item["notify"],
         "fieldsCount": item["fieldsCount"],
@@ -375,7 +393,11 @@ pub fn store_snapshot_with_catalog_and_states(
         };
         let Some(item) = matched else { continue };
         let Some(remote_ver) = item["version"].as_str() else { continue };
-        if item["asset"].is_null() || compare_versions(remote_ver, &pack.version) != Some(1) {
+        if item["hostCompatible"] == false
+            || item["upgradeAppRequired"] == true
+            || item["asset"].is_null()
+            || compare_versions(remote_ver, &pack.version) != Some(1)
+        {
             continue;
         }
         updates.push(json!({
@@ -429,6 +451,13 @@ pub async fn install_from_store(plugin_id: &str) -> Result<TaskPlugin, String> {
         })
         .cloned()
         .ok_or_else(|| format!("商店目录中未找到定时任务插件：{plugin_id}"))?;
+    if entry["hostCompatible"] == false || entry["upgradeAppRequired"] == true {
+        return Err(entry["compatibilityReason"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("当前软件版本过低，请先升级主程序后再安装")
+            .to_string());
+    }
 
     let platform = entry["platforms"]
         .as_array()
@@ -620,6 +649,8 @@ fn import_zip_bytes_with_meta(
     if let Some(pack_raw) = pack_json_raw {
         let manifest: Value = serde_json::from_str(&pack_raw)
             .map_err(|error| format!("pack.json 格式无效：{error}"))?;
+        let pack_min_app = super::types::extract_min_app_version(&manifest);
+        super::types::validate_min_app_version(pack_min_app.as_deref())?;
         homepage = manifest["homepage"]
             .as_str()
             .map(str::trim)
@@ -979,5 +1010,59 @@ export async function run(ctx) {
         assert_eq!(imported.id, "demo-large-icon");
         assert!(imported.script_body.contains("large-icon-ok"));
         assert_eq!(imported.icon, plugin.icon);
+    }
+
+    #[test]
+    fn rejects_task_plugin_with_higher_min_app_version_in_header_or_pack_json() {
+        let script_future = r#"/* @agent2api-task-plugin
+{
+  "id": "demo-future-task",
+  "name": "Future Task",
+  "version": "1.0.0",
+  "minAppVersion": "99.0.0",
+  "permissions": { "domains": [] }
+}
+*/
+export async function onSchedule() { return { message: "ok" }; }
+"#;
+        let err = super::super::types::parse_single_file_for_version(script_future, "local", "3.7.6")
+            .err()
+            .expect("future minAppVersion must fail");
+        assert!(err.contains("请先升级主程序") && err.contains("99.0.0"), "err={err}");
+
+        let zip_future_pack = make_zip(&[
+            (
+                "pack.json",
+                r#"{"id":"demo-task-plugin","version":"1.2.3","min_app_version":"99.0.0","category":"scheduled_task","target":"task-script"}"#,
+            ),
+            ("script.js", SAMPLE_SCRIPT),
+        ]);
+        let zip_err = import_zip_bytes(&zip_future_pack, false)
+            .err()
+            .expect("future pack.json min_app_version must fail");
+        assert!(zip_err.contains("请先升级主程序") && zip_err.contains("99.0.0"), "err={zip_err}");
+    }
+
+    #[test]
+    fn task_store_keeps_incompatible_entry_without_marking_updatable() {
+        let installed = vec![super::super::types::parse_single_file(SAMPLE_SCRIPT, "official").unwrap()];
+        let snap = json!({
+            "plugins": [{
+                "id": "demo-task-plugin",
+                "name": "示例定时插件",
+                "description": "demo",
+                "category": "scheduled_task",
+                "version": "2.0.0",
+                "minAppVersion": "99.0.0",
+                "error": false,
+                "platforms": [{ "target": "task-script", "url": "https://example.com/task.zip", "size": 100 }]
+            }]
+        });
+        let (store, updates) = store_snapshot_with_catalog_and_states(&installed, &snap, &HashMap::new());
+        assert_eq!(store.len(), 1);
+        assert_eq!(store[0]["hostCompatible"], false);
+        assert_eq!(store[0]["upgradeAppRequired"], true);
+        assert_eq!(store[0]["updatable"], false);
+        assert!(updates.is_empty());
     }
 }

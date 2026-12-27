@@ -343,6 +343,11 @@ pub fn public_models(provider: &Value) -> Vec<Value> {
                 object.remove("output_modalities");
                 object.remove("supports_image_generation");
                 object.remove("supports_image_editing");
+            } else if super::is_transcription_protocol(&effective_protocol) {
+                object.insert("kind".to_string(), Value::String("transcription".to_string()));
+                object.remove("output_modalities");
+                object.remove("supports_image_generation");
+                object.remove("supports_image_editing");
             } else if effective_protocol == super::PROTOCOL_EMBEDDINGS {
                 object.insert("kind".to_string(), Value::String("embedding".to_string()));
             } else if effective_protocol == super::PROTOCOL_RERANK {

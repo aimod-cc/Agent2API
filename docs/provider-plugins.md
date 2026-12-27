@@ -57,11 +57,13 @@ my-provider-plugin/
     "wasm32-unknown-unknown": "my_demo_provider.wasm"
   },
   "icons": "assets",
-  "homepage": "https://github.com/owner/my-demo-provider"
+  "homepage": "https://github.com/owner/my-demo-provider",
+  "min_app_version": "3.7.6"
 }
 ```
 
 字段约束：
+- `min_app_version`（可选，兼容 `minAppVersion`）：声明安装与运行此插件所需的最低主程序语义化版本；旧主程序会忽略该字段，新版主程序在版本过低时会明确引导升级主程序。**严禁在 `wasm.json` 中添加未支持的顶层字段**（`wasm.json` 保持严格 `deny_unknown_fields`）。
 - `id`：包唯一标识，仅允许小写字母、数字和连字符（`a-z`、`0-9`、`-`，≤ 64 字符），**不可与官方插件重名**。
 - `version`：合法的语义化版本（如 `0.1.0`、`0.1.0-beta.1`），须与 `Cargo.toml` 一致。
 - `protocol`：当前固定为 `1`。
@@ -308,6 +310,15 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ---
 
 ## 六、协议变更记录
+
+### 2026-12（3.7.6 之后）：`pack.json` 支持 `min_app_version`、两阶段 `wasm.json` 校验与目录版本级兼容预检
+
+- **变更内容**
+  - `pack.json` 新增可选 `"min_app_version"`（兼容别名 `"minAppVersion"`）；`wasm.json` 保持 `deny_unknown_fields`、32 KiB、UTF-8、嵌套深度与全层级禁重复键等全部安全边界，**严禁在 `wasm.json` 添加未支持顶层字段**。
+  - `wasm.json` 校验重排为两阶段：先核对 `pack.json` 的 `min_app_version`、顶层 `abi`（高版本提示升级主程序、低版本提示更新插件）与 `requires`（防 DoS 上限 256；已下线能力提示更新插件，未知能力汇总并提示升级主程序），再执行严格反序列化；若反序列化失败，精准区分未知顶层字段或子声明未知字段/变体并提示升级主程序，仅语法/类型/缺字段/重复键报「Wasm 权限清单格式无效」。
+  - 官方与第三方目录读取每个 `releases[]` 版本可选 `abi`、`requires`、`minAppVersion`（缺省回退顶层），补齐提供商插件 `requires` 校验；在当前更新通道内优先选中最高兼容版（记录 `latestIncompatibleVersion`），全部不兼容时仅写入独立兼容字段（`hostCompatible: false`、`upgradeAppRequired: true`、`missingCapabilities`、`compatibilityReason`），绝不置 `error: true`；快照读取实时重算、下载前拦截、后台自动更新跳过并记为 `skipped`（`"需升级主程序"`）。
+- **生效版本**：主程序 `3.7.6` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.15`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**，`protocol: 1` 与 `abi: 1` 不变，无需强制修改或重编。
 
 ### 2026-12（3.7.5 之后）：提供商插件支持可选账号型批量网页抓取（`web-search.capabilities` / `web-fetch.fetch`）
 

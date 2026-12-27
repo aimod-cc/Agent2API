@@ -27,6 +27,17 @@ pub fn client_lock(executable: &Path, targets: &std::collections::BTreeMap<Strin
     }
     let mut keys: Vec<_> = keys.iter().map(|key| format!("{:x}", Sha256::digest(key.as_bytes()))).collect();
     keys.sort(); keys.dedup();
+    acquire_lock_keys(&keys)
+}
+
+pub fn isolated_lock(profile_root: &Path) -> Result<ClientLock, String> {
+    use sha2::{Digest, Sha256};
+    let root = super::paths::checked(profile_root, true)?;
+    let key = format!("{:x}", Sha256::digest(format!("isolated:{}", normalize_key(&root)).as_bytes()));
+    acquire_lock_keys(&[key])
+}
+
+fn acquire_lock_keys(keys: &[String]) -> Result<ClientLock, String> {
     #[cfg(windows)]
     let directory = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
         .ok_or("当前用户的客户端占位目录不可用")?.join("Agent2API/desktop-client-locks");

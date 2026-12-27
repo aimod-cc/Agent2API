@@ -263,3 +263,29 @@ pub fn read_credential(_: &str) -> Result<Option<Credential>, String> {
 pub fn write_credential(_: &str, _: Option<&Credential>) -> Result<(), String> {
     Err("当前平台尚未接通系统凭据库写入".into())
 }
+
+pub fn running_isolated(_: &Path, _: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
+pub fn running_isolated_dirs(_: &Path) -> HashSet<String> {
+    HashSet::new()
+}
+
+pub fn close_isolated(_: &Path, _: &Path) -> Result<bool, String> {
+    Err("当前平台暂不支持独立窗口多开".into())
+}
+
+pub fn focus_isolated(_: &Path, _: &Path) -> Result<bool, String> {
+    Err("当前平台暂不支持独立窗口多开".into())
+}
+
+pub fn start_isolated(
+    _: &Path,
+    _: &Path,
+    _: Option<&super::super::proxy::LaunchProxy>,
+    _: &[String],
+    _: &[(String, String)],
+) -> Result<(), String> {
+    Err("当前平台暂不支持独立窗口多开".into())
+}

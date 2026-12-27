@@ -1156,5 +1156,14 @@
   "：": ":",
   "：这里的模型不会出现在其他家，别名也只在这一家内生效。改名称 / 协议 / Base URL 在账号页该家账号的「设置」→ 提供商一栏；整家不要了，鼠标移到左栏这家上点 × 删除（连同名下账号）。": ": os modelos daqui não aparecem em outros provedores e os aliases só valem dentro deste. Para alterar nome / protocolo / Base URL, use “Configurações” → campo do provedor nas contas desta família, na página de contas; se não quiser mais o provedor inteiro, passe o mouse sobre ele na barra lateral esquerda e clique em × para excluir (junto com as contas dele).",
   "；其中 {keys} 由 models.dev 补齐": "; {keys} preenchido(s) pelo models.dev",
-  "；首个失败：{error}": "; primeira falha: {error}"
+  "；首个失败：{error}": "; primeira falha: {error}",
+  "语音转写": "Transcrição de áudio",
+  "语音转写 (/audio/transcriptions)": "Transcrição (/audio/transcriptions)",
+  "可选转写提示词": "Prompt de transcrição (opcional)",
+  "留空即可，系统会自动上传内置短测试音频验证转写接口连通性": "Deixe em branco para enviar um áudio de teste curto embutido e verificar a conectividade do endpoint",
+  "使用 POST /v1/audio/transcriptions 上传内置短测试音频，验证语音转写模型与上游接口的连通性。": "Envia um áudio de teste curto embutido via POST /v1/audio/transcriptions para verificar o modelo de transcrição e o upstream.",
+  "语音结果": "Resultado de áudio",
+  "转写结果": "Resultado da transcrição",
+  "语音": "Áudio",
+  "转写": "Transcrição"
 }

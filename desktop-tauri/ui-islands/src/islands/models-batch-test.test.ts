@@ -86,16 +86,24 @@ describe('models-batch-test helpers', () => {
           models: [
             { id: 'claude-sonnet', protocol: 'anthropic', enabled: true },
             { id: 'text-embed-3', protocol: 'embeddings', enabled: true },
+            { id: 'whisper-1', protocol: 'transcription', enabled: true },
+            { id: 'tts-1', protocol: 'tts', enabled: true },
           ],
         },
       ],
     }
     const anthropicModel = makeModel({ provider: 'custom-mix', id: 'claude-sonnet', protocol: 'anthropic', effectiveProtocol: 'anthropic' })
     const embedModel = makeModel({ provider: 'custom-mix', id: 'text-embed-3', protocol: 'embeddings', effectiveProtocol: 'embeddings' })
+    const asrModel = makeModel({ provider: 'custom-mix', id: 'whisper-1', kind: 'transcription', protocol: 'transcription', effectiveProtocol: 'transcription' })
+    const ttsModel = makeModel({ provider: 'custom-mix', id: 'tts-1', kind: 'speech', protocol: 'tts', effectiveProtocol: 'tts' })
     expect(resolvedModelProtocol(anthropicModel)).toBe('anthropic')
     expect(isNonChatModel(anthropicModel)).toBe(false)
     expect(resolvedModelProtocol(embedModel)).toBe('embeddings')
     expect(isNonChatModel(embedModel)).toBe(true)
+    expect(resolvedModelProtocol(asrModel)).toBe('transcription')
+    expect(isNonChatModel(asrModel)).toBe(true)
+    expect(resolvedModelProtocol(ttsModel)).toBe('tts')
+    expect(isNonChatModel(ttsModel)).toBe(true)
   })
 
   it('blocks image-edit-only and accountless models before sending connectivity requests', () => {

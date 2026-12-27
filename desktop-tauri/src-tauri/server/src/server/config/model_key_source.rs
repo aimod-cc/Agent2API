@@ -183,7 +183,9 @@ pub(crate) fn authenticate_key(presented: &str) -> Result<(KeyScope, Source), Au
         current
     };
     let mut saw_expired = false;
-    // entries_from 可能解密/记录日志，必须在所有权威/CONFIG 锁外执行。
+    let mut matched: Option<(Arc<Record>, api_keys::ApiKeyEntry)> = None;
+    // entries_from 可能解密/记录日志，必须在所有权威/CONFIG 锁外执行；
+    // 全量遍历全部槽位并使用常量时间比对，避免通过短路提前返回暴露命中位置。
     for (index, record) in current.authority.records.iter().enumerate() {
         if current.authority.revoked.load(Ordering::Acquire) {
             return Err(AuthError::Invalid);
@@ -192,26 +194,33 @@ pub(crate) fn authenticate_key(presented: &str) -> Result<(KeyScope, Source), Au
             continue;
         };
         let entries = api_keys::entries_from(&raw);
-        let Some(entry) = entries.into_iter().find(|entry| entry.key == presented) else {
-            continue;
-        };
-        if !entry.is_usable() {
-            if entry.enabled && entry.is_expired() {
-                saw_expired = true;
+        for entry in entries {
+            if !crate::server::access::constant_time_eq(entry.key.as_bytes(), presented.as_bytes()) {
+                continue;
             }
-            continue;
+            if !entry.is_usable() {
+                if entry.enabled && entry.is_expired() {
+                    saw_expired = true;
+                }
+                continue;
+            }
+            if matched.is_none() {
+                matched = Some((record.clone(), entry));
+            }
         }
+    }
+    if let Some((record, entry)) = matched {
         let scope = KeyScope::from_entry(&entry);
         let identity = ApiKeyIdentity { id: entry.id, name: entry.name, source: "key".to_string() };
         let state = AUTHORITY.lock().map_err(|_| AuthError::Invalid)?;
-        if !matches_current(&state, &current.authority, record, current.authority.generation, record.revision) {
+        if !matches_current(&state, &current.authority, &record, current.authority.generation, record.revision) {
             return Err(AuthError::Invalid);
         }
         return Ok((scope, Source {
             generation: current.authority.generation,
             revision: record.revision,
             authority: current.authority.clone(),
-            record: record.clone(),
+            record,
             identity,
         }));
     }

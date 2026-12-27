@@ -152,6 +152,9 @@ Both the administrator and the gateway key can be preset with environment variab
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Listen address (default `0.0.0.0`) / port (default `3065`) |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | Paths to the PEM certificate chain and unencrypted private key. Set both to serve the gateway and panel over HTTPS on their existing ports. Leave both empty for HTTP. A missing half or a load error prevents startup. |
 | `AGENT2API_TRUSTED_PROXIES` | Comma-separated trusted reverse-proxy IP/CIDR allowlist (e.g. `127.0.0.1/32,10.0.0.0/8`). Empty by default (forwarding headers are ignored); when the direct peer matches, the client IP is resolved right-to-left from `X-Forwarded-For` |
+| `AGENT2API_IP_WHITELIST` | Read-only global IP whitelist rules (comma-separated IP/CIDR, e.g. `10.0.0.0/8,203.0.113.5`). Merged with database rules and shown as read-only in the panel |
+| `AGENT2API_IP_WHITELIST_DISABLE` | Set to `1` / `true` / `on` to temporarily bypass the global IP whitelist (emergency recovery only; remove and restart after fixing rules) |
+| `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | Override whether unrestricted API keys may access standard management endpoints when admin login is enabled (`1`/`true`/`0`/`false`). Follows panel settings (default off) when unset; high-risk security endpoints always require an admin session |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Maximum inference request body size in bytes (positive integer, unlimited by default). Larger requests return HTTP 413. |
 | `AGENT2API_PANEL_PORT` | Split the panel onto its own port: the management plane listens there and the main port only serves `/v1/*` |
 | `AGENT2API_ALLOW_NO_KEY` | Set to `1` to turn fail-closed off (private networks only) |
@@ -211,6 +214,9 @@ Environment variables (all optional):
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Listen address (default `0.0.0.0`) / port (default `3065`) |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | Paths to the PEM certificate chain and unencrypted private key. Set both to serve the gateway and panel over HTTPS on their existing ports. Leave both empty for HTTP. A missing half or a load error prevents startup. |
 | `AGENT2API_TRUSTED_PROXIES` | Comma-separated trusted reverse-proxy IP/CIDR allowlist (e.g. Docker default bridge `172.17.0.1/32` or internal subnet `172.16.0.0/12`). Empty by default (forwarding headers are ignored); when the direct peer matches, the client IP is resolved right-to-left from `X-Forwarded-For`. Required behind Nginx or other reverse proxies so login brute-force protection does not ban the shared bridge IP |
+| `AGENT2API_IP_WHITELIST` | Read-only global IP whitelist rules (comma-separated IP/CIDR, e.g. `10.0.0.0/8,203.0.113.5`). Merged with database rules and shown as read-only in the panel |
+| `AGENT2API_IP_WHITELIST_DISABLE` | Set to `1` / `true` / `on` to temporarily bypass the global IP whitelist (emergency recovery only; remove and restart after fixing rules) |
+| `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | Override whether unrestricted API keys may access standard management endpoints when admin login is enabled (`1`/`true`/`0`/`false`). Follows panel settings (default off) when unset; high-risk security endpoints always require an admin session |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Maximum inference request body size in bytes (positive integer, unlimited by default). Larger requests return HTTP 413. |
 | `AGENT2API_ALLOW_NO_KEY` | Set to `1` to serve `/v1` without any key — private networks only |
 | `AGENT2API_CAPTCHA_ENABLED` | Login-page human verification widget: `1` enabled (default), `0` disabled |
@@ -348,6 +354,11 @@ location = /api/panel/events {
 >    ```
 >
 >    Configure `AGENT2API_TRUSTED_PROXIES` promptly afterward so the bridge IP is not banned again.
+>
+> **How to recover if locked out by the global IP whitelist?**
+>
+> 1. **Recommended (temporary bypass)**: set `AGENT2API_IP_WHITELIST_DISABLE=1` on the service or container and restart to temporarily skip whitelist checks. Sign in and fix or disable the whitelist under Settings → Security → Global IP Whitelist, then remove the variable and restart again.
+> 2. **Clear from database**: the whitelist is persisted in the `kv` table of `agent2api.db` under key `panelIpWhitelist`. Stop the service/container, run `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpWhitelist';"`, and start it again (accounts, gateway keys, and logs are untouched).
 
 ## Mobile
 

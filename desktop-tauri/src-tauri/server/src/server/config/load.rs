@@ -223,6 +223,10 @@ pub(super) fn build(raw: Map<String, Value>) -> RuntimeConfig {
             .get(KEY_QUOTA_API_ENABLED)
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        allow_api_key_management: raw
+            .get(KEY_ALLOW_API_KEY_MANAGEMENT)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         // AI 助手配置：容忍度与 cline_upstream_headers 一致（逐项容错、
         // 写坏不整块废掉），默认值口径见 assistant_config 模块头
         assistant: assistant_config::from_raw(&raw),

@@ -131,7 +131,11 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
     || model.effectiveProtocol === 'tts'
     || model.effectiveProtocol === 'gemini_tts'
   ))
-  const isNonChat = isImage || isEmbedding || isRerank || isDecision || isTts
+  const isTranscription = Boolean(model && (
+    model.kind === 'transcription'
+    || model.effectiveProtocol === 'transcription'
+  ))
+  const isNonChat = isImage || isEmbedding || isRerank || isDecision || isTts || isTranscription
   const defaultProtocol = isImage
     ? (imageCaps.supportsGen ? 'images_generations' : 'images_edits')
     : isEmbedding
@@ -142,7 +146,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           ? (model?.effectiveProtocol === 'systemone' ? 'systemone' : 'decisions')
           : isTts
             ? 'tts'
-            : 'chat_completions'
+            : isTranscription
+              ? 'transcription'
+              : 'chat_completions'
   const defaultPromptFor = (proto: string): string => (
     proto === 'images_generations'
       ? DEFAULT_IMAGE_GENERATE_PROMPT
@@ -150,7 +156,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
         ? DEFAULT_IMAGE_EDIT_PROMPT
         : proto === 'tts'
           ? DEFAULT_TTS_PROMPT
-          : DEFAULT_PROMPT
+          : proto === 'transcription'
+            ? ''
+            : DEFAULT_PROMPT
   )
 
   const usable = usableAccounts(provider)
@@ -375,7 +383,11 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           ? 'rerank'
           : isDecision
             ? (protocol === 'systemone' ? 'systemone' : 'decisions')
-            : protocol
+            : isTts
+              ? 'tts'
+              : isTranscription
+                ? 'transcription'
+                : protocol
 
     const totalRounds = Math.min(3, Math.max(1, Number(probeRoundsKey) || Number(DEFAULT_FINGERPRINT_PROBE_ROUNDS)))
     const res = startSingleModelTest({
@@ -477,16 +489,19 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
           ]
           : isTts
             ? [{ value: 'tts', label: t('语音合成 (/audio/speech)') }]
-            : baseProtocols.filter(item =>
-              item.value !== 'images'
-              && item.value !== 'images_edits'
-              && item.value !== 'embeddings'
-              && item.value !== 'rerank'
-              && item.value !== 'decisions'
-              && item.value !== 'systemone'
-              && item.value !== 'tts'
-              && item.value !== 'gemini_tts',
-            )
+            : isTranscription
+              ? [{ value: 'transcription', label: t('语音转写 (/audio/transcriptions)') }]
+              : baseProtocols.filter(item =>
+                item.value !== 'images'
+                && item.value !== 'images_edits'
+                && item.value !== 'embeddings'
+                && item.value !== 'rerank'
+                && item.value !== 'decisions'
+                && item.value !== 'systemone'
+                && item.value !== 'tts'
+                && item.value !== 'gemini_tts'
+                && item.value !== 'transcription',
+              )
   const protocolLabel = protocols.find(item => item.value === protocol)?.label || protocol
   const proxyItems: Array<{ value: string; label: string; disabled?: boolean }> = [
     { value: '', label: t('跟随账号配置') },
@@ -739,7 +754,15 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                 <Label htmlFor='model-test-prompt'>
                   {isImage
                     ? (isImageEdit ? t('编辑指令') : t('生图提示词'))
-                    : isEmbedding ? t('测试文本') : isRerank ? t('测试查询') : isDecision ? t('测试材料') : t('用户提示词')}
+                    : isEmbedding
+                      ? t('测试文本')
+                      : isRerank
+                        ? t('测试查询')
+                        : isDecision
+                          ? t('测试材料')
+                          : isTranscription
+                            ? t('可选转写提示词')
+                            : t('用户提示词')}
                 </Label>
                 <Textarea id='model-test-prompt' rows={2} maxLength={MAX_PROMPT_CHARS}
                   placeholder={
@@ -753,7 +776,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                           ? t('留空用默认查询，系统会自动附带两条对比文档测试重排打分')
                           : isDecision
                             ? t('留空用默认文本，系统会自动附带是非题与分类选择题测试决策评估与协议互转')
-                            : t('留空用默认问候「你好」')
+                            : isTranscription
+                              ? t('留空即可，系统会自动上传内置短测试音频验证转写接口连通性')
+                              : t('留空用默认问候「你好」')
                   }
                   value={prompt}
                   onChange={event => setPrompt(event.currentTarget.value)} />
@@ -786,7 +811,9 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                           ? t('使用 POST /v1/rerank 接口测试重排模型的相关度排序与连通性。')
                           : isDecision
                             ? t('可任选 OpenAI Decisions（/v1/decisions）或 System One（/v1/systemone）测试决策评估；与上游协议不同时将自动执行双向协议互转。')
-                            : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
+                            : isTranscription
+                              ? t('使用 POST /v1/audio/transcriptions 上传内置短测试音频，验证语音转写模型与上游接口的连通性。')
+                              : t('按所选网关对话协议组装请求并校验响应转换（Chat Completions / Responses / Anthropic Messages / Gemini）。')}
                   </TooltipContent>
                 </Tooltip>
               </div>

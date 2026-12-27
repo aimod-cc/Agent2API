@@ -183,6 +183,8 @@ export type AccountRecord = {
   desktopLaunchAvailable?: boolean
   /** 本机官方客户端当前正在登录的客户端名称列表（目前仅 Antigravity 注入） */
   localActiveClients?: string[]
+  /** 本机正在以独立多开窗口运行的客户端列表（目前仅 Windows 本机 Antigravity 注入） */
+  localIsolatedClients?: Array<{ client: string; label: string }>
   /**
    * 后端注入的**跨家事实**：这条账号有没有可用凭证（`has_token || desktop ||
    * apiKey || jwt || noAuth`，见后端 `state::has_credentials`）。

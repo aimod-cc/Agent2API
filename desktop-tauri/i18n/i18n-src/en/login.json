@@ -23,6 +23,7 @@
   "正在连接服务器…": "Connecting to server…",
   "登录": "Sign in",
   "登录后可在「网关 Key」页为 API 客户端创建密钥": "After signing in, you can create keys for API clients on the Gateway Key page",
+  "管理员登录已开启，推荐使用管理员账号登录；若需使用 Key 登录，请先在「设置 → 安全 → 管理接口访问控制」中开启允许。受限模型 Key 不能登录面板。": "Admin sign-in is enabled. Using an admin account is recommended. To sign in with an API key, enable it in Settings → Security → Management API Access. Restricted model keys cannot access the panel.",
   "管理员账号": "Administrator account",
   "继续": "Continue",
   "至少 8 位": "At least 8 characters",

@@ -71,6 +71,7 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
       "icon": "https://example.com/icons/my-awesome.png",
       "version": "0.1.0",
       "tag": "v0.1.0",
+      "minAppVersion": "3.7.6",
       "prerelease": false,
       "publishedAt": "2026-12-03T00:00:00Z",
       "notes": "首次发布",
@@ -148,6 +149,14 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 ---
 
 ## 五、协议与分发变更记录
+
+### 2026-12（3.7.6 之后）：三类插件支持 `min_app_version`、目录版本级兼容预检与两阶段清单校验
+
+- **变更内容**：
+  - **可选最低主程序版本声明**：提供商、用量采集与定时任务三类插件均支持在 `pack.json`（及定时任务 `@agent2api-task-plugin` 头部）新增可选 `"min_app_version"` / `"minAppVersion"` 字段。**严禁在 `wasm.json` 添加未支持的顶层字段**（`wasm.json` 始终执行严格 `deny_unknown_fields` 校验）。
+  - **目录版本级前置兼容校验**：官方目录、社区目录与自定义源可在每个 `releases[]` 子项声明可选 `abi`、`requires`、`minAppVersion`（缺省回退顶层）；主程序按品类补齐兼容预检（含提供商插件 `requires` 校验），存在较低兼容版时优先选中并记录 `latestIncompatibleVersion`，全部不兼容时仅输出独立兼容字段（`hostCompatible`、`upgradeAppRequired`、`missingCapabilities`、`compatibilityReason`），**绝不置 `error: true`**；快照读取按当前版本实时重算，后台自动更新直接跳过并记为 `skipped`（`"需升级主程序"`），下载前直接拦截，前端显示警告徽标「需升级主程序」与「升级主程序」跳转入口。
+- **生效版本**：主程序 `3.7.6` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.15`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**，现有插件无需修改或重新打包；旧主程序会忽略 `pack.json` 中未知的 `min_app_version` 字段。
 
 ### 2026-12（3.7.5 之后）：提供商插件支持可选账号型批量网页抓取（`web-search.capabilities` / `web-fetch.fetch`）
 

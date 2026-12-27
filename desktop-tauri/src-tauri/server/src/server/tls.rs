@@ -18,11 +18,17 @@ use tokio_rustls::TlsAcceptor;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_HANDSHAKES: usize = 128;
 
+/// 标记当前请求经由进程原生 TLS 监听进入（不可被客户端请求头伪造）。
+#[derive(Clone, Copy, Debug)]
+pub struct NativeTlsConnection;
+
 pub(super) async fn https_context(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    // 面板登录、工具地址和图片链接都用此头判断协议，以实际连接为准。
+    // 面板登录、工具地址和图片链接都用此头判断协议，以实际连接为准；同时写入
+    // 不可伪造的扩展标记，供 trusted_proxies 优先判定原生 HTTPS。
+    request.extensions_mut().insert(NativeTlsConnection);
     request.headers_mut().insert(
         "x-forwarded-proto",
         axum::http::HeaderValue::from_static("https"),

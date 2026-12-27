@@ -6,7 +6,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::cron_schedule::{validate_cron, validate_timezone, DEFAULT_TIMEZONE};
+use crate::server::core::plugin_host::wasm::manifest::{
+    check_min_app_version_for, normalize_min_app_version, HostCompatibility,
+};
 use crate::server::core::plugin_host::PackInstallSource;
+use crate::server::core::update::CURRENT_VERSION;
 
 pub const HEADER_MARKER: &str = "@agent2api-task-plugin";
 pub const TASK_SCRIPT_TARGET: &str = "task-script";
@@ -441,8 +445,53 @@ pub fn serialize_single_file(plugin: &TaskPlugin) -> String {
     format!("/* {HEADER_MARKER}\n{pretty}\n*/\n\n{}", plugin.script_body.trim_start())
 }
 
+/// 从 JSON 对象中提取可选 `minAppVersion` / `min_app_version`。
+pub fn extract_min_app_version(meta: &Value) -> Option<String> {
+    meta.get("minAppVersion")
+        .or_else(|| meta.get("min_app_version"))
+        .and_then(Value::as_str)
+        .and_then(|raw| normalize_min_app_version(Some(raw)))
+}
+
+/// 按指定主程序版本核对定时任务插件的最低版本要求。
+pub(crate) fn check_task_host_compatibility_for_version(
+    current_version: &str,
+    min_app_version: Option<&str>,
+) -> HostCompatibility {
+    let normalized_min = normalize_min_app_version(min_app_version);
+    if let Err(reason) = check_min_app_version_for(current_version, min_app_version) {
+        return HostCompatibility::fail(true, Vec::new(), normalized_min, reason);
+    }
+    HostCompatibility::ok(normalized_min)
+}
+
+/// 按当前运行主程序版本核对定时任务插件的最低版本要求。
+pub fn check_task_host_compatibility(min_app_version: Option<&str>) -> HostCompatibility {
+    check_task_host_compatibility_for_version(CURRENT_VERSION, min_app_version)
+}
+
+/// 校验定时任务插件要求的最低主程序版本；不满足时返回明确的升级提示。
+pub fn validate_min_app_version(min_app_version: Option<&str>) -> Result<(), String> {
+    let compat = check_task_host_compatibility(min_app_version);
+    if compat.compatible {
+        Ok(())
+    } else {
+        Err(compat
+            .reason
+            .unwrap_or_else(|| "当前软件版本过低，请先升级主程序".to_string()))
+    }
+}
+
 /// 解析单文件脚本（头部声明块 + 下方脚本逻辑），用于双向同步编辑器与单文件导入。
 pub fn parse_single_file(raw: &str, fallback_source: &str) -> Result<TaskPlugin, String> {
+    parse_single_file_for_version(raw, fallback_source, CURRENT_VERSION)
+}
+
+pub(crate) fn parse_single_file_for_version(
+    raw: &str,
+    fallback_source: &str,
+    current_version: &str,
+) -> Result<TaskPlugin, String> {
     if raw.len() > MAX_SCRIPT_BYTES + 64 * 1024 {
         return Err("插件文件内容过大".to_string());
     }
@@ -460,6 +509,13 @@ pub fn parse_single_file(raw: &str, fallback_source: &str) -> Result<TaskPlugin,
         .trim();
     let meta: Value = serde_json::from_str(json_text)
         .map_err(|error| format!("头部声明 JSON 格式有误：{error}"))?;
+    let min_app = extract_min_app_version(&meta);
+    let compat = check_task_host_compatibility_for_version(current_version, min_app.as_deref());
+    if !compat.compatible {
+        return Err(compat
+            .reason
+            .unwrap_or_else(|| "当前软件版本过低，请先升级主程序".to_string()));
+    }
     let body = after_open[end_rel + 2..].trim_start().to_string();
 
     let fields: Vec<TaskFieldDef> = match meta.get("fields") {

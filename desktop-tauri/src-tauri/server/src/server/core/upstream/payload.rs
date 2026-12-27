@@ -91,6 +91,8 @@ pub(super) struct ProviderContext<'a> {
     /// 语音合成（POST /v1/audio/speech）：与 embeddings 同为「非对话」形态，
     /// 决定发送体不注入对话语义、候选过滤走非对话分支。
     pub tts: bool,
+    /// 语音转写（POST /v1/audio/transcriptions）：非对话形态，透传 multipart 音频。
+    pub transcription: bool,
     pub rerank: bool,
     pub decision: Option<crate::server::core::protocol::decisions::DecisionProtocol>,
     /// 客户端入站请求头（适配器契约的一部分；本期实现不读）
@@ -212,7 +214,13 @@ pub(super) async fn send_body<'a>(
     account: Option<&Value>,
     degraded: bool,
 ) -> Result<SendBody<'a>, crate::server::errors::GatewayError> {
-    if ctx.images.is_some() || ctx.embeddings || ctx.tts || ctx.rerank || ctx.decision.is_some() {
+    if ctx.images.is_some()
+        || ctx.embeddings
+        || ctx.tts
+        || ctx.transcription
+        || ctx.rerank
+        || ctx.decision.is_some()
+    {
         let requested = ctx.body.get("model").and_then(Value::as_str).unwrap_or("");
         let wire = crate::server::core::providers::catalog::wire_target_for_provider(
             requested, provider_id, account,

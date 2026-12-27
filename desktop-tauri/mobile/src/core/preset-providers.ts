@@ -13,6 +13,9 @@ export const CUSTOM_PROTOCOL_OPTIONS: ReadonlyArray<CustomProtocolOption> = [
   { value: 'rerank', label: 'Rerank (/rerank)' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },
   { value: 'systemone', label: 'System One (/systemone)' },
+  { value: 'tts', label: 'OpenAI - Speech (/audio/speech)' },
+  { value: 'gemini_tts', label: 'Gemini - Speech (/audio/speech, 翻译)' },
+  { value: 'transcription', label: 'OpenAI - Transcription (/audio/transcriptions)' },
 ]
 
 export type PresetProviderTemplate = {

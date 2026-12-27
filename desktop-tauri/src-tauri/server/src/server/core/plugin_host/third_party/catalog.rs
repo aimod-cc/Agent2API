@@ -13,12 +13,12 @@ use crate::server::core::{
     },
     task_plugins::types as task_types,
     task_state::{self, Claim, ManualBackoff},
-    update::{compare_versions, website},
+    update::{compare_versions, website, CURRENT_VERSION},
 };
 use crate::server::logging;
 
 use super::net;
-use super::normalize::{normalize_plugin_item, valid_sha256};
+use super::normalize::{evaluate_third_party_compat_for_version, normalize_plugin_item, valid_sha256};
 use super::sources::{self, CustomPluginSource};
 
 const COMMUNITY_KEY: &str = "pluginCommunityWasmCatalog";
@@ -209,6 +209,68 @@ async fn hydrate_plugin_icons(plugins: &mut [Value], previous: Option<&Value>, i
     }
 }
 
+fn reapply_plugins_compatibility(plugins: &mut [Value], current_version: &str) {
+    for item in plugins.iter_mut() {
+        let category = item["category"].as_str().unwrap_or("agent");
+        let protocol = item
+            .get("protocol")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let abi = item
+            .get("abi")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let requires: Vec<String> = item
+            .get("requires")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .take(256)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let min_app = item
+            .get("minAppVersion")
+            .or_else(|| item.get("min_app_version"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let compat = evaluate_third_party_compat_for_version(
+            current_version,
+            category,
+            protocol,
+            abi,
+            &requires,
+            min_app.as_deref(),
+        );
+        item["hostCompatible"] = json!(compat.compatible);
+        item["upgradeAppRequired"] = json!(compat.upgrade_app_required);
+        item["missingCapabilities"] = json!(compat.missing_capabilities);
+        item["compatibilityReason"] = json!(compat.reason);
+        if let Some(clean_min) = compat.min_app_version {
+            item["minAppVersion"] = json!(clean_min);
+        }
+        // 纠偏旧缓存里因版本/协议/能力不兼容被误置的 error: true（保留采集插件联网违规等安全错误）。
+        if item["error"] == true {
+            let old_reason = item["reason"].as_str().unwrap_or("");
+            if wasm::manifest::error_requires_app_upgrade(old_reason)
+                || old_reason.starts_with("插件要求协议 ")
+                || old_reason.starts_with("采集插件要求协议 ")
+                || old_reason.starts_with("插件要求沙箱接口 ")
+                || old_reason.starts_with("采集插件要求沙箱接口 ")
+            {
+                item["error"] = json!(false);
+                item["reason"] = if compat.compatible {
+                    Value::Null
+                } else {
+                    json!(compat.reason)
+                };
+            }
+        }
+    }
+}
+
 pub fn community_snapshot_with_states(states: &HashMap<String, task_state::TaskState>) -> Value {
     let default = task_state::TaskState::default();
     let state = states.get(COMMUNITY_KEY).unwrap_or(&default);
@@ -217,11 +279,12 @@ pub fn community_snapshot_with_states(states: &HashMap<String, task_state::TaskS
         .clone()
         .unwrap_or_else(|| json!({ "enabled": true, "plugins": [] }));
     let enabled = raw.get("enabled").and_then(Value::as_bool).unwrap_or(true);
-    let plugins = raw
+    let mut plugins = raw
         .get("plugins")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    reapply_plugins_compatibility(&mut plugins, CURRENT_VERSION);
     json!({
         "available": !plugins.is_empty(),
         "enabled": enabled,
@@ -251,7 +314,7 @@ pub fn custom_sources_snapshot_with_states(states: &HashMap<String, task_state::
             let key = custom_source_key(&source.id);
             let default = task_state::TaskState::default();
             let state = states.get(&key).unwrap_or(&default);
-            let plugins = if source.enabled {
+            let mut plugins = if source.enabled {
                 state
                     .value
                     .as_ref()
@@ -262,6 +325,7 @@ pub fn custom_sources_snapshot_with_states(states: &HashMap<String, task_state::
             } else {
                 Vec::new()
             };
+            reapply_plugins_compatibility(&mut plugins, CURRENT_VERSION);
             json!({
                 "id": source.id,
                 "name": source.name,
@@ -630,14 +694,23 @@ fn build_update_entry(
         .and_then(|item| item["platforms"].as_array())
         .and_then(|list| list.iter().find(|item| item["target"] == wasm::manifest::TARGET));
     let latest = entry.and_then(|item| item["version"].as_str());
+    let host_compatible = entry.and_then(|item| item["hostCompatible"].as_bool()).unwrap_or(true);
+    let upgrade_app_required = entry.and_then(|item| item["upgradeAppRequired"].as_bool()).unwrap_or(false);
+    let missing_capabilities = entry.and_then(|item| item.get("missingCapabilities")).cloned().unwrap_or_else(|| json!([]));
+    let compatibility_reason = entry.and_then(|item| item["compatibilityReason"].as_str()).map(str::to_string);
+    let min_app_version = entry.and_then(|item| item["minAppVersion"].as_str()).map(str::to_string);
+    let incompatible = !host_compatible || upgrade_app_required;
     let available = supported
+        && !incompatible
         && latest.is_some_and(|version| compare_versions(version, &pack.version) == Some(1))
         && platform.is_some();
     let catalog_error = catalog["error"] == true;
     let item_error = entry.and_then(|item| item["error"].as_bool()).unwrap_or(false);
-    let error = catalog_error || item_error;
+    let error = if incompatible { catalog_error } else { catalog_error || item_error };
     let reason = if !supported {
         Some("旧插件已停止支持".to_string())
+    } else if incompatible {
+        compatibility_reason.clone().or_else(|| Some("当前软件版本过低，请先升级主程序".to_string()))
     } else if error {
         entry
             .filter(|item| item["error"] == true)
@@ -667,6 +740,11 @@ fn build_update_entry(
         "asset": platform,
         "error": error,
         "catalogError": catalog_error,
+        "hostCompatible": host_compatible,
+        "upgradeAppRequired": upgrade_app_required,
+        "missingCapabilities": missing_capabilities,
+        "minAppVersion": min_app_version,
+        "compatibilityReason": compatibility_reason,
         "reason": reason,
         "sourceKind": source_kind,
         "sourceId": source_id,
@@ -809,5 +887,112 @@ mod tests {
             normalized["iconSource"].as_str(),
             Some("https://cdn.agent2api.dev/agent2api/community-icons/scnet.svg")
         );
+    }
+
+    #[test]
+    fn normalize_checks_provider_requires_and_per_release_compat_without_error_flag() {
+        let item = json!({
+            "id": "demo-provider",
+            "name": "Demo Provider",
+            "category": "agent",
+            "protocol": 1,
+            "abi": 1,
+            "requires": ["http.v1"],
+            "releases": [
+                {
+                    "version": "1.0.0",
+                    "tag": "v1.0.0",
+                    "requires": ["http.v1"],
+                    "asset": {
+                        "target": "wasm32-unknown-unknown",
+                        "url": "https://example.com/demo-1.0.0.zip",
+                        "size": 100
+                    }
+                },
+                {
+                    "version": "2.0.0",
+                    "tag": "v2.0.0",
+                    "requires": ["http.v1", "future.cap.v1"],
+                    "minAppVersion": "3.9.0",
+                    "asset": {
+                        "target": "wasm32-unknown-unknown",
+                        "url": "https://example.com/demo-2.0.0.zip",
+                        "size": 100
+                    }
+                }
+            ]
+        });
+        let channels = crate::server::config::UpdateChannels { stable: true, beta: false };
+        let picked = super::super::normalize::normalize_plugin_item_for_version(
+            &item, "custom_source", Some("s1"), Some("S1"), channels, "3.7.6",
+        ).expect("normalize");
+        assert_eq!(picked["version"], "1.0.0");
+        assert_eq!(picked["hostCompatible"], true);
+        assert_eq!(picked["error"], false);
+        assert_eq!(picked["latestIncompatibleVersion"], "2.0.0");
+
+        let only_new = json!({
+            "id": "demo-new-only",
+            "name": "Demo New Only",
+            "category": "agent",
+            "protocol": 1,
+            "abi": 1,
+            "requires": ["http.v1", "future.cap.v1"],
+            "version": "2.0.0",
+            "asset": {
+                "target": "wasm32-unknown-unknown",
+                "url": "https://example.com/demo-new-2.0.0.zip",
+                "size": 100
+            }
+        });
+        let incompat = super::super::normalize::normalize_plugin_item_for_version(
+            &only_new, "custom_source", Some("s1"), Some("S1"), channels, "3.7.6",
+        ).expect("normalize");
+        assert_eq!(incompat["hostCompatible"], false);
+        assert_eq!(incompat["upgradeAppRequired"], true);
+        assert_eq!(incompat["error"], false);
+        assert_eq!(incompat["missingCapabilities"], json!(["future.cap.v1"]));
+
+        // 采集插件申请联网能力仍置 error: true 且 upgradeAppRequired: false
+        let bad_col = json!({
+            "id": "bad-collector",
+            "name": "Bad Collector",
+            "category": "local_collector",
+            "protocol": 1,
+            "abi": 1,
+            "requires": ["collector.fs.v1", "http.v1"],
+            "version": "1.0.0",
+            "asset": {
+                "target": "wasm32-unknown-unknown",
+                "url": "https://example.com/bad-col.zip",
+                "size": 100
+            }
+        });
+        let bad = super::super::normalize::normalize_plugin_item_for_version(
+            &bad_col, "custom_source", Some("s1"), Some("S1"), channels, "3.7.6",
+        ).expect("normalize");
+        assert_eq!(bad["error"], true);
+        assert_eq!(bad["upgradeAppRequired"], false);
+    }
+
+    #[test]
+    fn reapply_compatibility_clears_stale_upgrade_flag() {
+        let mut plugins = vec![json!({
+            "id": "demo-provider",
+            "category": "agent",
+            "protocol": 1,
+            "abi": 1,
+            "requires": ["http.v1"],
+            "minAppVersion": "3.8.0",
+            "hostCompatible": false,
+            "upgradeAppRequired": true,
+            "error": true,
+            "reason": "当前软件版本（v3.7.0）过低，该插件需要主程序 v3.8.0 及以上版本，请先升级主程序"
+        })];
+        reapply_plugins_compatibility(&mut plugins, "3.8.0");
+        assert_eq!(plugins[0]["hostCompatible"], true);
+        assert_eq!(plugins[0]["upgradeAppRequired"], false);
+        assert_eq!(plugins[0]["error"], false);
+        assert!(plugins[0]["reason"].is_null());
     }
 }

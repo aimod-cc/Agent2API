@@ -87,6 +87,7 @@ fn summarize(usage_query: bool, captured_reason: Option<&'static str>, result: &
             Some("plugin_protocol_error") => "protocol",
             Some("forbidden") => "forbidden",
             Some("bad_params") => "bad_params",
+            Some("account_request_invalid") => "account_request_invalid",
             Some("not_found") => "not_found",
             _ => "host_error",
         })
@@ -106,6 +107,7 @@ fn summarize(usage_query: bool, captured_reason: Option<&'static str>, result: &
         Some("proxy_unavailable") => "Wasm 插件账号代理不可用",
         Some("forbidden") => "Wasm 插件调用被拒绝",
         Some("bad_params") => "Wasm 插件调用参数无效",
+        Some("account_request_invalid") => "Wasm 插件账号请求参数无效",
         Some("not_found") => "Wasm 插件目标资源不存在",
         Some("timeout") => "Wasm 插件调用超时",
         Some("cancelled") => "Wasm 插件调用已取消",

@@ -1,9 +1,9 @@
 ---
 name: agent2api-plugin-builder
-description: Guide for building, packaging, testing, and publishing Agent2API third-party plugins across all three sandboxed plugin types: Provider Plugins (Agent & Web standalone WASM), Scheduled Task Plugins (QuickJS-NG single-file JS), and Local Usage Collector Plugins (offline read-only WASM). Use whenever the user wants to create, modify, debug, package, or publish an Agent2API plugin, provider adapter, check-in/keep-alive task script, or local client usage collector.
+description: "Guide for building, packaging, testing, and publishing Agent2API third-party plugins across all three sandboxed plugin types: Provider Plugins (Agent & Web standalone WASM), Scheduled Task Plugins (QuickJS-NG single-file JS), and Local Usage Collector Plugins (offline read-only WASM). Use whenever the user wants to create, modify, debug, package, or publish an Agent2API plugin, provider adapter, check-in/keep-alive task script, or local client usage collector."
 metadata:
   author: Agent2API
-  version: "1.0.14"
+  version: "1.0.15"
 ---
 
 # Agent2API Plugin Builder
@@ -35,6 +35,7 @@ If the user only wants to connect a standard OpenAI / Anthropic / Gemini API-key
 4. **Honest verification status**: Keep `"verified": false` in `wasm.json` until verified end-to-end against real live accounts. Compiling or packaging alone does not equal live verification.
 5. **Never bypass anti-bot/CAPTCHA or spoof official identity**: Surface upstream restrictions or interactive verification to the user through host login interactions instead of spoofing prompts or bypassing checks.
 6. **Protect local user data during testing**: When running a local `agent2api-server` for smoke tests, always isolate with a temporary `AGENT2API_PROXY_HOME`, temporary `AGENT2API_PROXY_PORT`, and `AGENT2API_HOST=127.0.0.1` so the user's production `~/.agent2api` database is never touched.
+7. **Host version declarations & strict `wasm.json`**: All three plugin types support optional `minAppVersion` / `min_app_version` in `pack.json` (and in the `@agent2api-task-plugin` header for tasks) to guide older hosts to upgrade cleanly. **Never add unsupported top-level fields to `wasm.json`** — `wasm.json` enforces `deny_unknown_fields` on every release.
 
 ## 3. Standard Development Workflow
 
@@ -86,6 +87,7 @@ Serve a static JSON file over public HTTPS (no localhost/private IPs) supporting
       "homepage": "https://github.com/owner/my-awesome-provider",
       "version": "0.1.0",
       "tag": "v0.1.0",
+      "minAppVersion": "3.7.6",
       "prerelease": false,
       "publishedAt": "2026-12-03T00:00:00Z",
       "notes": "Initial release",
@@ -104,8 +106,9 @@ Serve a static JSON file over public HTTPS (no localhost/private IPs) supporting
 
 - For `"scheduled_task"`, use `"target": "task-script"` in `asset` (or `platforms`) pointing to `*-task-script.zip`, plus `"domains"`, `"notify"`, `"fieldsCount"`, `"actionsCount"`, `"statusFieldsCount"`.
 - For `"local_collector"`, use `"category": "local_collector"`, `"collector": { "id", "name" }`, `"target": "wasm32-unknown-unknown"`, zero `"origins"`, valid read-only `"requires"`, and `"allowedRoots"`.
+- Optional per-release compatibility metadata (`abi`, `requires`, `minAppVersion` / `min_app_version`) may be attached on each `releases[]` item (falling back to top-level fields) so older hosts pick the highest compatible release or display an "Upgrade App" badge instead of failing download or showing a global catalog error.
 
-**Compatibility & Migration (effective after `3.6.2-beta.2`)**: Existing `schemaVersion: 1` custom sources and existing third-party provider plugins continue working with no changes; legacy clients stay on provider-only `community-wasm.json` (`schemaVersion: 1`), while newer clients read `community-plugins.json` (`schemaVersion: 2`). Scheduled task and collector repositories only need root `pack.json` (plus `wasm.json` for collectors) and a formal release ZIP + topic `agent2api-plugin` to join community discovery.
+**Compatibility & Migration (effective after `3.7.6`, Skill `1.0.15`)**: Optional `min_app_version` / `minAppVersion` on `pack.json` / task headers and per-release `abi` / `requires` / `minAppVersion` catalog prechecks are 100% backward-compatible — existing plugins require no changes. Existing `schemaVersion: 1` custom sources continue working with no changes; legacy clients stay on provider-only `community-wasm.json` (`schemaVersion: 1`), while newer clients read `community-plugins.json` (`schemaVersion: 2`).
 
 ### Option D: Official Reference Repositories
 - Agent providers & `agent2api-wasm-sdk`: https://github.com/ProvidersPlugin/Agent2Providers

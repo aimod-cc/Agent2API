@@ -57,6 +57,42 @@ fn push_collector_store_item(
 
     let installed_pack = installed.iter().find(|p| p.id == id);
     let remote_ver = item["version"].as_str().unwrap_or("");
+    let protocol = item
+        .get("protocol")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v > 0);
+    let abi = item
+        .get("abi")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let requires: Vec<String> = item
+        .get("requires")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .take(256)
+                .collect()
+        })
+        .unwrap_or_default();
+    let min_app = item
+        .get("minAppVersion")
+        .or_else(|| item.get("min_app_version"))
+        .and_then(Value::as_str);
+    let compat = manifest::check_collector_host_compatibility(protocol, abi, &requires, min_app);
+    let host_compatible = compat.compatible && item["hostCompatible"].as_bool().unwrap_or(true);
+    let upgrade_app_required = compat.upgrade_app_required || item["upgradeAppRequired"].as_bool().unwrap_or(false);
+    let missing_capabilities = if !compat.missing_capabilities.is_empty() {
+        json!(compat.missing_capabilities)
+    } else {
+        item.get("missingCapabilities").cloned().unwrap_or_else(|| json!([]))
+    };
+    let compatibility_reason = compat
+        .reason
+        .or_else(|| item["compatibilityReason"].as_str().map(str::to_string));
+    let incompatible = !host_compatible || upgrade_app_required;
     let same_source = installed_pack.is_some_and(|pack| match (pack.effective_source(), source_kind) {
         (PackInstallSource::Official, "official") => true,
         (PackInstallSource::CommunityWasm { repository }, "community_wasm") => item["repository"]
@@ -68,6 +104,7 @@ fn push_collector_store_item(
         _ => false,
     });
     let updatable = same_source
+        && !incompatible
         && !remote_ver.is_empty()
         && asset.is_some()
         && installed_pack.is_some_and(|pack| compare_versions(remote_ver, &pack.version) == Some(1));
@@ -90,7 +127,15 @@ fn push_collector_store_item(
         "sourceKind": source_kind,
         "sourceId": source_id,
         "sourceName": source_name,
+        "protocol": protocol,
+        "abi": abi,
         "requires": item["requires"],
+        "minAppVersion": compat.min_app_version,
+        "hostCompatible": host_compatible,
+        "upgradeAppRequired": upgrade_app_required,
+        "missingCapabilities": missing_capabilities,
+        "compatibilityReason": compatibility_reason,
+        "latestIncompatibleVersion": item.get("latestIncompatibleVersion"),
         "allowedRoots": item["allowedRoots"],
         "offlineOnly": true,
         "installed": installed_pack.is_some(),
@@ -197,7 +242,11 @@ pub fn store_snapshot_with_catalog_and_states(
         };
         let Some(item) = matched else { continue };
         let Some(remote_ver) = item["version"].as_str() else { continue };
-        if item["asset"].is_null() || compare_versions(remote_ver, &pack.version) != Some(1) {
+        if item["hostCompatible"] == false
+            || item["upgradeAppRequired"] == true
+            || item["asset"].is_null()
+            || compare_versions(remote_ver, &pack.version) != Some(1)
+        {
             continue;
         }
         updates.push(json!({
@@ -240,6 +289,33 @@ pub fn compute_collector_updates(
         let remote_ver = obj.get("version").and_then(Value::as_str).unwrap_or("");
         let has_asset = obj.get("asset").is_some_and(|v| !v.is_null());
         let installed_pack = installed.iter().find(|p| p.id == id);
+        let protocol = obj
+            .get("protocol")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0);
+        let abi = obj
+            .get("abi")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let requires: Vec<String> = obj
+            .get("requires")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .take(256)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let min_app = obj
+            .get("minAppVersion")
+            .or_else(|| obj.get("min_app_version"))
+            .and_then(Value::as_str);
+        // 远端模式必须按当前运行客户端（而非远端服务器）的版本与只读能力集合重新核对兼容性。
+        let compat = manifest::check_collector_host_compatibility(protocol, abi, &requires, min_app);
+        let incompatible = !compat.compatible || compat.upgrade_app_required;
         let same_source =
             installed_pack.is_some_and(|pack| match (pack.effective_source(), source_kind) {
                 (PackInstallSource::Official, "official") => true,
@@ -253,6 +329,7 @@ pub fn compute_collector_updates(
                 _ => false,
             });
         let updatable = same_source
+            && !incompatible
             && !remote_ver.is_empty()
             && has_asset
             && installed_pack
@@ -260,6 +337,13 @@ pub fn compute_collector_updates(
         let mut item = obj.clone();
         item.insert("installed".to_string(), Value::Bool(installed_pack.is_some()));
         item.insert("updatable".to_string(), Value::Bool(updatable));
+        item.insert("hostCompatible".to_string(), Value::Bool(compat.compatible));
+        item.insert("upgradeAppRequired".to_string(), Value::Bool(compat.upgrade_app_required));
+        item.insert("missingCapabilities".to_string(), json!(compat.missing_capabilities));
+        item.insert("compatibilityReason".to_string(), json!(compat.reason));
+        if let Some(clean_min) = compat.min_app_version {
+            item.insert("minAppVersion".to_string(), Value::String(clean_min));
+        }
         store_items.push(Value::Object(item));
     }
 
@@ -285,7 +369,11 @@ pub fn compute_collector_updates(
         };
         let Some(item) = matched else { continue };
         let Some(remote_ver) = item["version"].as_str() else { continue };
-        if item["asset"].is_null() || compare_versions(remote_ver, &pack.version) != Some(1) {
+        if item["hostCompatible"] == false
+            || item["upgradeAppRequired"] == true
+            || item["asset"].is_null()
+            || compare_versions(remote_ver, &pack.version) != Some(1)
+        {
             continue;
         }
         updates.push(json!({
@@ -335,6 +423,13 @@ pub async fn install_from_store(pack_id: &str) -> Result<InstalledCollectorPack,
         })
         .cloned()
         .ok_or_else(|| format!("商店目录中未找到本机采集插件：{pack_id}"))?;
+    if entry["hostCompatible"] == false || entry["upgradeAppRequired"] == true {
+        return Err(entry["compatibilityReason"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("当前软件版本过低，请先升级主程序后再安装")
+            .to_string());
+    }
 
     let platform = entry["platforms"]
         .as_array()
@@ -380,6 +475,36 @@ pub async fn install_official_from_store_item(
     let source_kind = entry["sourceKind"].as_str().unwrap_or("official");
     if source_kind != "official" {
         return Err("仅支持通过此入口安装官方签名采集插件".to_string());
+    }
+    let protocol = entry
+        .get("protocol")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|v| *v > 0);
+    let abi = entry
+        .get("abi")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let requires: Vec<String> = entry
+        .get("requires")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .take(256)
+                .collect()
+        })
+        .unwrap_or_default();
+    let min_app = entry
+        .get("minAppVersion")
+        .or_else(|| entry.get("min_app_version"))
+        .and_then(Value::as_str);
+    let compat = manifest::check_collector_host_compatibility(protocol, abi, &requires, min_app);
+    if !compat.compatible {
+        return Err(compat
+            .reason
+            .unwrap_or_else(|| "当前软件版本过低，请先升级主程序后再安装".to_string()));
     }
     let asset = entry.get("asset").filter(|v| v.is_object()).ok_or_else(|| {
         "该本机采集插件暂无可下载的发布包".to_string()
@@ -473,4 +598,89 @@ async fn download_zip_bytes(
         }
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed_pack(version: &str) -> InstalledCollectorPack {
+        InstalledCollectorPack {
+            id: "demo-col".into(),
+            collector_id: "demo".into(),
+            name: "Demo".into(),
+            description: String::new(),
+            version: version.into(),
+            entry: "demo.wasm".into(),
+            icons: None,
+            homepage: None,
+            path_hint: String::new(),
+            path_note: String::new(),
+            default_enabled: true,
+            enabled: true,
+            signed: true,
+            verified: false,
+            source: "official".into(),
+            source_info: Some(PackInstallSource::Official),
+            sha256: String::new(),
+            installed_at: 0,
+            requires: vec!["collector.fs.v1".into()],
+            allowed_roots: Vec::new(),
+            memory_mib: 128,
+        }
+    }
+
+    #[test]
+    fn collector_store_keeps_incompatible_entry_without_marking_updatable() {
+        let installed = vec![installed_pack("1.0.0")];
+        let snap = json!({
+            "plugins": [{
+                "id": "demo-col",
+                "name": "Demo",
+                "description": "demo",
+                "category": "local_collector",
+                "version": "2.0.0",
+                "protocol": 1,
+                "abi": 1,
+                "requires": ["collector.fs.v1", "collector.future.v1"],
+                "minAppVersion": "99.0.0",
+                "hostCompatible": false,
+                "upgradeAppRequired": true,
+                "missingCapabilities": ["collector.future.v1"],
+                "compatibilityReason": "需要升级主程序",
+                "error": false,
+                "platforms": [{ "target": "wasm32-unknown-unknown", "url": "https://example.com/a.zip", "size": 100 }]
+            }]
+        });
+        let (store, updates) = store_snapshot_with_catalog_and_states(&installed, &snap, &HashMap::new());
+        assert_eq!(store.len(), 1);
+        assert_eq!(store[0]["hostCompatible"], false);
+        assert_eq!(store[0]["upgradeAppRequired"], true);
+        assert_eq!(store[0]["updatable"], false);
+        assert!(updates.is_empty());
+    }
+
+    #[test]
+    fn compute_collector_updates_rechecks_against_local_client_version() {
+        let installed = vec![installed_pack("1.0.0")];
+        let remote_store = vec![json!({
+            "id": "demo-col",
+            "name": "Demo",
+            "version": "2.0.0",
+            "sourceKind": "official",
+            "protocol": 1,
+            "abi": 1,
+            "requires": ["collector.fs.v1"],
+            "minAppVersion": "99.0.0",
+            "hostCompatible": true,
+            "upgradeAppRequired": false,
+            "asset": { "target": "wasm32-unknown-unknown", "url": "https://example.com/a.zip", "size": 100 }
+        })];
+        let (store, updates) = compute_collector_updates(&installed, &remote_store);
+        assert_eq!(store.len(), 1);
+        assert_eq!(store[0]["hostCompatible"], false);
+        assert_eq!(store[0]["upgradeAppRequired"], true);
+        assert_eq!(store[0]["updatable"], false);
+        assert!(updates.is_empty());
+    }
 }

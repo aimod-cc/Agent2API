@@ -69,6 +69,9 @@ async fn execute(op: Arc<RemoteOperation>) -> Result<(), String> {
             .await
             .map_err(|_| "客户端启动结果未确认")?;
     }
+    if op.mode == local::LaunchMode::IsolatedInstance {
+        return execute_isolated(op).await;
+    }
     op.check()?;
     if op.mode != local::LaunchMode::SwitchOnly {
         let proxy_check = op.clone();
@@ -173,6 +176,113 @@ fn restart_only(op: Arc<RemoteOperation>) -> Result<(), String> {
         (true, false) => "客户端已重启",
         (false, true) => "客户端已使用本机代理启动",
         (false, false) => "客户端已启动",
+    };
+    op.finish("started", message, false);
+    Ok(())
+}
+
+async fn execute_isolated(op: Arc<RemoteOperation>) -> Result<(), String> {
+    op.check()?;
+    {
+        let proxy_check = op.clone();
+        tokio::task::spawn_blocking(move || proxy_check.check_proxy())
+            .await
+            .map_err(|_| "本机代理检查中断")??;
+    }
+    // 独立窗口不读取也不修改本机主窗口凭据，直接向远端请求插件生成最新凭证方案即可，无需更新远端服务端。
+    let response = local::Secret(
+        transport::desktop_launch_call(
+            &op.connection,
+            "/api/plugins/desktop-launch/remote-prepare",
+            &json!({
+                "provider": op.provider,
+                "account": op.account,
+                "client": op.client.id,
+                "existing": {},
+            }),
+            120,
+        )
+        .await?,
+    );
+    if response.0["package"] != op.package {
+        return Err("远端插件版本已变化，请重新发起切换".into());
+    }
+    let plan: local::CredentialPlan = serde_json::from_value(response.0["plan"].clone())
+        .map_err(|_| "插件本机凭证准备格式无效")?;
+    if plan.version != 1 || plan.client != op.client.id {
+        return Err("插件准备了另一客户端的凭证，未写入".into());
+    }
+    op.check()?;
+    let runner = op.clone();
+    tokio::task::spawn_blocking(move || commit_isolated(runner, plan))
+        .await
+        .map_err(|_| "独立窗口启动结果未确认")?
+}
+
+fn commit_isolated(op: Arc<RemoteOperation>, plan: local::CredentialPlan) -> Result<(), String> {
+    let profile = op.isolated.clone().ok_or("缺少独立窗口隔离配置")?;
+    let _lock = local::isolated_lock(&profile.root)?;
+    op.check()?;
+    op.check_proxy()?;
+    let running = local::running_isolated(&op.executable, &profile.user_data_dir)?;
+    if running && !op.initial_running {
+        return Err("该账号的独立窗口在准备后已启动，请重新确认".into());
+    }
+    if running && !op.restart {
+        return Err("该账号的独立窗口在准备后已启动，请重新确认重启".into());
+    }
+    {
+        let mut state = op.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.client_running = running;
+        state.phase = if running { "closing" } else { "writing" };
+    }
+    if running {
+        local::close_isolated(&op.executable, &profile.user_data_dir)?;
+        op.state
+            .lock()
+            .map_err(|_| "本机启动状态不可用")?
+            .client_running = false;
+        op.check()?;
+        if local::running_isolated(&op.executable, &profile.user_data_dir)? {
+            return Err("该账号的独立窗口尚未完全关闭，未写入凭证".into());
+        }
+    }
+    op.state.lock().map_err(|_| "本机启动状态不可用")?.phase = "writing";
+    local::ensure_shared_config_junction(&profile)?;
+    local::write_isolated_credentials(
+        &profile,
+        &plan,
+        &op.provider,
+        &op.client,
+        &op.account,
+        &op.executable,
+    )?;
+    {
+        let mut state = op.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.committed = true;
+        state.phase = "starting";
+    }
+    op.check()?;
+    op.check_proxy()?;
+    let args = local::isolated_launch_args(&profile, &op.launch_args);
+    let env = local::isolated_launch_env(&profile);
+    local::start_isolated(
+        &op.executable,
+        &profile.user_data_dir,
+        op.proxy.resolved.as_ref(),
+        &args,
+        &env,
+    )?;
+    {
+        let mut state = op.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.started = true;
+        state.client_running = true;
+    }
+    let message = match (running, op.proxy.resolved.is_some()) {
+        (true, true) => "已使用本机代理重启独立窗口",
+        (true, false) => "已重启该账号的独立窗口",
+        (false, true) => "已使用本机代理在新独立窗口中启动客户端",
+        (false, false) => "已在新独立窗口中启动客户端",
     };
     op.finish("started", message, false);
     Ok(())

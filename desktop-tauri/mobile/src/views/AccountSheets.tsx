@@ -3,9 +3,7 @@ import {
   clearAccountRateLimits,
   deleteAccount,
   fetchAccount,
-  fetchAccountUsage,
   fetchCustomProviders,
-  fetchUsageSnapshot,
   fetchProxyPool,
   promoteAccount,
   refreshAccount,
@@ -15,17 +13,23 @@ import {
   type Account,
   type CustomProviderSummary,
   type ProxyPoolItem,
-  type UsageRow,
 } from '../core/api'
 import { formatDateTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
-import { usageDisplayOf } from '../core/usage'
-import { store } from '../core/store'
+import { parseMobileQuota, supportsAccountUsage } from '../core/usage-model'
+import {
+  syncUsageSnapshot,
+  useUsageClock,
+  useUsageStore,
+} from '../core/usage-controller'
+import { store, useStore } from '../core/store'
 import { BottomSheet, CommonCard, CommonSwitch, ListGroup, ListItem, SegmentedControl } from '../ui/components'
 import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 import { GlyphIcon, ProviderAvatar } from '../ui/icons'
+import { usageTaskPending } from '../../../ui-shared/usage-query-task'
 import { accountTitle, isAccountBalancePaused, isAccountRateLimited } from './AccountsView'
 import { MobileAccountCaptchaCard } from './MobileAccountCaptchaCard'
+import { AccountQuotaDetailCard } from './MobileQuotaDetail'
 import {
   normalizeUsageScheduleMode,
   usageQueryOf,
@@ -68,11 +72,15 @@ const ACCOUNT_RPM_WAIT_MAX = 300
 
 export function AccountDetailSheet({
   account: initialAccount,
+  initialQuotaTab,
   onClose,
 }: {
   account: Account
+  initialQuotaTab?: 'windows' | 'models'
   onClose: () => void
 }) {
+  const { session } = useStore()
+  const usageState = useUsageStore()
   const [account, setAccount] = useState<Account>(initialAccount)
   const [nameInput, setNameInput] = useState(() => accountTitle(initialAccount))
   const [concInput, setConcInput] = useState(() => String(Number(initialAccount.maxConcurrent) || 0))
@@ -88,8 +96,6 @@ export function AccountDetailSheet({
   const [usageScheduleMode, setUsageScheduleMode] = useState<UsageScheduleMode>(
     () => normalizeUsageScheduleMode(initialUsageQuery.scheduleMode),
   )
-  const [usage, setUsage] = useState<UsageRow | null>(null)
-  const [usageBusy, setUsageBusy] = useState(false)
   const [proxies, setProxies] = useState<ProxyPoolItem[]>([])
   const [busyAction, setBusyAction] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -137,12 +143,7 @@ export function AccountDetailSheet({
     fetchProxyPool(controller.signal)
       .then(pool => setProxies((pool.items || []).filter(p => p.enabled !== false)))
       .catch(() => {})
-    fetchUsageSnapshot(controller.signal, [initialAccount.id])
-      .then(snapshot => {
-        const row = snapshot.results?.find(item => item.id === initialAccount.id) || null
-        setUsage(current => current ?? row)
-      })
-      .catch(() => {})
+    void syncUsageSnapshot({ signal: controller.signal })
     if (String(initialAccount.provider || '').startsWith('custom-')) {
       fetchCustomProviders(controller.signal)
         .then(res => {
@@ -161,32 +162,18 @@ export function AccountDetailSheet({
     return () => controller.abort()
   }, [initialAccount.id, initialAccount.provider])
 
-  const handleQueryUsage = async () => {
-    if (usageBusy) return
-    setUsageBusy(true)
-    try {
-      const res = await fetchAccountUsage(account.id)
-      const row = res.results?.[0] || null
-      setUsage(row)
-      void store.refresh(true)
-      if (!row) {
-        store.toast(t('未返回可识别的余额数据'), 'info')
-        return
-      }
-      const display = usageDisplayOf(row)
-      if (display.status === 'error') {
-        store.toast(display.messages[0] || display.summary, 'danger')
-      } else if (display.status === 'notice' || display.status === 'empty' || display.status === 'unknown') {
-        store.toast(display.messages[0] || display.summary, 'info')
-      } else {
-        store.toast('已更新余额信息', 'success')
-      }
-    } catch (err) {
-      store.toast(err instanceof Error ? err.message : '查询余额失败', 'danger')
-    } finally {
-      setUsageBusy(false)
-    }
-  }
+  const usageRow = usageState.rows[account.id]
+  const usageTask = usageState.tasks[account.id]
+  const usageStarting = usageState.startingKeys.includes(`single:${account.id}`)
+  const usageBusy = usageStarting || usageTaskPending(usageTask)
+  const accSupportsUsage = supportsAccountUsage(account, session?.accountFeatures)
+  const usageHasCountdown = Boolean(
+    usageRow && parseMobileQuota(usageRow, usageState.dailyBurn[account.id]).hasLiveCountdown,
+  )
+  const quotaNow = useUsageClock(
+    usageBusy || usageHasCountdown,
+    usageBusy ? 1_000 : 30_000,
+  )
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     if (busyAction) return
@@ -233,14 +220,6 @@ export function AccountDetailSheet({
         : proxySource === 'pool'
           ? (account.proxy.config?.proxyId || account.proxy.id || 'custom')
           : 'custom'
-  const usageDisplay = usage ? usageDisplayOf(usage) : null
-  const usageColor = usageDisplay?.tone === 'danger'
-    ? 'var(--fc-danger)'
-    : usageDisplay?.tone === 'warning'
-      ? 'var(--fc-warning)'
-      : usageDisplay?.tone === 'muted'
-        ? 'var(--fc-text-secondary)'
-        : 'var(--fc-primary)'
 
   return (
     <BottomSheet open title='账号详情' onClose={onClose}>
@@ -329,7 +308,7 @@ export function AccountDetailSheet({
           </div>
         ) : null}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
           <button
             type='button'
             className='fc-btn is-tonal is-sm'
@@ -358,62 +337,20 @@ export function AccountDetailSheet({
           >
             刷新令牌
           </button>
-          <button
-            type='button'
-            className='fc-btn is-sm'
-            style={{ height: 38 }}
-            disabled={usageBusy}
-            onClick={handleQueryUsage}
-          >
-            {usageBusy ? '查询中…' : '查余额'}
-          </button>
         </div>
       </CommonCard>
 
-      {usageDisplay ? (
-        <CommonCard>
-          <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10 }}>
-            <div style={{ fontSize: 13.5, fontWeight: 700 }}>额度与余额</div>
-            {usageDisplay.freshness ? (
-              <span style={{ fontSize: 11.5, color: 'var(--fc-text-tertiary)' }}>{usageDisplay.freshness}</span>
-            ) : null}
-          </div>
-          <div className='fc-inner-block' style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-            <div style={{ fontSize: 14, fontWeight: 700, color: usageColor }}>
-              {usageDisplay.summary}
-            </div>
-            {usageDisplay.rows.map((item, idx) => (
-              <div
-                key={`${item.label}-${idx}`}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  gap: 14,
-                  fontSize: 12.5,
-                  color: 'var(--fc-text-secondary)',
-                }}
-              >
-                <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.label}</span>
-                <span className='fc-mono' style={{ textAlign: 'right' }}>{item.value}</span>
-              </div>
-            ))}
-            {usageDisplay.messages.map((message, idx) => (
-              <div
-                key={`${message}-${idx}`}
-                style={{
-                  fontSize: 11.5,
-                  lineHeight: 1.45,
-                  color: usageDisplay.tone === 'warning' || usageDisplay.tone === 'danger'
-                    ? usageColor
-                    : 'var(--fc-text-tertiary)',
-                }}
-              >
-                {message}
-              </div>
-            ))}
-          </div>
-        </CommonCard>
-      ) : null}
+      <AccountQuotaDetailCard
+        account={account}
+        row={usageRow}
+        task={usageTask}
+        allTasks={usageState.tasks}
+        starting={usageStarting}
+        dailyBurn={usageState.dailyBurn[account.id]}
+        supportsUsage={accSupportsUsage}
+        initialTab={initialQuotaTab}
+        now={quotaNow}
+      />
 
       <CommonCard>
         <div style={{ fontSize: 13.5, fontWeight: 700 }}>备注名与网络代理</div>

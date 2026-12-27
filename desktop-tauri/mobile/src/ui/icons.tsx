@@ -50,6 +50,8 @@ export type IconName =
   | 'repeat'
   | 'bell'
   | 'dollar'
+  | 'gauge'
+  | 'monitor'
 
 export function GlyphIcon({
   name,
@@ -413,6 +415,22 @@ export function GlyphIcon({
         <svg {...common}>
           <line x1='12' y1='1' x2='12' y2='23' />
           <path d='M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6' />
+        </svg>
+      )
+    case 'gauge':
+      return (
+        <svg {...common}>
+          <path d='M12 14l4-4' />
+          <path d='M3.34 19a10 10 0 1 1 17.32 0' />
+          <circle cx='12' cy='14' r='1.5' />
+        </svg>
+      )
+    case 'monitor':
+      return (
+        <svg {...common}>
+          <rect x='2' y='3' width='20' height='14' rx='2' />
+          <line x1='8' y1='21' x2='16' y2='21' />
+          <line x1='12' y1='17' x2='12' y2='21' />
         </svg>
       )
   }

@@ -7,11 +7,12 @@ use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Query};
 use axum::http::{
     header::{CACHE_CONTROL, CONTENT_TYPE, LOCATION, SET_COOKIE},
-    HeaderMap, HeaderValue, StatusCode,
+    Extensions, HeaderMap, HeaderValue, StatusCode,
 };
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
+use crate::server::access;
 use crate::server::core::panel_oauth::{
     self,
     flow::{self, OauthMode, OauthProvider},
@@ -20,27 +21,52 @@ use crate::server::core::panel_oauth::{
 use crate::server::errors;
 use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
+use crate::server::trusted_proxies;
 
-fn infer_request_origin(headers: &HeaderMap, query_origin: Option<&str>) -> String {
-    if let Some(origin) = query_origin.map(str::trim).filter(|s| !s.is_empty()) {
-        if origin.starts_with("http://") || origin.starts_with("https://") {
-            return origin.trim_end_matches('/').to_string();
-        }
+fn validate_explicit_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return None;
     }
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| matches!(*s, "http" | "https"))
-        .unwrap_or("http");
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get("host"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .unwrap_or("127.0.0.1:3065");
+    let normalized_input = trimmed.strip_suffix('/').unwrap_or(trimmed);
+    let parsed = url::Url::parse(normalized_input).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    // 若原字符串在 authority 之后仍带额外斜杠或路径/查询/片段（如 https://a.com// 或 https://a.com/x），直接拒绝
+    let rest = normalized_input
+        .strip_prefix(&format!("{}://", parsed.scheme()))
+        .unwrap_or("");
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return None;
+    }
+    Some(match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    })
+}
+
+fn infer_request_origin(
+    headers: &HeaderMap,
+    extensions: &Extensions,
+    query_origin: Option<&str>,
+) -> String {
+    if let Some(origin) = query_origin.and_then(validate_explicit_origin) {
+        return origin;
+    }
+    let peer = trusted_proxies::peer_from_extensions(extensions);
+    let native_tls = trusted_proxies::native_tls_from_extensions(extensions);
+    let proto = trusted_proxies::resolve_request_scheme(peer, headers, native_tls);
+    let host = trusted_proxies::resolve_request_host(peer, headers, 3065, true);
     format!("{proto}://{host}")
 }
 
@@ -172,7 +198,11 @@ pub async fn put_oauth_settings(body: Bytes) -> Response {
 }
 
 /// `POST /api/panel/oauth/bind-url`（需鉴权：在设置页点击「跳转绑定当前账号」）
-pub async fn post_oauth_bind_url(headers: HeaderMap, body: Bytes) -> Response {
+pub async fn post_oauth_bind_url(
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
     let payload = match parse_body(&body) {
         Ok(value) => value,
         Err(error) => return errors::management_error(400, error.message),
@@ -193,7 +223,11 @@ pub async fn post_oauth_bind_url(headers: HeaderMap, body: Bytes) -> Response {
     let Some(provider) = OauthProvider::parse(provider_raw) else {
         return errors::management_error(400, "请选择 google、github 或 oidc");
     };
-    let origin = infer_request_origin(&headers, object.get("origin").and_then(|v| v.as_str()));
+    let origin = infer_request_origin(
+        &headers,
+        &extensions,
+        object.get("origin").and_then(|v| v.as_str()),
+    );
     match flow::start_flow(provider, OauthMode::Bind, true, "", &origin).await {
         Ok((state, authorize_url)) => ok_json(json!({
             "state": state,
@@ -204,7 +238,14 @@ pub async fn post_oauth_bind_url(headers: HeaderMap, body: Bytes) -> Response {
 }
 
 /// `POST /api/panel/oauth/start-url`（免鉴权：供桌面端 / 移动端弹出系统浏览器并轮询登录结果）
-pub async fn post_oauth_start_url(headers: HeaderMap, body: Bytes) -> Response {
+pub async fn post_oauth_start_url(
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
+    if !access::admin_registered() {
+        return errors::management_error(400, "尚未注册管理员账号，无法发起第三方登录");
+    }
     let payload = match parse_body(&body) {
         Ok(value) => value,
         Err(error) => return errors::management_error(400, error.message),
@@ -220,7 +261,11 @@ pub async fn post_oauth_start_url(headers: HeaderMap, body: Bytes) -> Response {
         return errors::management_error(400, "请选择 google、github 或 oidc");
     };
     let next = object.get("next").and_then(|v| v.as_str()).unwrap_or("");
-    let origin = infer_request_origin(&headers, object.get("origin").and_then(|v| v.as_str()));
+    let origin = infer_request_origin(
+        &headers,
+        &extensions,
+        object.get("origin").and_then(|v| v.as_str()),
+    );
     match flow::start_flow(provider, OauthMode::Login, true, next, &origin).await {
         Ok((state, authorize_url)) => ok_json(json!({
             "state": state,
@@ -233,8 +278,12 @@ pub async fn post_oauth_start_url(headers: HeaderMap, body: Bytes) -> Response {
 /// `GET /api/panel/oauth/start`（免鉴权：网页端同标签页跳转登录）
 pub async fn get_oauth_start(
     headers: HeaderMap,
+    extensions: Extensions,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if !access::admin_registered() {
+        return errors::management_error(400, "尚未注册管理员账号，无法发起第三方登录");
+    }
     let provider_raw = query.get("provider").map(String::as_str).unwrap_or("");
     let next = query.get("next").map(String::as_str).unwrap_or("");
     let popup = query
@@ -248,7 +297,11 @@ pub async fn get_oauth_start(
             None,
         );
     };
-    let origin = infer_request_origin(&headers, query.get("origin").map(String::as_str));
+    let origin = infer_request_origin(
+        &headers,
+        &extensions,
+        query.get("origin").map(String::as_str),
+    );
     match flow::start_flow(provider, OauthMode::Login, popup, next, &origin).await {
         Ok((_, authorize_url)) => redirect_to(&authorize_url, None),
         Err(msg) => {

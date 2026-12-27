@@ -85,8 +85,10 @@ pub const KEY_API_KEYS: &str = "apiKeys";
 pub const KEY_API_KEY: &str = "apiKey";
 const LEGACY_ID: &str = "legacy";
 const LEGACY_NAME: &str = "默认 Key";
-/// 与旧版一致的最小长度
-pub const MIN_KEY_LENGTH: usize = 8;
+/// 新增/修改自定义 API Key 的最小长度（存量旧 Key 读取与鉴权不受影响）
+pub const MIN_KEY_LENGTH: usize = 16;
+/// 自定义 API Key 最大长度
+pub const MAX_KEY_LENGTH: usize = 256;
 /// 单把网关 Key 允许配置的最大并发上限（0 或 null = 不限制）
 pub const MAX_KEY_CONCURRENT: u32 = 10_000;
 
@@ -690,38 +692,131 @@ pub fn active_keys_from(raw: &Map<String, Value>) -> Vec<String> {
 
 /// 按明文 Key 找出当前可用的记录；返回 None 不代表已经通过鉴权。
 /// 环境变量 Key 由模型鉴权入口单独识别，无效、停用或不可解密记录不会匹配。
+/// 全量遍历所有条目并使用常量时间比对，避免通过短路提前返回暴露命中位置。
 pub fn entry_for_key_from(raw: &Map<String, Value>, key: &str) -> Option<ApiKeyEntry> {
-    let env = crate::server::config::parse::env_api_key_value();
-    if env.as_deref() == Some(key) {
-        return None;
+    if let Some(env) = crate::server::config::parse::env_api_key_value() {
+        if crate::server::access::constant_time_eq(env.as_bytes(), key.as_bytes()) {
+            return None;
+        }
     }
-    entries_from(raw)
-        .into_iter()
-        .find(|entry| entry.is_usable() && entry.key == key)
+    let mut matched: Option<ApiKeyEntry> = None;
+    for entry in entries_from(raw) {
+        if !entry.is_usable() {
+            continue;
+        }
+        if crate::server::access::constant_time_eq(entry.key.as_bytes(), key.as_bytes())
+            && matched.is_none()
+        {
+            matched = Some(entry);
+        }
+    }
+    matched
 }
 
-/// 随机生成一把 Key：`sk-a2a-` + 32 位十六进制。
-///
-/// 项目刻意不引入随机数 crate（见 Cargo.toml 对 getrandom 的说明），这里用
-/// sha256(纳秒时间戳 + 进程 id + 单调计数 + 栈地址) 取前 16 字节：本地工具的
-/// 访问口令，防的是「猜到」而不是密码学攻击，这个熵源足够。
+/// 校验用户自定义的 API Key 强度（仅用于写入入口，绝不影响存量 Key 读取与鉴权）。
+pub fn validate_custom_key(raw: &str) -> Result<String, String> {
+    let key = raw.trim();
+    let len = key.chars().count();
+    if len < MIN_KEY_LENGTH {
+        return Err(format!("API Key 至少需要 {MIN_KEY_LENGTH} 个字符"));
+    }
+    if len > MAX_KEY_LENGTH {
+        return Err(format!("API Key 长度不能超过 {MAX_KEY_LENGTH} 个字符"));
+    }
+    if key.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err("API Key 不能包含空白或控制字符".to_string());
+    }
+    let lower = key.to_ascii_lowercase();
+    let body = ["sk-a2a-", "sk-ant-", "sk-proj-", "sk-", "api-", "key-", "token-", "bearer-"]
+        .into_iter()
+        .find_map(|prefix| lower.strip_prefix(prefix))
+        .unwrap_or(&lower);
+    let compact: String = body
+        .chars()
+        .filter(|ch| !matches!(ch, '-' | '_' | '.'))
+        .collect();
+    if compact.chars().count() < 4 {
+        return Err("API Key 有效字符过少，请使用更强的随机字符串".to_string());
+    }
+    let mut distinct = std::collections::HashSet::new();
+    for ch in compact.chars() {
+        distinct.insert(ch);
+    }
+    if distinct.len() < 4 {
+        return Err("API Key 字符过于单一，请至少包含 4 种不同字符".to_string());
+    }
+    if is_monotonic_ascii(&compact) {
+        return Err("API Key 不能是连续递增或递减序列".to_string());
+    }
+    if is_weak_key_body(&compact) {
+        return Err("API Key 过于常见或容易被猜测，请改用更强的随机字符串或留空自动生成".to_string());
+    }
+    Ok(key.to_string())
+}
+
+fn is_monotonic_ascii(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() < 4 || !bytes.iter().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let ascending = bytes.windows(2).all(|w| w[1] == w[0].saturating_add(1));
+    let descending = bytes.windows(2).all(|w| w[0] == w[1].saturating_add(1));
+    ascending || descending
+}
+
+fn is_weak_key_body(compact: &str) -> bool {
+    const WEAK_WORDS: &[&str] = &[
+        "password",
+        "passwd",
+        "admin",
+        "administrator",
+        "secret",
+        "apikey",
+        "testkey",
+        "example",
+        "default",
+        "changeme",
+        "qwerty",
+        "qwertyuiop",
+        "letmein",
+        "welcome",
+        "agent2api",
+        "workbuddy",
+        "123456",
+        "12345678",
+        "123456789",
+        "1234567890",
+        "000000",
+        "111111",
+    ];
+    for word in WEAK_WORDS {
+        if compact == *word {
+            return true;
+        }
+        if let Some(rest) = compact.strip_prefix(word) {
+            if rest.is_empty()
+                || rest.chars().all(|ch| ch.is_ascii_digit())
+                || rest.chars().all(|ch| ch == rest.chars().next().unwrap_or(ch))
+            {
+                return true;
+            }
+        }
+    }
+    if compact.len() <= 24 {
+        for unit in ["test", "demo", "key", "pass", "abc", "123", "xyz", "0123", "abcd"] {
+            if compact.len() % unit.len() == 0 && unit.repeat(compact.len() / unit.len()) == compact {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 随机生成一把 Key：`sk-a2a-` + 32 位十六进制（使用操作系统 CSPRNG）。
 pub fn generate() -> String {
-    use sha2::{Digest, Sha256};
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let probe = 0u8;
-    let address = &probe as *const u8 as usize;
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(counter.to_le_bytes());
-    hasher.update(address.to_le_bytes());
-    let digest = hasher.finalize();
-    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    let mut buf = [0u8; 16];
+    getrandom::getrandom(&mut buf).expect("系统随机源不可用");
+    let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
     format!("sk-a2a-{hex}")
 }
 
@@ -856,15 +951,13 @@ pub fn add(
 ) -> Result<ApiKeyEntry, String> {
     let mut entries = list();
     let key = match key.map(str::trim).filter(|k| !k.is_empty()) {
-        Some(given) => {
-            if given.chars().count() < MIN_KEY_LENGTH {
-                return Err(format!("API Key 至少需要 {MIN_KEY_LENGTH} 个字符"));
-            }
-            given.to_string()
-        }
+        Some(given) => validate_custom_key(given)?,
         None => generate(),
     };
-    if entries.iter().any(|entry| entry.key == key) {
+    if entries
+        .iter()
+        .any(|entry| crate::server::access::constant_time_eq(entry.key.as_bytes(), key.as_bytes()))
+    {
         return Err("这把 Key 已经存在".to_string());
     }
     let created_at = now_millis();
@@ -1203,5 +1296,53 @@ mod clone_name_tests {
 
         let existing = vec![stub_entry("")];
         assert_eq!(next_cloned_name("", &existing), "Key-1");
+    }
+
+    #[test]
+    fn generate_produces_csprng_prefixed_hex_and_unique_values() {
+        let a = generate();
+        let b = generate();
+        assert_ne!(a, b);
+        let hex_a = a.strip_prefix("sk-a2a-").expect("应带 sk-a2a- 前缀");
+        assert_eq!(hex_a.len(), 32);
+        assert!(hex_a.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(validate_custom_key(&a).is_ok());
+    }
+
+    #[test]
+    fn validate_custom_key_enforces_length_and_strength() {
+        assert!(validate_custom_key("short-1234").is_err());
+        assert!(validate_custom_key(&"a".repeat(257)).is_err());
+        assert!(validate_custom_key("sk-a2a-has space 123456").is_err());
+        assert!(validate_custom_key("sk-a2a-line\nbreak12345").is_err());
+        assert!(validate_custom_key("sk-a2a-aaaaaaaaaaaaaaaa").is_err());
+        assert!(validate_custom_key("sk-a2a-1212121212121212").is_err());
+        assert!(validate_custom_key("sk-abcdefghijklmnop").is_err());
+        assert!(validate_custom_key("sk-zyxwvutsrqponmlk").is_err());
+        assert!(validate_custom_key("password12345678").is_err());
+        assert!(validate_custom_key("sk-admin-20260101").is_err());
+        assert!(validate_custom_key("sk-testtesttesttest").is_err());
+        assert!(validate_custom_key("sk-a2a-1234567890123456").is_err());
+        assert!(validate_custom_key("sk-scope-group-only-01").is_ok());
+        assert!(validate_custom_key("my-prod-key-9x2p-7m4q").is_ok());
+    }
+
+    #[test]
+    fn entry_for_key_matches_in_constant_time_and_skips_unusable() {
+        let mut raw = Map::new();
+        raw.insert(
+            KEY_API_KEYS.to_string(),
+            json!([
+                { "id": "k1", "name": "disabled", "key": "sk-disabled-key-9x2p", "enabled": false },
+                { "id": "k2", "name": "active", "key": "sk-active-key-7m4q-z8", "enabled": true }
+            ]),
+        );
+        assert!(entry_for_key_from(&raw, "sk-disabled-key-9x2p").is_none());
+        assert_eq!(
+            entry_for_key_from(&raw, "sk-active-key-7m4q-z8")
+                .map(|e| e.id),
+            Some("k2".to_string())
+        );
+        assert!(entry_for_key_from(&raw, "sk-wrong-key-7m4q-z8").is_none());
     }
 }

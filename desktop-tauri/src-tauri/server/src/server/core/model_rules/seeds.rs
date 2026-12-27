@@ -141,35 +141,54 @@ fn migrate_whitelist_disabled(mark: &str, providers: &[&str], label: &str) -> Op
     ))
 }
 
+fn apply_hidden_disabled(
+    rules: &mut ModelRules,
+    provider: &str,
+    entries: &[(String, &str)],
+) -> Vec<String> {
+    let provider = provider.trim();
+    if provider.is_empty() {
+        return Vec::new();
+    }
+    let mut disabled = Vec::new();
+    for (id, visibility) in entries {
+        let id = id.trim();
+        if id.is_empty() || *visibility != "hidden" {
+            continue;
+        }
+        let key = format!("visibility:{provider}:{id}");
+        if rules
+            .seeded
+            .iter()
+            .any(|item| item.eq_ignore_ascii_case(&key))
+        {
+            continue;
+        }
+        rules.seeded.push(key);
+        if rules.default_enabled(provider, id) {
+            set_membership(&mut rules.disabled, Some(provider), id, true);
+            disabled.push(id.to_string());
+        }
+    }
+    disabled
+}
+
 pub fn seed_hidden_disabled(
     provider: &str,
     label: &str,
     entries: &[(String, &str)],
 ) -> Option<String> {
-    let disabled = super::mutations::mutate(|rules| {
-        let mut disabled = Vec::new();
-        for (id, visibility) in entries {
-            let id = id.trim();
-            if id.is_empty() || *visibility != "hidden" {
-                continue;
-            }
-            let key = format!("visibility:{provider}:{id}");
-            if rules
-                .seeded
-                .iter()
-                .any(|item| item.eq_ignore_ascii_case(&key))
-            {
-                continue;
-            }
-            rules.seeded.push(key);
-            if rules.default_enabled(provider, id) {
-                set_membership(&mut rules.disabled, Some(provider), id, true);
-                disabled.push(id.to_string());
-            }
-        }
-        Ok(disabled)
-    })
-    .ok()?;
+    let provider = provider.trim();
+    if provider.is_empty()
+        || !entries
+            .iter()
+            .any(|(id, visibility)| !id.trim().is_empty() && *visibility == "hidden")
+    {
+        return None;
+    }
+    let disabled =
+        super::mutations::mutate(|rules| Ok(apply_hidden_disabled(rules, provider, entries)))
+            .ok()?;
     if disabled.is_empty() {
         return None;
     }
@@ -367,5 +386,35 @@ mod tests {
         assert_eq!(marked, 0);
         assert!(rules.is_disabled("fresh-plugin", "p1"));
         assert!(rules.is_disabled("fresh-plugin", "p2"));
+    }
+
+    #[test]
+    fn hidden_visibility_seed_disables_hidden_models_once_and_respects_reenable() {
+        let mut rules = ModelRules::default();
+        let entries = vec![
+            ("raccoon-090dd3".to_string(), "hidden"),
+            ("raccoon-19b265".to_string(), "hidden"),
+            ("sn-qwen4-max".to_string(), "shown"),
+            ("raccoon-image".to_string(), "undeclared"),
+        ];
+
+        let disabled = apply_hidden_disabled(&mut rules, "raccoon", &entries);
+        assert_eq!(
+            disabled,
+            vec!["raccoon-090dd3".to_string(), "raccoon-19b265".to_string()]
+        );
+        assert!(rules.is_disabled("raccoon", "raccoon-090dd3"));
+        assert!(rules.is_disabled("raccoon", "raccoon-19b265"));
+        assert!(!rules.is_disabled("raccoon", "sn-qwen4-max"));
+        assert!(!rules.is_disabled("raccoon", "raccoon-image"));
+
+        // 用户手动重新启用某个隐藏模型后，再次执行可见性种子不得重新关闭它
+        set_membership(&mut rules.disabled, Some("raccoon"), "raccoon-090dd3", false);
+        assert!(!rules.is_disabled("raccoon", "raccoon-090dd3"));
+
+        let second = apply_hidden_disabled(&mut rules, "raccoon", &entries);
+        assert!(second.is_empty());
+        assert!(!rules.is_disabled("raccoon", "raccoon-090dd3"));
+        assert!(rules.is_disabled("raccoon", "raccoon-19b265"));
     }
 }

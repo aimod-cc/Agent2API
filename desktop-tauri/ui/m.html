@@ -20,6 +20,53 @@
 <meta name="format-detection" content="telephone=no" />
 <title>Agent2API · 手机端</title>
 
+<script>
+  // 屏幕自适应联动：
+  // 1. 从桌面网页端切回手机版（?view=mobile）时，清除桌面锁定偏好；
+  // 2. 若本次是通过窄屏自适应进入 /m（sessionStorage['agent2api.autoMobile'] === '1'），
+  //    当窗口拉宽或折叠屏展开到宽屏时自动切回桌面版 /；手动直接访问 /m 不强行跳走。
+  (function () {
+    function isMobileViewport() {
+      var w = window.innerWidth || document.documentElement.clientWidth || 0;
+      var h = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (w > 0 && w <= 767) return true;
+      var coarse = false;
+      try { coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches; } catch (e) {}
+      return Boolean(coarse && h > 0 && h <= 500);
+    }
+    try {
+      var params = new URLSearchParams(window.location.search);
+      if (params.get('view') === 'mobile') {
+        try { localStorage.removeItem('agent2api.uiView'); } catch (e) {}
+        try { sessionStorage.removeItem('agent2api.autoMobile'); } catch (e) {}
+        params.delete('view');
+        var qs = params.toString();
+        window.history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : '') + window.location.hash);
+      }
+    } catch (e) {}
+
+    function isAutoMobile() {
+      try { return sessionStorage.getItem('agent2api.autoMobile') === '1'; } catch (e) { return false; }
+    }
+    function maybeReturnDesktop() {
+      if (!isAutoMobile()) return;
+      if (!isMobileViewport()) {
+        try { sessionStorage.removeItem('agent2api.autoMobile'); } catch (e) {}
+        window.location.replace('/' + window.location.hash);
+      }
+    }
+    maybeReturnDesktop();
+    var timer = 0;
+    function scheduleCheck() {
+      if (!isAutoMobile()) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(maybeReturnDesktop, 250);
+    }
+    window.addEventListener('resize', scheduleCheck);
+    window.addEventListener('orientationchange', scheduleCheck);
+  })();
+</script>
+
 <!-- PWA：manifest 与图标都指向 ui/ 下既有资源，不额外复制一份 -->
 <link rel="manifest" href="m/manifest.webmanifest" />
 <link rel="icon" type="image/png" sizes="192x192" href="assets/app-icon-192.png" />

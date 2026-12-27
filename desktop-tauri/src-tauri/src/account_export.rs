@@ -26,8 +26,32 @@ struct AccountFiles {
 }
 
 #[tauri::command]
-pub async fn export_account_files(app: AppHandle, selection: Value) -> Result<Value, String> {
-    let data = gateway::call("POST", "/api/accounts/export-files", Some(&selection)).await?;
+pub async fn export_account_files(
+    app: AppHandle,
+    selection: Value,
+    connection: Option<String>,
+) -> Result<Value, String> {
+    let remote = crate::remote::remote();
+    let conn = connection.as_deref();
+    if remote {
+        crate::remote::ready_target(conn)?;
+    }
+    let data = if remote {
+        crate::remote::request(
+            conn,
+            "POST",
+            "/api/accounts/export-files",
+            Some(&selection),
+            None,
+            false,
+        )
+        .await?
+    } else {
+        gateway::call("POST", "/api/accounts/export-files", Some(&selection)).await?
+    };
+    if remote {
+        crate::remote::check_connection(conn)?;
+    }
     let data: AccountFiles =
         serde_json::from_value(data).map_err(|_| "账号导出响应格式无效".to_string())?;
     if data.files.is_empty() {
@@ -64,6 +88,9 @@ pub async fn export_account_files(app: AppHandle, selection: Value) -> Result<Va
     let path = target
         .into_path()
         .map_err(|error| format!("保存路径无效: {error}"))?;
+    if remote {
+        crate::remote::check_connection(conn)?;
+    }
     tauri::async_runtime::spawn_blocking(move || save_files(data, &path, group))
         .await
         .map_err(|error| format!("账号导出任务失败: {error}"))

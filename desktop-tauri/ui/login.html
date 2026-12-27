@@ -258,15 +258,38 @@
       // 不带这个标记的话，登录成功后的这一跳会被判成未登录、又弹回本页，
       // 本页再判「已登录」跳回 `/`，形成无限循环。
       // ── 登录成功后回哪一页 ──────────────────────────────────
-      // 手机端（`/m`）被踢回登录页时会带 `?next=/m`：它要回的是手机面板，
-      // 不是桌面面板。白名单校验，只认 `/` 与 `/m` 两个站内路径 ——
-      // 拿 `next` 做开放重定向是登录页最典型的漏洞，这里不给自己留口子。
+      // 按屏幕视口自适应决定登录后进入桌面版 `/` 还是手机版 `/m`：
+      // 显式带 `?next=/m` 或 `?next=/` 时优先尊重；未指定且未手动锁定桌面版时，
+      // 窄屏（≤767px）及触控手机横屏（短边 ≤500px）自动进入 `/m`。
+      function prefersDesktopView() {
+        try {
+          if (localStorage.getItem('agent2api.uiView') === 'desktop') return true;
+        } catch (e) {}
+        return false;
+      }
+      function isMobileViewport() {
+        if (desktop) return false;
+        var w = window.innerWidth || document.documentElement.clientWidth || 0;
+        var h = window.innerHeight || document.documentElement.clientHeight || 0;
+        if (w > 0 && w <= 767) return true;
+        var coarse = false;
+        try { coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches; } catch (e) {}
+        return Boolean(coarse && h > 0 && h <= 500);
+      }
+      function shouldDefaultToMobile() {
+        return !desktop && !prefersDesktopView() && isMobileViewport();
+      }
       function postLoginTarget() {
         var next = '';
         try { next = new URLSearchParams(window.location.search).get('next') || ''; } catch (e) { /* 老浏览器 */ }
         if (next === '/m') return '/m?from=login';
         // 桌面壳内：回到应用自己的界面（tauri://localhost/index.html）
         if (desktop) return '/index.html';
+        if (next === '/') return '/?from=login';
+        if (shouldDefaultToMobile()) {
+          try { sessionStorage.setItem('agent2api.autoMobile', '1'); } catch (e) {}
+          return '/m?from=login';
+        }
         return '/?from=login';
       }
 
@@ -521,9 +544,10 @@
         if (!desktop) {
           var next = '';
           try { next = new URLSearchParams(window.location.search).get('next') || ''; } catch (e) {}
+          var resolvedNext = next === '/m' ? '/m' : (next === '/' ? '/' : (shouldDefaultToMobile() ? '/m' : ''));
           var startUrl = '/api/panel/oauth/start?provider=' + encodeURIComponent(provider)
             + '&origin=' + encodeURIComponent(window.location.origin);
-          if (next === '/m') startUrl += '&next=%2Fm';
+          if (resolvedNext === '/m') startUrl += '&next=%2Fm';
           window.location.href = startUrl;
           return;
         }

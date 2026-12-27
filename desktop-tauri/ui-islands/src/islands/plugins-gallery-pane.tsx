@@ -703,6 +703,7 @@ export function PluginsGalleryPane({
           t={t}
           notify={onTaskNotify}
           onOpenScheduledPage={onOpenScheduledPage}
+          onOpenAppUpdate={() => bridge().wbApp?.showPage?.('settings', { checkUpdate: true })}
         />
 
         {showCollectorsSection ? (

@@ -31,7 +31,7 @@
 //! 因此这里把每条子路径显式列出来。
 
 use axum::extract::Request;
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, patch, post};
@@ -428,6 +428,31 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route(
             "/api/panel/ip-blacklist/clear",
             post(api::panel::panel_ip_blacklist_clear),
+        )
+        .route(
+            "/api/panel/api-key-management",
+            get(api::panel::panel_api_key_management_get)
+                .put(api::panel::panel_api_key_management_put),
+        )
+        .route(
+            "/api/panel/ip-whitelist",
+            get(api::panel::panel_ip_whitelist_get),
+        )
+        .route(
+            "/api/panel/ip-whitelist/settings",
+            axum::routing::put(api::panel::panel_ip_whitelist_settings_put),
+        )
+        .route(
+            "/api/panel/ip-whitelist/add",
+            post(api::panel::panel_ip_whitelist_add),
+        )
+        .route(
+            "/api/panel/ip-whitelist/remove",
+            post(api::panel::panel_ip_whitelist_remove),
+        )
+        .route(
+            "/api/panel/ip-whitelist/clear",
+            post(api::panel::panel_ip_whitelist_clear),
         )
         // ── 整库备份 / 恢复（密码加密完整包，兼容旧 SQL 导入）──
         // 挂 protected：导出把全部凭证写进指定路径，导入整体替换数据库，
@@ -831,6 +856,8 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route("/api/plugins/desktop-launch/retry-start", post(api::plugin_desktop_launch::retry_start))
         .route("/api/plugins/desktop-launch/restore", post(api::plugin_desktop_launch::restore))
         .route("/api/plugins/desktop-launch/settings", post(api::plugin_desktop_launch::settings).patch(api::plugin_desktop_launch::configure))
+        .route("/api/plugins/desktop-launch/isolated/close", post(api::plugin_desktop_launch::isolated_close))
+        .route("/api/plugins/desktop-launch/isolated/focus", post(api::plugin_desktop_launch::isolated_focus))
         .route("/api/plugins/desktop-launch/remote-spec", post(api::plugin_desktop_launch::remote_spec))
         .route("/api/plugins/desktop-launch/remote-check", post(api::plugin_desktop_launch::remote_check))
         .route("/api/plugins/desktop-launch/remote-prepare", post(api::plugin_desktop_launch::remote_prepare))
@@ -1204,6 +1231,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 不压会让远程打开面板等上几十秒（见 compression 模块头）。只挂管理面 ——
         // 网关面的 /v1/* 是 SSE 流，不能在这里压。
         .layer(middleware::from_fn(enforce_panel_ip_blacklist))
+        .layer(middleware::from_fn(enforce_panel_ip_whitelist))
         .layer(middleware::from_fn(super::compression::gzip))
         .layer(middleware::from_fn_with_state(state.clone(), panel_drain_guard))
         // CORS 与 body 限制必须在最外层：404 与错误响应也要带 CORS 头
@@ -1349,6 +1377,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .route("/v1/images/edits", post(api::images::edits))
         .route("/v1/embeddings", post(api::embeddings::create))
         .route("/v1/audio/speech", post(api::tts::create))
+        .route("/v1/audio/transcriptions", post(api::transcriptions::create))
         .route("/v1/rerank", post(api::rerank::create))
         .route("/v1/decisions", post(api::decisions::create_decisions))
         .route("/v1/systemone", post(api::decisions::create_systemone));
@@ -1399,6 +1428,7 @@ pub fn gateway_router(state: ServerState) -> Router {
         .with_state(state);
     health.merge(open.merge(guarded))
         .layer(middleware::from_fn(enforce_gateway_ip_blacklist))
+        .layer(middleware::from_fn(enforce_gateway_ip_whitelist))
         // CORS 挂在最外层：预检、404 与错误响应都要带上 CORS 头（同面板路由的口径）。
         // 只在设置里打开「网关跨域访问」后生效 —— 见 cors_gateway 的说明。
         // /health 自己那层无条件 CORS 在内侧，不受这个开关影响（见上面的说明）。
@@ -1549,8 +1579,9 @@ fn panel_boot_redirect(request: &Request) -> Option<Response> {
     // 否则登录页会白屏，首页也永远加载不完。
     //
     // `/m` 与 `/m.html` 是手机端入口，同一道闸门同样适用 —— 未登录时先回登录页，
-    // 而不是先出一屏会全部 401 的空壳。手机端整页只有一次导航（其余是 XHR），
-    // 所以这里放行后不会再有第二次顶层跳转。
+    // 而不是先出一屏会全部 401 的空壳。桌面版与手机版的分流完全交由浏览器按真实
+    // 屏幕尺寸自适应决定（见 index.html / login.html / m.html），服务端不按 UA 猜设备，
+    // 避免折叠屏、平板、窄屏窗口或伪装 UA 时出现误判或跳转循环。
     let path = request.uri().path();
     let is_mobile = path == "/m" || path == "/m.html";
     if path != "/" && path != "/index.html" && !is_mobile {
@@ -1560,32 +1591,34 @@ fn panel_boot_redirect(request: &Request) -> Option<Response> {
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return None;
     }
-    // 只有「注册过管理员」才跳。两种形态必须放行：
-    //   · **桌面形态**（未开网页面板）根本走不到这里；
-    //   · **兼容模式**（`AGENT2API_PROXY_API_KEY` 预置了 Key、没有管理员）：
-    //     这类部署的浏览器面板靠 localStorage 里的 API Key 工作（shim 的
-    //     `x-api-key`），而顶层导航带不了自定义头 —— 在这里判「没会话」会把
-    //     它们全推去登录页，而登录页的会话探测同样不带 Key，等于把人锁在外面。
-    //     那种形态下的 401 走的是下面「未注册闸门」分支，本来就不记日志。
     if !crate::server::access::panel_auth_enabled() {
         return None;
     }
     if crate::server::access::session_valid(request.headers()) {
         return None;
     }
-    // 刚从登录页转过来：放行这一趟（理由见上，防中转环境的跳转循环）
-    let from_login = request
-        .uri()
-        .query()
-        .is_some_and(|query| query.split('&').any(|pair| pair == "from=login"));
+    // 刚从登录页转过来：放行这一趟（防中转环境的跳转循环）
+    let query = request.uri().query().unwrap_or("");
+    let from_login = query.split('&').any(|pair| pair == "from=login");
     if from_login {
         return None;
     }
+    let query_view = query_param(query, "view");
     // 302（不是 301）：浏览器不缓存这次判定 —— 登录之后同一个地址必须立刻能进面板。
-    // 手机端带上 `next=/m`，登录页据此回到手机面板而不是桌面面板
-    // （白名单校验在 login.html 的 postLoginTarget 里）。
-    let location = if is_mobile { "/login?next=%2Fm" } else { "/login" };
-    Some((StatusCode::FOUND, [(header::LOCATION, location)]).into_response())
+    // 手机端带上 `next=/m`，显式 `?view=desktop` 带上 `next=/`，其余留给登录页按屏幕尺寸自适应。
+    let location = if is_mobile || query_view.as_deref() == Some("mobile") {
+        "/login?next=%2Fm"
+    } else if query_view.as_deref() == Some("desktop") {
+        "/login?next=%2F"
+    } else {
+        "/login"
+    };
+    let mut response = (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    Some(response)
 }
 
 /// 写入三个 CORS 头 + 一个 Private Network Access 许可（值固定，不会失败；
@@ -1615,20 +1648,154 @@ fn attach_cors(headers: &mut axum::http::HeaderMap) {
     }
 }
 
+/// 管理面路径判定：覆盖全部 `/api/*` 与 `/auth/*`（防止 `/auth/login`、`/auth/logout` 漏校验）。
+pub(crate) fn is_management_path(path: &str) -> bool {
+    path.starts_with("/api/") || path.starts_with("/auth/")
+}
+
+/// 即使开启 `allowApiKeyManagement`，仍硬性要求管理员会话的高危管理路径。
+pub(crate) fn is_high_risk_management_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/panel/change-password"
+            | "/api/panel/change-username"
+            | "/api/panel/api-key-management"
+            | "/api/panel/oauth/settings"
+            | "/api/panel/oauth/bind-url"
+            | "/api/panel/ip-whitelist"
+            | "/api/panel/ip-blacklist"
+    ) || path.starts_with("/api/panel/ip-whitelist/")
+        || path.starts_with("/api/panel/ip-blacklist/")
+}
+
+/// 管理面鉴权判定结果（供 `require_api_key` 与 SSE `panel_events::authorized` 共用）。
+pub(crate) enum ManagementAuthDecision {
+    AllowSession,
+    AllowApiKey(Box<api::model_access::ModelAccess>),
+    AllowAnonymous,
+    DenyForbidden {
+        code: &'static str,
+        message: &'static str,
+    },
+    DenyLoginRequired,
+    DenyUnauthorized,
+}
+
+pub(crate) fn check_management_auth(headers: &HeaderMap, path: &str) -> ManagementAuthDecision {
+    let panel_session = crate::server::access::session_valid(headers);
+    let model_access = api::model_access::authenticate(headers, "").ok();
+    let is_restricted = model_access.as_ref().is_some_and(|access| {
+        access
+            .scope
+            .as_ref()
+            .is_some_and(crate::server::core::key_scope::KeyScope::is_restricted)
+    });
+    let is_model_ep = api::model_access::is_model_endpoint(path);
+    let panel_auth = crate::server::access::panel_auth_enabled();
+
+    if panel_auth && is_management_path(path) {
+        if panel_session {
+            return ManagementAuthDecision::AllowSession;
+        }
+        if let Some(access) = model_access {
+            if is_model_ep {
+                return ManagementAuthDecision::AllowApiKey(Box::new(access));
+            }
+            if is_restricted {
+                return ManagementAuthDecision::DenyForbidden {
+                    code: "management_access_denied",
+                    message: "受限 API Key 不能访问管理接口，请使用管理员会话登录",
+                };
+            }
+            if !crate::server::config::allow_api_key_management() {
+                return ManagementAuthDecision::DenyForbidden {
+                    code: "api_key_management_disabled",
+                    message: "已启用管理员登录且未允许 API Key 访问管理接口，请使用管理员账号登录，或在「设置 → 安全 → 管理接口访问控制」中开启",
+                };
+            }
+            if is_high_risk_management_path(path) {
+                return ManagementAuthDecision::DenyForbidden {
+                    code: "admin_session_required",
+                    message: "此安全敏感设置仅允许管理员会话操作，请使用管理员账号登录",
+                };
+            }
+            return ManagementAuthDecision::AllowApiKey(Box::new(access));
+        }
+        return ManagementAuthDecision::DenyLoginRequired;
+    }
+
+    // 未注册闸门（headless 专属）：移除 `/api/panel/` 例外，登录/注册/状态等边界接口均已在 public 路由组登记。
+    if !panel_auth && crate::server::access::panel_gate() && is_management_path(path) {
+        if crate::server::access::local_session_valid(headers) {
+            return ManagementAuthDecision::AllowSession;
+        }
+        if let Some(access) = model_access {
+            if !is_model_ep && is_restricted {
+                return ManagementAuthDecision::DenyForbidden {
+                    code: "management_access_denied",
+                    message: "受限 API Key 不能访问管理接口，请使用管理员会话登录",
+                };
+            }
+            return ManagementAuthDecision::AllowApiKey(Box::new(access));
+        }
+        return ManagementAuthDecision::DenyLoginRequired;
+    }
+
+    if panel_session {
+        return ManagementAuthDecision::AllowSession;
+    }
+    if let Some(access) = &model_access {
+        if is_restricted && !is_model_ep {
+            return ManagementAuthDecision::DenyForbidden {
+                code: "management_access_denied",
+                message: "受限 API Key 不能访问管理接口，请使用管理员会话登录",
+            };
+        }
+    }
+    if crate::server::config::current().active_api_keys().is_empty() {
+        return ManagementAuthDecision::AllowAnonymous;
+    }
+    if let Some(access) = model_access {
+        return ManagementAuthDecision::AllowApiKey(Box::new(access));
+    }
+    ManagementAuthDecision::DenyUnauthorized
+}
+
+/// 供网关路由记录 API Key 认证成功/401 失败防爆破（绝不记录 403/429）。
+pub(crate) fn record_gateway_auth_outcome(
+    headers: &HeaderMap,
+    extensions: &axum::http::Extensions,
+    result: &Result<api::model_access::ModelAccess, errors::GatewayError>,
+) {
+    let Some(ip) = crate::server::trusted_proxies::peer_from_extensions(extensions)
+        .map(|addr| crate::server::trusted_proxies::resolve_client_ip(addr, headers))
+    else {
+        return;
+    };
+    match result {
+        Ok(_) => crate::server::access::ip_blacklist::clear_gateway_auth_failures(ip),
+        Err(error) if error.http_status() == StatusCode::UNAUTHORIZED => {
+            crate::server::access::ip_blacklist::record_gateway_auth_failure(ip);
+        }
+        Err(_) => {}
+    }
+}
+
 /// 模型调用必须携带有效网关 Key，管理员会话不能代替模型鉴权。
 /// 管理接口另认可管理员会话；受限 Key 没有管理权限。
 /// `/v1/models` 是独立的只读探针：不带 Key 可读取，携带 Key 时必须有效。
 async fn require_api_key(mut request: Request, next: Next) -> Response {
-    if let Some(axum::extract::ConnectInfo(addr)) = request
+    let client_ip_addr = request
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .copied()
-    {
-        let ip = crate::server::trusted_proxies::resolve_client_ip(addr, request.headers())
-            .to_string();
+        .map(|axum::extract::ConnectInfo(addr)| {
+            crate::server::trusted_proxies::resolve_client_ip(addr, request.headers())
+        });
+    if let Some(ip) = client_ip_addr {
         request
             .extensions_mut()
-            .insert(crate::server::request_stats::RequestClientIp(ip));
+            .insert(crate::server::request_stats::RequestClientIp(ip.to_string()));
     }
     let path = request.uri().path().to_string();
     if path.starts_with("/v1/")
@@ -1641,7 +1808,7 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         // `response.create` 对话由 `responses_ws` 逐轮执行 `authenticate_call`。
         let is_responses_ws_handshake =
             path == "/v1/responses" && *request.method() == Method::GET;
-        let access = if path == "/v1/messages/count_tokens"
+        let auth_result = if path == "/v1/messages/count_tokens"
             || path == "/claude-desktop/v1/messages/count_tokens"
             || is_responses_ws_handshake
         {
@@ -1649,7 +1816,16 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         } else {
             api::model_access::authenticate_call(request.headers(), "")
         };
-        let access = match access {
+        if let Some(ip) = client_ip_addr {
+            match &auth_result {
+                Ok(_) => crate::server::access::ip_blacklist::clear_gateway_auth_failures(ip),
+                Err(error) if error.http_status() == StatusCode::UNAUTHORIZED => {
+                    crate::server::access::ip_blacklist::record_gateway_auth_failure(ip);
+                }
+                Err(_) => {}
+            }
+        }
+        let access = match auth_result {
             Ok(access) => access,
             Err(error) => return error.payload_response(),
         };
@@ -1673,12 +1849,21 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
                 || path.ends_with("%3AstreamGenerateContent")
                 || path.ends_with("%3astreamGenerateContent"));
         let query = request.uri().query();
-        let access = if is_generate_call {
+        let auth_result = if is_generate_call {
             api::model_access::authenticate_gemini_call(request.headers(), query, "")
         } else {
             api::model_access::authenticate_gemini(request.headers(), query, "")
         };
-        let access = match access {
+        if let Some(ip) = client_ip_addr {
+            match &auth_result {
+                Ok(_) => crate::server::access::ip_blacklist::clear_gateway_auth_failures(ip),
+                Err(error) if error.http_status() == StatusCode::UNAUTHORIZED => {
+                    crate::server::access::ip_blacklist::record_gateway_auth_failure(ip);
+                }
+                Err(_) => {}
+            }
+        }
+        let access = match auth_result {
             Ok(access) => access,
             Err(error) => return api::gemini::gemini_error_response(&error),
         };
@@ -1690,97 +1875,120 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
         }
         return next.run(request).await;
     }
-    let model_access = api::model_access::authenticate(request.headers(), "").ok();
-    let panel_session = crate::server::access::session_valid(request.headers());
-    if !panel_session {
-        if let Some(access) = &model_access {
-            let restricted = access.scope.as_ref().is_some_and(crate::server::core::key_scope::KeyScope::is_restricted);
-            if restricted && !api::model_access::is_model_endpoint(&path) {
-                return errors::GatewayError::with_status(403, "受限 API Key 不能访问管理接口，请使用管理员会话登录")
-                    .with_code("management_access_denied").payload_response();
+
+    match check_management_auth(request.headers(), &path) {
+        ManagementAuthDecision::AllowSession => next.run(request).await,
+        ManagementAuthDecision::AllowAnonymous => {
+            request.extensions_mut().insert(crate::server::request_stats::ApiKeyIdentity {
+                source: "none".to_string(),
+                ..Default::default()
+            });
+            next.run(request).await
+        }
+        ManagementAuthDecision::AllowApiKey(access) => {
+            request.extensions_mut().insert(access.source.api_key);
+            if let Some(source) = access.key_source { request.extensions_mut().insert(source); }
+            if let Some(scope) = access.scope {
+                crate::server::core::key_scope::attach(&mut request, scope);
+            }
+            next.run(request).await
+        }
+        ManagementAuthDecision::DenyForbidden { code, message } => {
+            errors::GatewayError::with_status(403, message)
+                .with_code(code)
+                .payload_response()
+        }
+        ManagementAuthDecision::DenyLoginRequired => {
+            let live_refresh = crate::server::access::has_live_refresh(request.headers());
+            if crate::server::access::panel_auth_enabled() {
+                crate::server::access::diagnostics::log_rejection(
+                    request.headers(), request.method(), &path, live_refresh,
+                );
+            }
+            errors::panel_login_required_response_with_refresh_state(live_refresh)
+        }
+        ManagementAuthDecision::DenyUnauthorized => {
+            let method = request.method().as_str().to_string();
+            logging::log("[Security]", &format!("❌ 拒绝未授权的请求: {method} {path}"));
+            errors::unauthorized_response()
+        }
+    }
+}
+
+/// 面板路由的全局 IP 白名单拦截（排在黑名单与鉴权之前，永远放行 `/health` 与本机桌面壳会话）。
+async fn enforce_panel_ip_whitelist(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if path != "/health" && !crate::server::access::local_session_valid(request.headers()) {
+        if let Some(axum::extract::ConnectInfo(addr)) =
+            request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        {
+            let client_ip =
+                crate::server::trusted_proxies::resolve_client_ip(*addr, request.headers());
+            if !crate::server::access::ip_whitelist::is_allowed(client_ip, false) {
+                crate::server::access::ip_whitelist::log_blocked(client_ip, path, false);
+                let message = format!("当前 IP（{client_ip}）不在允许访问的白名单中");
+                if is_management_path(path) {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({
+                            "success": false,
+                            "code": "ip_not_whitelisted",
+                            "error": message,
+                        })),
+                    )
+                        .into_response();
+                }
+                return (
+                    StatusCode::FORBIDDEN,
+                    [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+                    message,
+                )
+                    .into_response();
             }
         }
     }
-
-    // 管理员会话与不受限 Key 都可以准入管理面；模型入口仍单独校验所选 Key。
-    let panel_auth = crate::server::access::panel_auth_enabled();
-    if panel_auth && path.starts_with("/api/") {
-        if panel_session {
-            return next.run(request).await;
-        }
-        if model_access.is_some() {
-            // Key 也能操作管理接口（桌面壳 / 脚本自动化的通道）
-            return next.run(request).await;
-        }
-        // 日志只描述本次请求：未携带续期凭证，不代表客户端不能另行续期。
-        // 与响应的 cookie 处理复用同一次读数，不改变鉴权和清除规则。
-        let live_refresh = crate::server::access::has_live_refresh(request.headers());
-        crate::server::access::diagnostics::log_rejection(
-            request.headers(), request.method(), &path, live_refresh,
-        );
-        return errors::panel_login_required_response_with_refresh_state(live_refresh);
-    }
-    // ── 未注册闸门（headless 专属，桌面壳不开启）────────────────
-    // 管理员还没注册（也没用环境变量预置）：/api/* 只放行 /api/panel/
-    // 前缀的认证边界端点（status / setup / login / refresh / logout ——
-    // 登录页依赖它们），其余一律 401 panel_login_required，web_shim 收到
-    // 后会整页跳到 /login 的注册表单。没有这道闸，面板前端拿到放行的
-    // 200 会直接进主界面，「部署完先注册」就成了可绕过的一步。
-    //
-    // 两个例外必须放行，否则闸门会把既有部署形态打断：
-    //   · **兼容模式**（AGENT2API_PROXY_API_KEY 预置了 Key、无管理员）：
-    //     Key 本来就是这类部署的管理凭证（桌面壳/脚本自动带），闸门必须
-    //     先试 Key 再拒绝；
-    //   · 本机壳在进程内签发的会话：注册状态不影响桌面管理，不放行普通回环请求。
-    //   · `/api/panel/` 前缀：注册 / 状态 / 登录本身就在这个前缀里。
-    if !panel_auth && crate::server::access::panel_gate() && path.starts_with("/api/") {
-        if !path.starts_with("/api/panel/")
-            && !crate::server::access::local_session_valid(request.headers())
-            && model_access.is_none()
-        {
-            return errors::panel_login_required_response(request.headers());
-        }
-        return next.run(request).await;
-    }
-
-    if panel_session {
-        return next.run(request).await;
-    }
-    if crate::server::config::current().active_api_keys().is_empty() {
-        // 无 Key 的本机管理面仍可操作；模型入口另行鉴权，不在此处放行模型调用。
-        request.extensions_mut().insert(crate::server::request_stats::ApiKeyIdentity {
-            source: "none".to_string(),
-            ..Default::default()
-        });
-        return next.run(request).await;
-    }
-
-    if let Some(access) = model_access {
-        request.extensions_mut().insert(access.source.api_key);
-        if let Some(source) = access.key_source { request.extensions_mut().insert(source); }
-        if let Some(scope) = access.scope {
-            crate::server::core::key_scope::attach(&mut request, scope);
-        }
-        return next.run(request).await;
-    }
-
-    let method = request.method().as_str().to_string();
-    logging::log("[Security]", &format!("❌ 拒绝未授权的请求: {method} {path}"));
-    errors::unauthorized_response()
+    next.run(request).await
 }
 
-/// 面板路由的 IP 黑名单拦截：仅作用于 `/api/*`（跳过本机桌面壳会话、登录页探活/品牌与
-/// `/api/panel/login`——后者自带拦截与登录失败通知）。
+/// 网关路由的全局 IP 白名单拦截（排在黑名单与鉴权之前，永远放行 `/health`，不写 `request_stats`）。
+async fn enforce_gateway_ip_whitelist(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if path != "/health" {
+        if let Some(axum::extract::ConnectInfo(addr)) =
+            request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        {
+            let client_ip =
+                crate::server::trusted_proxies::resolve_client_ip(*addr, request.headers());
+            if !crate::server::access::ip_whitelist::is_allowed(client_ip, true) {
+                crate::server::access::ip_whitelist::log_blocked(client_ip, path, true);
+                let error = errors::GatewayError::with_status(
+                    403,
+                    format!("当前 IP（{client_ip}）不在允许访问的白名单中"),
+                )
+                .with_code("ip_not_whitelisted");
+                if path.starts_with("/v1beta/") {
+                    return api::gemini::gemini_error_response(&error);
+                }
+                return error.payload_response();
+            }
+        }
+    }
+    next.run(request).await
+}
+
+/// 面板路由的 IP 黑名单拦截：仅作用于 `/api/*` 与 `/auth/login`、`/auth/logout`（不拦 `/auth/callback*`、
+/// 本机桌面壳会话、登录页探活/品牌与自带拦截通知的 `/api/panel/login`）。
 async fn enforce_panel_ip_blacklist(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    if path.starts_with("/api/")
+    let covered = (path.starts_with("/api/")
         && path != "/api/panel/login"
         && path != "/api/panel/status"
         && path != "/api/panel/branding"
         && path != "/api/panel/branding/logo"
-        && path != "/api/panel/cookie-probe"
-        && !crate::server::access::local_session_valid(request.headers())
-    {
+        && path != "/api/panel/cookie-probe")
+        || path == "/auth/login"
+        || path == "/auth/logout";
+    if covered && !crate::server::access::local_session_valid(request.headers()) {
         if let Some(axum::extract::ConnectInfo(addr)) =
             request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         {
@@ -2746,6 +2954,494 @@ mod body_limit_tests {
                         .await
                         .unwrap();
                     assert_eq!(gateway_only.status(), StatusCode::NOT_FOUND);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn management_auth_matrix_covers_auth_routes_panel_gate_and_api_key_policy() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::management_auth_matrix_covers_auth_routes_panel_gate_and_api_key_policy"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (state, _dir) = test_state();
+                    let (db, _db_guard) = crate::server::db::test_temp::TempDb::open("mgmt-auth-matrix");
+                    crate::server::config::init(Some(db.clone()));
+                    crate::server::access::attach_db(Some(db));
+                    let panel = panel_router(state);
+                    let created = crate::server::core::api_keys::add(
+                        "管理测试Key",
+                        Some("sk-mgmt-matrix-test-9x2p"),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        crate::server::core::api_keys::KeyListModes::default(),
+                        None,
+                        None,
+                        None,
+                    )
+                    .unwrap();
+
+                    // 高危 2：未注册管理员 + panel_gate 开启时，/api/panel/account 等受保护路由不再例外放行
+                    crate::server::access::set_panel_gate(true);
+                    let gated = panel
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/account")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(gated.status(), StatusCode::UNAUTHORIZED);
+
+                    // 高危 1：未带凭证访问 /auth/login 与 /auth/logout 必须走管理鉴权（401）
+                    for auth_path in ["/auth/login", "/auth/logout"] {
+                        let resp = panel
+                            .clone()
+                            .oneshot(
+                                Request::builder()
+                                    .method(Method::POST)
+                                    .uri(auth_path)
+                                    .body(Body::empty())
+                                    .unwrap(),
+                            )
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{auth_path} 应拒绝未授权请求");
+                    }
+
+                    // 注册管理员 -> 进入 panel_auth == true
+                    let hash = bcrypt::hash("StrongPass!2026", 4).unwrap();
+                    crate::server::access::setup_admin("admin", &hash).unwrap();
+                    crate::server::config::set_allow_api_key_management(false);
+
+                    // 中危 3：默认不允许 API Key 访问管理接口（含 SSE panel_events）
+                    let key_denied = panel
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/config")
+                                .header("x-api-key", &created.key)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(key_denied.status(), StatusCode::FORBIDDEN);
+                    let body = json_body(key_denied).await;
+                    assert_eq!(body["error"]["code"], "api_key_management_disabled");
+
+                    let mut key_headers = axum::http::HeaderMap::new();
+                    key_headers.insert("x-api-key", HeaderValue::from_str(&created.key).unwrap());
+                    assert!(!crate::server::api::panel_events::authorized_for_test(&key_headers));
+
+                    // 开启允许 Key 管理后，普通管理接口放行，高危路径仍要求管理员会话
+                    crate::server::config::set_allow_api_key_management(true);
+                    let key_ok = panel
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/config")
+                                .header("x-api-key", &created.key)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(key_ok.status(), StatusCode::OK);
+                    assert!(crate::server::api::panel_events::authorized_for_test(&key_headers));
+
+                    for high_risk in [
+                        (Method::GET, "/api/panel/api-key-management"),
+                        (Method::GET, "/api/panel/ip-whitelist"),
+                        (Method::GET, "/api/panel/ip-blacklist"),
+                        (Method::POST, "/api/panel/change-password"),
+                        (Method::GET, "/api/panel/oauth/settings"),
+                    ] {
+                        let resp = panel
+                            .clone()
+                            .oneshot(
+                                Request::builder()
+                                    .method(high_risk.0.clone())
+                                    .uri(high_risk.1)
+                                    .header("x-api-key", &created.key)
+                                    .body(Body::empty())
+                                    .unwrap(),
+                            )
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{} 应硬性要求管理员会话", high_risk.1);
+                        let body = json_body(resp).await;
+                        assert_eq!(body["error"]["code"], "admin_session_required");
+                    }
+
+                    // 管理员会话可以访问高危接口
+                    let session = crate::server::access::IssuedSession::new_session();
+                    let admin_ok = panel
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/ip-whitelist")
+                                .header("x-panel-token", &session.access_token)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(admin_ok.status(), StatusCode::OK);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn ip_whitelist_middleware_enforces_panel_gateway_health_and_static_pages() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::ip_whitelist_middleware_enforces_panel_gateway_health_and_static_pages"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (mut state, directory) = test_state();
+                    std::fs::write(directory.path().join("index.html"), "<html>ok</html>").unwrap();
+                    state.set_ui_dir(directory.path().to_path_buf());
+                    let panel = panel_router(state.clone());
+                    let gateway = gateway_router(state);
+
+                    crate::server::access::ip_whitelist::add_entry("198.51.100.0/24", Some("allow")).unwrap();
+                    crate::server::access::ip_whitelist::update_settings(
+                        &json!({ "enabled": true, "scope": "all", "exemptLoopback": true }),
+                        Some("127.0.0.1".parse().unwrap()),
+                        true,
+                    )
+                    .unwrap();
+
+                    // 非白名单访问面板 API -> 403 JSON ip_not_whitelisted
+                    use axum::extract::ConnectInfo;
+                    use std::net::SocketAddr;
+                    let mut req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/config")
+                        .body(Body::empty())
+                        .unwrap();
+                    req.extensions_mut()
+                        .insert(ConnectInfo("203.0.113.5:50000".parse::<SocketAddr>().unwrap()));
+                    let resp = panel.clone().oneshot(req).await.unwrap();
+                    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+                    let body = json_body(resp).await;
+                    assert_eq!(body["code"], "ip_not_whitelisted");
+
+                    // 非白名单访问 /auth/login -> 403 JSON
+                    let mut auth_req = Request::builder()
+                        .method(Method::POST)
+                        .uri("/auth/login")
+                        .body(Body::empty())
+                        .unwrap();
+                    auth_req.extensions_mut()
+                        .insert(ConnectInfo("203.0.113.5:50001".parse::<SocketAddr>().unwrap()));
+                    assert_eq!(panel.clone().oneshot(auth_req).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+                    // 非白名单访问面板静态页 -> 403 text/plain
+                    let mut static_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/")
+                        .body(Body::empty())
+                        .unwrap();
+                    static_req.extensions_mut()
+                        .insert(ConnectInfo("203.0.113.5:50002".parse::<SocketAddr>().unwrap()));
+                    let static_resp = panel.clone().oneshot(static_req).await.unwrap();
+                    assert_eq!(static_resp.status(), StatusCode::FORBIDDEN);
+                    assert!(static_resp
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.starts_with("text/plain")));
+
+                    // 非白名单访问网关 /v1/models -> 403 GatewayError ip_not_whitelisted
+                    let mut gw_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1/models")
+                        .body(Body::empty())
+                        .unwrap();
+                    gw_req.extensions_mut()
+                        .insert(ConnectInfo("203.0.113.5:50003".parse::<SocketAddr>().unwrap()));
+                    let gw_resp = gateway.clone().oneshot(gw_req).await.unwrap();
+                    assert_eq!(gw_resp.status(), StatusCode::FORBIDDEN);
+                    let gw_body = json_body(gw_resp).await;
+                    assert_eq!(gw_body["error"]["code"], "ip_not_whitelisted");
+
+                    // 非白名单访问网关 /v1beta/models -> 403 Gemini 错误信封
+                    let mut gem_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1beta/models")
+                        .body(Body::empty())
+                        .unwrap();
+                    gem_req.extensions_mut()
+                        .insert(ConnectInfo("203.0.113.5:50004".parse::<SocketAddr>().unwrap()));
+                    let gem_resp = gateway.clone().oneshot(gem_req).await.unwrap();
+                    assert_eq!(gem_resp.status(), StatusCode::FORBIDDEN);
+
+                    // /health 永远放行
+                    let mut health_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/health")
+                        .body(Body::empty())
+                        .unwrap();
+                    health_req.extensions_mut()
+                        .insert(ConnectInfo("203.0.113.5:50005".parse::<SocketAddr>().unwrap()));
+                    assert_eq!(gateway.clone().oneshot(health_req).await.unwrap().status(), StatusCode::OK);
+
+                    // 白名单 IP 放行（含网关 /v1/models）
+                    let mut allowed_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1/models")
+                        .body(Body::empty())
+                        .unwrap();
+                    allowed_req.extensions_mut()
+                        .insert(ConnectInfo("198.51.100.7:50006".parse::<SocketAddr>().unwrap()));
+                    assert_eq!(gateway.clone().oneshot(allowed_req).await.unwrap().status(), StatusCode::OK);
+
+                    // 可信反代（127.0.0.1）转发非白名单客户端 IP：因默认 trusted_proxies 未包含外网时忽略 XFF，
+                    // 而本机回环豁免开启，所以直连 127.0.0.1 默认放行（防误锁）
+                    let mut lo_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1/models")
+                        .header("x-forwarded-for", "203.0.113.5")
+                        .body(Body::empty())
+                        .unwrap();
+                    lo_req.extensions_mut()
+                        .insert(ConnectInfo("127.0.0.1:50007".parse::<SocketAddr>().unwrap()));
+                    assert_eq!(gateway.oneshot(lo_req).await.unwrap().status(), StatusCode::OK);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn panel_boot_redirect_defers_viewport_routing_to_client() {
+        let iphone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Version/17.4 Mobile/15E148 Safari/604.1";
+
+        // 已放行（from=login）时，服务端不再按 UA 强制把 / 重定向到 /m，交由浏览器按屏幕尺寸自适应
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/?from=login")
+            .header(header::USER_AGENT, iphone_ua)
+            .body(Body::empty())
+            .unwrap();
+        assert!(panel_boot_redirect(&req).is_none());
+    }
+
+    #[test]
+    fn audio_transcriptions_route_works_and_rejects_private_or_duplicate_prefixes() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::audio_transcriptions_route_works_and_rejects_private_or_duplicate_prefixes"
+            ),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    use std::sync::{Arc, Mutex};
+                    use tokio::net::TcpListener;
+
+                    // 启动一个本机模拟 OpenAI Whisper 上游
+                    let captured: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+                    let captured_clone = captured.clone();
+                    let upstream_app = Router::new().route(
+                        "/v1/audio/transcriptions",
+                        axum::routing::post(move |mut multipart: axum::extract::Multipart| {
+                            let captured = captured_clone.clone();
+                            async move {
+                                let mut fields = Vec::new();
+                                let mut response_format = String::new();
+                                let mut file_len = 0usize;
+                                while let Ok(Some(field)) = multipart.next_field().await {
+                                    let name = field.name().unwrap_or("").to_string();
+                                    if name == "file" {
+                                        let bytes = field.bytes().await.unwrap_or_default();
+                                        file_len = bytes.len();
+                                    } else {
+                                        let text = field.text().await.unwrap_or_default();
+                                        if name == "response_format" {
+                                            response_format = text.clone();
+                                        }
+                                        fields.push((name, text));
+                                    }
+                                }
+                                fields.push(("__file_len".to_string(), file_len.to_string()));
+                                *captured.lock().unwrap() = fields;
+                                if response_format == "text" {
+                                    Response::builder()
+                                        .status(200)
+                                        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                                        .body(Body::from("你好，Agent2API"))
+                                        .unwrap()
+                                } else {
+                                    Response::builder()
+                                        .status(200)
+                                        .header(header::CONTENT_TYPE, "application/json")
+                                        .body(Body::from(r#"{"text":"你好，Agent2API"}"#))
+                                        .unwrap()
+                                }
+                            }
+                        }),
+                    );
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let addr = listener.local_addr().unwrap();
+                    let server_task = tokio::spawn(async move {
+                        let _ = axum::serve(listener, upstream_app).await;
+                    });
+
+                    let (state, _dir) = test_state();
+                    let provider = crate::server::core::custom_providers::create(&json!({
+                        "name": "Local Whisper",
+                        "protocol": crate::server::core::custom_providers::PROTOCOL_TRANSCRIPTION,
+                        "baseUrl": format!("http://{addr}/v1"),
+                    }))
+                    .unwrap();
+                    let provider_id = provider["id"].as_str().unwrap().to_string();
+                    state
+                        .store()
+                        .add_custom_account(&provider_id, &json!({ "noAuth": true }), Some("local"))
+                        .unwrap();
+                    crate::server::core::custom_providers::set_models(
+                        &provider_id,
+                        json!([{ "id": "whisper-1", "enabled": true, "reasoning": "" }]),
+                        json!([{ "alias": "asr-alias", "target": "whisper-1", "enabled": true, "reasoning": "" }]),
+                    )
+                    .unwrap();
+
+                    let gw = gateway_router(state);
+
+                    // 1. 明确拒绝私有路径 /v1/tools/asr 与重复前缀 /v1/v1/*（404）
+                    for rejected in [
+                        "/v1/tools/asr",
+                        "/v1/v1/tools/asr",
+                        "/v1/v1/audio/transcriptions",
+                    ] {
+                        let resp = post(&gw, rejected, Body::empty()).await;
+                        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "路径 {rejected} 应返回 404");
+                    }
+
+                    // 2. /v1/models 为转写模型标注 kind: "transcription"
+                    let models_resp = gw
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/v1/models")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(models_resp.status(), StatusCode::OK);
+                    let models_json = json_body(models_resp).await;
+                    let list = models_json["data"].as_array().unwrap();
+                    let whisper = list.iter().find(|m| m["id"] == "whisper-1").expect("whisper-1 应在模型列表中");
+                    assert_eq!(whisper["kind"], json!("transcription"));
+
+                    // 3. 对话端点拒绝转写模型并提示使用 /v1/audio/transcriptions
+                    let chat_resp = gw
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::POST)
+                                .uri("/v1/chat/completions")
+                                .header("x-api-key", KEY)
+                                .header(header::CONTENT_TYPE, "application/json")
+                                .body(Body::from(r#"{"model":"whisper-1","messages":[{"role":"user","content":"hi"}]}"#))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(chat_resp.status(), StatusCode::BAD_REQUEST);
+                    let chat_err = json_body(chat_resp).await;
+                    assert_eq!(chat_err["error"]["code"], json!("transcription_endpoint_required"));
+
+                    // 4. 标准 POST /v1/audio/transcriptions：校验别名映射、重复表单键与 JSON 透传
+                    let boundary = "----wb-e2e-asr";
+                    let wav = api::transcriptions::synthetic_test_wav();
+                    let build_multipart = |extra_format: Option<&str>| {
+                        let mut raw = Vec::new();
+                        raw.extend_from_slice(
+                            format!(
+                                "--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nasr-alias\r\n\
+                                 --{boundary}\r\nContent-Disposition: form-data; name=\"languages[]\"\r\n\r\nzh\r\n\
+                                 --{boundary}\r\nContent-Disposition: form-data; name=\"languages[]\"\r\n\r\nen\r\n"
+                            )
+                            .as_bytes(),
+                        );
+                        if let Some(fmt) = extra_format {
+                            raw.extend_from_slice(
+                                format!(
+                                    "--{boundary}\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\n{fmt}\r\n"
+                                )
+                                .as_bytes(),
+                            );
+                        }
+                        raw.extend_from_slice(
+                            format!(
+                                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"录音.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+                            )
+                            .as_bytes(),
+                        );
+                        raw.extend_from_slice(&wav);
+                        raw.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+                        raw
+                    };
+
+                    let asr_resp = gw
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::POST)
+                                .uri("/v1/audio/transcriptions")
+                                .header("x-api-key", KEY)
+                                .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                                .body(Body::from(build_multipart(None)))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(asr_resp.status(), StatusCode::OK);
+                    let asr_json = json_body(asr_resp).await;
+                    assert_eq!(asr_json["text"], json!("你好，Agent2API"));
+                    let sent = captured.lock().unwrap().clone();
+                    assert!(sent.contains(&("model".to_string(), "whisper-1".to_string())));
+                    assert!(sent.contains(&("languages[]".to_string(), "zh".to_string())));
+                    assert!(sent.contains(&("languages[]".to_string(), "en".to_string())));
+                    assert!(sent.contains(&("__file_len".to_string(), wav.len().to_string())));
+
+                    // 5. 纯文本 response_format=text 完整透传 Content-Type 与正文
+                    let text_resp = gw
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::POST)
+                                .uri("/v1/audio/transcriptions")
+                                .header("x-api-key", KEY)
+                                .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+                                .body(Body::from(build_multipart(Some("text"))))
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(text_resp.status(), StatusCode::OK);
+                    assert!(text_resp
+                        .headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|v| v.starts_with("text/plain")));
+                    let text_bytes = axum::body::to_bytes(text_resp.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    assert_eq!(std::str::from_utf8(&text_bytes).unwrap(), "你好，Agent2API");
+
+                    server_task.abort();
                 });
             },
         );

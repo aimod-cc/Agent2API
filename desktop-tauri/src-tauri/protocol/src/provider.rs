@@ -706,6 +706,9 @@ pub struct PackManifest {
     /// 包主页（可选，界面上「查看来源」用）。
     #[serde(default)]
     pub homepage: Option<String>,
+    /// 该包要求的最低主程序语义化版本（可选；兼容 `minAppVersion` 写法，旧主程序忽略此字段）。
+    #[serde(default, alias = "minAppVersion")]
+    pub min_app_version: Option<String>,
     /// 这个包贡献的**界面页面**（可选，空 = 纯后端包）。
     ///
     /// ── 为什么插件能带界面 ──────────────────────────────────────

@@ -42,6 +42,10 @@ export type IpBlacklistSettings = {
   progressive: boolean
   scope: IpBanScope
   exemptLoopback: boolean
+  gatewayAuthEnabled?: boolean
+  gatewayMaxFailures?: number
+  gatewayWindowSeconds?: number
+  gatewayBanMinutes?: number
 }
 
 export type IpBlacklistEntry = {
@@ -52,6 +56,7 @@ export type IpBlacklistEntry = {
   expiresAt: number | null
   remainingSeconds: number | null
   strikes: number
+  blockGateway?: boolean
 }
 
 export type IpBlacklistSnapshot = {
@@ -59,6 +64,33 @@ export type IpBlacklistSnapshot = {
   entries: IpBlacklistEntry[]
   clientIp: string
   progressiveCapMinutes: number
+}
+
+export type IpWhitelistScope = 'all' | 'panel' | 'gateway'
+
+export type IpWhitelistSettings = {
+  enabled: boolean
+  scope: IpWhitelistScope
+  exemptLoopback: boolean
+}
+
+export type IpWhitelistEntry = {
+  cidr: string
+  note: string
+  createdAt: number
+}
+
+export type IpWhitelistSnapshot = {
+  settings: IpWhitelistSettings
+  entries: IpWhitelistEntry[]
+  envEntries: string[]
+  envDisabled: boolean
+  clientIp: string | null
+}
+
+export type ApiKeyManagementState = {
+  allowApiKeyManagement: boolean
+  envOverride: boolean | null
 }
 
 export type DatabaseTableStat = { table?: string; rows?: number }
@@ -423,6 +455,15 @@ export type SettingsBridge = {
   banIpAddress?(payload: { ip: string; durationMinutes?: number | null; reason?: string }): Promise<IpBlacklistSnapshot | null | undefined>
   unbanIpAddress?(ip: string): Promise<IpBlacklistSnapshot | null | undefined>
   clearIpBlacklist?(): Promise<IpBlacklistSnapshot | null | undefined>
+  /** 全局 IP 白名单 */
+  getIpWhitelist?(): Promise<IpWhitelistSnapshot | null | undefined>
+  saveIpWhitelistSettings?(payload: Partial<IpWhitelistSettings>): Promise<IpWhitelistSnapshot | null | undefined>
+  addIpWhitelistEntry?(payload: { cidr: string; note?: string }): Promise<IpWhitelistSnapshot | null | undefined>
+  removeIpWhitelistEntry?(cidr: string): Promise<IpWhitelistSnapshot | null | undefined>
+  clearIpWhitelist?(): Promise<IpWhitelistSnapshot | null | undefined>
+  /** 管理接口 API Key 访问控制 */
+  getApiKeyManagement?(): Promise<ApiKeyManagementState | null | undefined>
+  saveApiKeyManagement?(allow: boolean): Promise<ApiKeyManagementState | null | undefined>
   panelLogout(): Promise<unknown>
   /** 面板会话状态（桌面壳的登录通道）；网页端由 shim 以 cookie 状态回答 */
   panelSessionStatus?(): Promise<{ registered?: boolean; authenticated?: boolean } | null | undefined>

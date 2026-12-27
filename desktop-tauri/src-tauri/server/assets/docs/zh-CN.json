@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "locale": "zh-CN",
-  "revision": "3ffe1b3edb0bbcb4",
-  "updatedAt": "2026-12-26T05:41:51.867Z",
+  "revision": "7d35db957f0595e6",
+  "updatedAt": "2026-12-27T07:34:20.208Z",
   "sections": [
     {
       "id": "guide",
@@ -78,7 +78,7 @@
               "id": "addresses",
               "title": "接口地址",
               "description": "查看当前网关的客户端地址和各接口路径，一键复制后即可使用。",
-              "markdown": "## 端点速查\n\n| 分类 | 接口名称 | 方法与路径 | 说明 |\n| --- | --- | --- | --- |\n| 基础地址 | Base URL | `{{GATEWAY_ORIGIN}}/v1` | OpenAI 兼容客户端使用此地址；Anthropic 官方 SDK 使用网关根地址 `{{GATEWAY_ORIGIN}}`（不带 `/v1`） |\n| 对话协议与上下文预算 | OpenAI Chat Completions | `POST {{GATEWAY_ORIGIN}}/v1/chat/completions` | 多数 OpenAI 兼容客户端的默认协议 |\n| 对话协议与上下文预算 | OpenAI Responses | `POST {{GATEWAY_ORIGIN}}/v1/responses` | Codex / 新版 OpenAI SDK；无状态转发，历史由客户端携带 |\n| 对话协议与上下文预算 | Anthropic Messages | `POST {{GATEWAY_ORIGIN}}/v1/messages` | Claude Code / Anthropic SDK；模型与账号池和 OpenAI 入口共用 |\n| 对话协议与上下文预算 | Token 数量估算 | `POST {{GATEWAY_ORIGIN}}/v1/messages/count_tokens` | 本地上下文预算估算，返回 `estimated=true`；不是上游精确分词 |\n| 图片生成与编辑 | 图片生成 | `POST {{GATEWAY_ORIGIN}}/v1/images/generations` | 文本生成图片；JSON 请求，非流式返回 base64 或下载链接 |\n| 图片生成与编辑 | 图片编辑 | `POST {{GATEWAY_ORIGIN}}/v1/images/edits` | 参考图编辑；支持 multipart 文件上传或 JSON 图片引用 |\n| 图片生成与编辑 | 临时图片下载 | `GET {{GATEWAY_ORIGIN}}/v1/images/files/{id}` | 仅用于响应返回的网关临时链接；`{id}` 必须替换为实际下载令牌 |\n| 向量嵌入与重排 | OpenAI Embeddings | `POST {{GATEWAY_ORIGIN}}/v1/embeddings` | 文本与多模态向量嵌入；兼容混合能力自定义提供商与 OpenAI 标准响应结构 |\n| 向量嵌入与重排 | 文档重排（Rerank） | `POST {{GATEWAY_ORIGIN}}/v1/rerank` | 对候选文本或图文文档按相关性重新打分排序；兼容硅基流动 / Cohere / Jina 重排结构 |\n| 模型清单与健康检查 | 模型列表 | `GET {{GATEWAY_ORIGIN}}/v1/models` | 不强制鉴权；携带有效 Key 可查看该 Key 获准使用的模型 |\n| 模型清单与健康检查 | 健康检查 | `GET {{GATEWAY_ORIGIN}}/health` | 不强制鉴权；仅用于确认网关可访问，不保证模型或额度可用 |\n\n> 生成、编辑与对话接口共用网关 Key；Anthropic 官方 SDK / Claude Code 使用的根地址为 `{{GATEWAY_ORIGIN}}`（不带 `/v1`）。",
+              "markdown": "## 端点速查\n\n| 分类 | 接口名称 | 方法与路径 | 说明 |\n| --- | --- | --- | --- |\n| 基础地址 | Base URL | `{{GATEWAY_ORIGIN}}/v1` | OpenAI 兼容客户端使用此地址；Anthropic 官方 SDK 使用网关根地址 `{{GATEWAY_ORIGIN}}`（不带 `/v1`） |\n| 对话协议与上下文预算 | OpenAI Chat Completions | `POST {{GATEWAY_ORIGIN}}/v1/chat/completions` | 多数 OpenAI 兼容客户端的默认协议 |\n| 对话协议与上下文预算 | OpenAI Responses | `POST {{GATEWAY_ORIGIN}}/v1/responses` | Codex / 新版 OpenAI SDK；无状态转发，历史由客户端携带 |\n| 对话协议与上下文预算 | Anthropic Messages | `POST {{GATEWAY_ORIGIN}}/v1/messages` | Claude Code / Anthropic SDK；模型与账号池和 OpenAI 入口共用 |\n| 对话协议与上下文预算 | Token 数量估算 | `POST {{GATEWAY_ORIGIN}}/v1/messages/count_tokens` | 本地上下文预算估算，返回 `estimated=true`；不是上游精确分词 |\n| 图片生成与编辑 | 图片生成 | `POST {{GATEWAY_ORIGIN}}/v1/images/generations` | 文本生成图片；JSON 请求，非流式返回 base64 或下载链接 |\n| 图片生成与编辑 | 图片编辑 | `POST {{GATEWAY_ORIGIN}}/v1/images/edits` | 参考图编辑；支持 multipart 文件上传或 JSON 图片引用 |\n| 图片生成与编辑 | 临时图片下载 | `GET {{GATEWAY_ORIGIN}}/v1/images/files/{id}` | 仅用于响应返回的网关临时链接；`{id}` 必须替换为实际下载令牌 |\n| 向量嵌入与重排 | OpenAI Embeddings | `POST {{GATEWAY_ORIGIN}}/v1/embeddings` | 文本与多模态向量嵌入；兼容混合能力自定义提供商与 OpenAI 标准响应结构 |\n| 向量嵌入与重排 | 文档重排（Rerank） | `POST {{GATEWAY_ORIGIN}}/v1/rerank` | 对候选文本或图文文档按相关性重新打分排序；兼容硅基流动 / Cohere / Jina 重排结构 |\n| 音频合成与转写 | 语音合成（TTS） | `POST {{GATEWAY_ORIGIN}}/v1/audio/speech` | OpenAI 标准文本转语音接口，支持自定义提供商 `tts` 透传与 `gemini_tts` 翻译 |\n| 音频合成与转写 | 语音转写（ASR） | `POST {{GATEWAY_ORIGIN}}/v1/audio/transcriptions` | OpenAI 标准 `multipart/form-data` 音频转写（需传 `file` 与 `model`），支持自定义提供商 `transcription` 协议；不承接 `/v1/tools/asr` 等私有路径或重复 `/v1/v1/` 前缀 |\n| 模型清单与健康检查 | 模型列表 | `GET {{GATEWAY_ORIGIN}}/v1/models` | 不强制鉴权；携带有效 Key 可查看该 Key 获准使用的模型 |\n| 模型清单与健康检查 | 健康检查 | `GET {{GATEWAY_ORIGIN}}/health` | 不强制鉴权；仅用于确认网关可访问，不保证模型或额度可用 |\n\n> 生成、编辑与对话接口共用网关 Key；Anthropic 官方 SDK / Claude Code 使用的根地址为 `{{GATEWAY_ORIGIN}}`（不带 `/v1`）。",
               "slot": "addresses"
             },
             {

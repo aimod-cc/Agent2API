@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
   Alert,
+  AlertDescription,
   Avatar,
   AvatarFallback,
   Badge,
@@ -30,8 +31,12 @@ import {
   RETENTION_FIELDS,
   STATES,
   TIPS,
+  errorMessage,
   formatBytes,
   formatCount,
+  shared,
+  toast,
+  type ApiKeyManagementState,
 } from '../settings-model'
 import {
   exportAccounts,
@@ -52,6 +57,7 @@ import {
 } from '../settings-state'
 import { CaptchaSettingsPanel } from '../settings-captcha'
 import { IpBlacklistSettingsPanel } from '../settings-ip-blacklist'
+import { IpWhitelistSettingsPanel } from '../settings-ip-whitelist'
 import { CloudSyncPanel } from '../settings-cloud-sync'
 import { DatabaseBackupPanel } from '../settings-database-backup'
 import { OauthSettingsPanel } from '../settings-oauth'
@@ -67,9 +73,109 @@ import {
 } from './settings-primitives'
 
 /* ─── 安全分类 ─────────────────────────────── */
+function ApiKeyManagementCard() {
+  const [state, setState] = React.useState<ApiKeyManagementState | null>(null)
+  const [status, setStatus] = React.useState<'loading' | 'ready' | 'unavailable'>('loading')
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState('')
+
+  const load = React.useCallback(async () => {
+    const api = shared().workbuddyDesktop
+    if (!api?.getApiKeyManagement) {
+      setStatus('unavailable')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const next = await api.getApiKeyManagement()
+      if (!next || typeof next.allowApiKeyManagement !== 'boolean') {
+        setStatus('unavailable')
+        return
+      }
+      setState(next)
+      setStatus('ready')
+    } catch (failure) {
+      setStatus('unavailable')
+      setError(errorMessage(failure))
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    void load()
+  }, [load])
+
+  async function save(allow: boolean): Promise<void> {
+    const api = shared().workbuddyDesktop
+    if (!api?.saveApiKeyManagement || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const next = await api.saveApiKeyManagement(allow)
+      if (next && typeof next.allowApiKeyManagement === 'boolean') {
+        setState(next)
+      }
+      toast(allow ? t('已允许 API Key 访问普通管理接口') : t('已关闭 API Key 访问管理接口'))
+    } catch (failure) {
+      setError(errorMessage(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const overridden = state?.envOverride !== null && state?.envOverride !== undefined
+  const on = state?.allowApiKeyManagement === true
+
+  return (
+    <Card render={<section />} className='panel' id='api-key-management-section'>
+      <PanelHead
+        title={t('管理接口访问控制')}
+        badge={status === 'ready'
+          ? (on ? <StatusBadge tone='bad'>{t('允许 Key 管理')}</StatusBadge> : <StatusBadge tone='ok'>{t('仅限管理员会话')}</StatusBadge>)
+          : status === 'unavailable'
+            ? <StatusBadge tone='bad'>{t('不可用')}</StatusBadge>
+            : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+        actions={<RefreshButton id='btn-api-key-management-refresh' onClick={() => void load()} />}
+      />
+      <CardContent className='panel-body flex flex-col gap-3'>
+        <div className='settings-switches'>
+          <SwitchRow
+            id='settings-api-key-management'
+            label={t('管理员登录开启后，允许不受限 API Key 访问普通管理接口')}
+            checked={on}
+            disabled={status !== 'ready' || busy || overridden}
+            onCheckedChange={next => void save(next)}
+          />
+        </div>
+        {overridden ? (
+          <Alert variant='warning'>
+            <AlertDescription>
+              {t('当前由环境变量 AGENT2API_ALLOW_API_KEY_MANAGEMENT 覆写为「{state}」，界面开关已锁定。', {
+                state: state?.envOverride ? t('允许') : t('禁止'),
+              })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+        <div className='hint retention-note'>
+          {t('默认关闭：启用管理员登录后仅管理员会话可操作管理面板。即使开启，修改密码/用户名、IP 黑白名单、第三方登录设置及本开关仍强制要求管理员会话。')}
+        </div>
+        {error ? (
+          <Alert variant='destructive' className='whitespace-pre-wrap break-words'>
+            {error}
+          </Alert>
+        ) : null}
+      </CardContent>
+    </Card>
+  )
+}
+
 export function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
   return (
     <>
+      <IpWhitelistSettingsPanel />
+      <ApiKeyManagementCard />
       <PrivacyPanel snap={snap} />
       <SanitizePanel snap={snap} />
 

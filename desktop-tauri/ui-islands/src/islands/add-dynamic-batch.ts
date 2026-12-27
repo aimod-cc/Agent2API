@@ -50,6 +50,7 @@ function appendBatchNotice(outcome: BatchImportOutcome, raw: string, warning = f
 }
 
 export function buildCredentialAccountPayload({
+  provider,
   method,
   item,
   otherFields,
@@ -76,7 +77,8 @@ export function buildCredentialAccountPayload({
   }
   const isExport = Boolean(item.exportKind)
   const payload: Record<string, unknown> = {
-      ...(isExport ? exportProxyFields : { proxy: proxyPayload }),
+    provider,
+    ...(isExport ? exportProxyFields : { proxy: proxyPayload }),
     ...(remark ? { name: remark } : {}),
     ...(bundlePassword ? { bundlePassword } : {}),
     ...baseSettingsPayload,

@@ -103,6 +103,12 @@ export type TaskPluginStoreItem = {
   statusFieldsCount?: number
   installed: boolean
   updatable: boolean
+  minAppVersion?: string | null
+  hostCompatible?: boolean
+  upgradeAppRequired?: boolean
+  missingCapabilities?: string[]
+  compatibilityReason?: string | null
+  latestIncompatibleVersion?: string | null
   asset: { target: string; url: string; size: number; sha256?: string | null } | null
 }
 

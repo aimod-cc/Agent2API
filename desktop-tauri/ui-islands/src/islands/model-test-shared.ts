@@ -87,6 +87,7 @@ export const FALLBACK_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'anthropic', label: 'Anthropic - Messages' },
   { value: 'gemini', label: 'Google - Gemini' },
   { value: 'tts', label: '语音合成 (/audio/speech)' },
+  { value: 'transcription', label: '语音转写 (/audio/transcriptions)' },
   { value: 'embeddings', label: 'OpenAI - Embeddings' },
   { value: 'rerank', label: 'Rerank (/rerank)' },
   { value: 'decisions', label: 'OpenAI - Decisions (/decisions)' },

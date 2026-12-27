@@ -14,7 +14,7 @@
 
 use axum::body::Bytes;
 use axum::extract::{State, Request};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
@@ -35,7 +35,11 @@ pub const MAX_VISION_REQUEST_BYTES: usize = super::image_input::MAX_REQUEST_BYTE
 /// 运行时端点均直接挂在网关面，请求 Host 已经是客户端访问的入口地址（直连带端口、
 /// 经反代则可能省略标准端口或映射外部端口），因此直接沿用请求 Host，绝不因分端口
 /// 部署（`panel_port`）而强行替换成内部网关端口；仅在 Host 缺失时回落到本机回环。
-fn base_url(headers: &HeaderMap, port: u16) -> String {
+/// 协议判定收口到 `trusted_proxies::resolve_request_scheme`（原生 TLS 恒 `https`，
+/// 否则仅可信反代采信 `X-Forwarded-Proto`）。
+fn base_url(headers: &HeaderMap, extensions: &Extensions, port: u16) -> String {
+    let peer = crate::server::trusted_proxies::peer_from_extensions(extensions);
+    let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(extensions);
     let host = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -43,14 +47,7 @@ fn base_url(headers: &HeaderMap, port: u16) -> String {
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("127.0.0.1:{port}"));
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .map(str::trim)
-        .filter(|value| value.eq_ignore_ascii_case("https"))
-        .map(|_| "https")
-        .unwrap_or("http");
+    let scheme = crate::server::trusted_proxies::resolve_request_scheme(peer, headers, native_tls);
     format!("{scheme}://{host}")
 }
 
@@ -67,7 +64,13 @@ fn unauthorized() -> Response {
 /// handler 内仍会再校验一次并取出 Key 的限制，这里的响应与 handler 自己回的 401
 /// 是同一个。
 pub async fn require_tool_key(mut request: Request, next: Next) -> Response {
-    let Ok(access) = model_access::authenticate(request.headers(), "tool") else {
+    let auth_result = model_access::authenticate(request.headers(), "tool");
+    crate::server::http::record_gateway_auth_outcome(
+        request.headers(),
+        request.extensions(),
+        &auth_result,
+    );
+    let Ok(access) = auth_result else {
         return unauthorized();
     };
     // 容量准入按调用方记并发数，与 `require_api_key` 一样把命中的 Key 身份带下去
@@ -103,11 +106,15 @@ fn api_disabled() -> Response {
 /* ─── Skill 端点 ───────────────────────────────────────────── */
 
 /// GET /skill/web-search
-pub async fn skill_metadata(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+pub async fn skill_metadata(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
     if !tool_services::is_enabled(tool_services::WEB_SEARCH_SERVICE_ID, "skill") {
         return skill_disabled();
     }
-    let base = base_url(&headers, state.port);
+    let base = base_url(&headers, &extensions, state.port);
     json_response(
         StatusCode::OK,
         json!({
@@ -178,16 +185,30 @@ async fn skill_operation(state: &ServerState, scope: Option<&KeyScope>, body: By
 }
 
 /// POST /skill/web-search/search
-pub async fn skill_search(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Ok(access) = model_access::authenticate(&headers, "tool") else {
+pub async fn skill_search(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
+    let auth_result = model_access::authenticate(&headers, "tool");
+    crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+    let Ok(access) = auth_result else {
         return unauthorized();
     };
     skill_operation(&state, access.scope.as_ref(), body, "search").await
 }
 
 /// POST /skill/web-search/fetch
-pub async fn skill_fetch(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    let Ok(access) = model_access::authenticate(&headers, "tool") else {
+pub async fn skill_fetch(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
+    let auth_result = model_access::authenticate(&headers, "tool");
+    crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+    let Ok(access) = auth_result else {
         return unauthorized();
     };
     skill_operation(&state, access.scope.as_ref(), body, "fetch").await
@@ -196,11 +217,15 @@ pub async fn skill_fetch(State(state): State<ServerState>, headers: HeaderMap, b
 /* ─── REST API 端点 ────────────────────────────────────────── */
 
 /// GET /api/web-search
-pub async fn api_metadata(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+pub async fn api_metadata(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
     if !tool_services::is_enabled(tool_services::WEB_SEARCH_SERVICE_ID, "api") {
         return api_disabled();
     }
-    let base = base_url(&headers, state.port);
+    let base = base_url(&headers, &extensions, state.port);
     json_response(
         StatusCode::OK,
         json!({
@@ -237,8 +262,16 @@ pub async fn api_fetch(State(state): State<ServerState>, headers: HeaderMap, bod
 
 /* ─── MCP 端点 ─────────────────────────────────────────────── */
 
-async fn mcp_post(state: &ServerState, headers: HeaderMap, body: Bytes, kind: McpServerKind) -> Response {
-    let Ok(access) = model_access::authenticate(&headers, "tool") else {
+async fn mcp_post(
+    state: &ServerState,
+    headers: HeaderMap,
+    extensions: &Extensions,
+    body: Bytes,
+    kind: McpServerKind,
+) -> Response {
+    let auth_result = model_access::authenticate(&headers, "tool");
+    crate::server::http::record_gateway_auth_outcome(&headers, extensions, &auth_result);
+    let Ok(access) = auth_result else {
         return json_response(
             StatusCode::UNAUTHORIZED,
             json!({ "jsonrpc": "2.0", "id": Value::Null, "error": { "code": -32600, "message": "Unauthorized" } }),
@@ -286,7 +319,7 @@ async fn mcp_post(state: &ServerState, headers: HeaderMap, body: Bytes, kind: Mc
     let source = if kind == McpServerKind::ImageGeneration {
         crate::server::request_stats::RequestSource { client: "image-generation".into(), ..access.source }
     } else { access.source };
-    let context = McpRequestContext { base_url: base_url(&headers, state.port), store: state.store().clone(),
+    let context = McpRequestContext { base_url: base_url(&headers, extensions, state.port), store: state.store().clone(),
         scope: access.scope, key_source: access.key_source, state: state.clone(), source, owner };
     let response = match tool_services::mcp_dispatch(&payload, kind, &context).await {
         Some(response) => json_response(StatusCode::OK, response),
@@ -300,24 +333,37 @@ async fn mcp_post(state: &ServerState, headers: HeaderMap, body: Bytes, kind: Mc
 }
 
 /// POST /mcp/web-search
-pub async fn mcp_web_search(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    mcp_post(&state, headers, body, McpServerKind::WebSearch).await
+pub async fn mcp_web_search(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
+    mcp_post(&state, headers, &extensions, body, McpServerKind::WebSearch).await
 }
 
 /// POST /mcp/vision
-pub async fn mcp_vision(State(state): State<ServerState>, headers: HeaderMap, body: Bytes) -> Response {
-    mcp_post(&state, headers, body, McpServerKind::Vision).await
+pub async fn mcp_vision(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+    body: Bytes,
+) -> Response {
+    mcp_post(&state, headers, &extensions, body, McpServerKind::Vision).await
 }
 
 pub async fn mcp_image_generation(
     State(state): State<ServerState>,
     headers: HeaderMap,
+    extensions: Extensions,
     request: axum::extract::Request,
 ) -> Response {
     if let Err(error) = super::tool_images::validate_origin(&headers) {
         return error.payload_response();
     }
-    if model_access::authenticate(&headers, "image-generation").is_err() {
+    let img_auth = model_access::authenticate(&headers, "image-generation");
+    crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &img_auth);
+    if img_auth.is_err() {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if crate::server::config::current().privacy_settings().settings.enabled {
@@ -334,7 +380,7 @@ pub async fn mcp_image_generation(
     if serde_json::from_slice::<Value>(&body).is_ok_and(|value| value.is_array()) {
         return crate::server::errors::GatewayError::bad_request("图片 MCP 不接受批量提交，请逐个提交任务").payload_response();
     }
-    mcp_post(&state, headers, body, McpServerKind::ImageGeneration).await
+    mcp_post(&state, headers, &extensions, body, McpServerKind::ImageGeneration).await
 }
 
 /// 非 POST 方法：按规范用 405 明确告知（本类服务不提供服务端主动推流）
@@ -360,35 +406,70 @@ pub fn status_for(code: SearchErrorCode) -> u16 {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use std::net::{IpAddr, SocketAddr};
+
+    fn base_url_with(
+        headers: &HeaderMap,
+        peer: Option<SocketAddr>,
+        native_tls: bool,
+        port: u16,
+        trusted: &crate::server::trusted_proxies::TrustedProxies,
+    ) -> String {
+        let host = headers
+            .get(header::HOST)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("127.0.0.1:{port}"));
+        let scheme = crate::server::trusted_proxies::resolve_request_scheme_with(
+            peer, headers, native_tls, trusted,
+        );
+        format!("{scheme}://{host}")
+    }
 
     #[test]
     fn base_url_preserves_reverse_proxy_host_without_injecting_gateway_port() {
+        let (trusted, _) = crate::server::trusted_proxies::TrustedProxies::parse("127.0.0.1/32");
+        let proxy_peer = Some(SocketAddr::new("127.0.0.1".parse::<IpAddr>().unwrap(), 54321));
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("api.example.com"));
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
-        assert_eq!(base_url(&headers, 3065), "https://api.example.com");
+        assert_eq!(base_url_with(&headers, proxy_peer, false, 3065, &trusted), "https://api.example.com");
 
         headers.insert("x-forwarded-proto", HeaderValue::from_static("HTTPS, http"));
-        assert_eq!(base_url(&headers, 3065), "https://api.example.com");
+        assert_eq!(base_url_with(&headers, proxy_peer, false, 3065, &trusted), "https://api.example.com");
 
         headers.insert(header::HOST, HeaderValue::from_static("api.example.com:8443"));
-        assert_eq!(base_url(&headers, 3065), "https://api.example.com:8443");
+        assert_eq!(base_url_with(&headers, proxy_peer, false, 3065, &trusted), "https://api.example.com:8443");
+
+        // 不可信对端伪造 x-forwarded-proto 时应忽略并保持 http
+        let untrusted_peer = Some(SocketAddr::new("203.0.113.5".parse::<IpAddr>().unwrap(), 54321));
+        assert_eq!(base_url_with(&headers, untrusted_peer, false, 3065, &trusted), "http://api.example.com:8443");
+
+        // 原生 TLS 标记恒为 https
+        let mut native_headers = HeaderMap::new();
+        native_headers.insert(header::HOST, HeaderValue::from_static("api.example.com:8443"));
+        let mut ext = Extensions::new();
+        ext.insert(crate::server::tls::NativeTlsConnection);
+        assert_eq!(base_url(&native_headers, &ext, 3065), "https://api.example.com:8443");
     }
 
     #[test]
     fn base_url_preserves_direct_host_and_falls_back_when_missing() {
         let mut headers = HeaderMap::new();
+        let ext = Extensions::new();
         headers.insert(header::HOST, HeaderValue::from_static("192.168.1.10:3065"));
-        assert_eq!(base_url(&headers, 3065), "http://192.168.1.10:3065");
+        assert_eq!(base_url(&headers, &ext, 3065), "http://192.168.1.10:3065");
 
         headers.insert(header::HOST, HeaderValue::from_static("[::1]:3065"));
-        assert_eq!(base_url(&headers, 3065), "http://[::1]:3065");
+        assert_eq!(base_url(&headers, &ext, 3065), "http://[::1]:3065");
 
         let empty = HeaderMap::new();
-        assert_eq!(base_url(&empty, 3065), "http://127.0.0.1:3065");
+        assert_eq!(base_url(&empty, &ext, 3065), "http://127.0.0.1:3065");
 
         let mut blank = HeaderMap::new();
         blank.insert(header::HOST, HeaderValue::from_static("   "));
-        assert_eq!(base_url(&blank, 3065), "http://127.0.0.1:3065");
+        assert_eq!(base_url(&blank, &ext, 3065), "http://127.0.0.1:3065");
     }
 }

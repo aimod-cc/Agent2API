@@ -40,6 +40,9 @@ const NON_CHAT_PROTOCOLS = new Set([
   'rerank',
   'decisions',
   'systemone',
+  'tts',
+  'gemini_tts',
+  'transcription',
 ])
 
 export function resolvedModelProtocol(model: ManageModel): string {
@@ -55,6 +58,7 @@ export function resolvedModelProtocol(model: ManageModel): string {
       const caps = imageCapabilitiesOf(model)
       return caps.supportsEdit && !caps.supportsGen ? 'images_edits' : 'images_generations'
     }
+    if (customProto === 'gemini_tts') return 'tts'
     return customProto
   }
 
@@ -67,6 +71,12 @@ export function resolvedModelProtocol(model: ManageModel): string {
   }
   if (model.kind === 'rerank' || model.supports_rerank === true || model.effectiveProtocol === 'rerank') {
     return 'rerank'
+  }
+  if (model.kind === 'speech' || model.effectiveProtocol === 'tts' || model.effectiveProtocol === 'gemini_tts') {
+    return 'tts'
+  }
+  if (model.kind === 'transcription' || model.effectiveProtocol === 'transcription') {
+    return 'transcription'
   }
   if (model.effectiveProtocol === 'systemone') return 'systemone'
   if (model.kind === 'decision' || model.supports_decisions === true || model.effectiveProtocol === 'decisions') {
@@ -86,6 +96,8 @@ export function isNonChatModel(model: ManageModel): boolean {
     || model.supports_rerank === true
     || model.kind === 'decision'
     || model.supports_decisions === true
+    || model.kind === 'speech'
+    || model.kind === 'transcription'
   ) {
     return true
   }

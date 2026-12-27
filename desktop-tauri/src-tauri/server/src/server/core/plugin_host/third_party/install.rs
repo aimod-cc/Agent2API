@@ -216,6 +216,13 @@ fn resolve_catalog_download_spec(
             .unwrap_or(default_error)
             .to_string());
     }
+    if entry["hostCompatible"] == false || entry["upgradeAppRequired"] == true {
+        return Err(entry["compatibilityReason"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .unwrap_or("当前软件版本过低，请先升级主程序后再安装")
+            .to_string());
+    }
     let category = entry["category"].as_str().unwrap_or("agent").to_string();
     let target_name = if category == "scheduled_task" {
         task_types::TASK_SCRIPT_TARGET

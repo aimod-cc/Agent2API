@@ -437,8 +437,8 @@ export function KeyModal({
     }
     if (!editingId) {
       const trimmedKey = keyValue.trim()
-      if (trimmedKey && trimmedKey.length < 8) {
-        setError(t('Key 至少需要 8 个字符'))
+      if (trimmedKey && trimmedKey.length < 16) {
+        setError(t('Key 至少需要 16 个字符'))
         return
       }
     }
@@ -560,7 +560,7 @@ export function KeyModal({
                       id='key-value'
                       type='text'
                       className='font-mono text-[12px]'
-                      placeholder={t('留空自动生成；手填至少 8 个字符')}
+                      placeholder={t('留空自动生成；手填至少 16 个字符')}
                       autoComplete='off'
                       spellCheck={false}
                       value={keyValue}

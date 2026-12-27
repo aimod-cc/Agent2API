@@ -1152,5 +1152,6 @@
   "（订阅池，模型名带 cline-pass/ 前缀，需要账号有对应订阅）。": " (구독 풀, 모델 이름에 cline-pass/ 접두사 포함, 계정에 해당 구독이 있어야 합니다).",
   "，下一次最快 {minutes} 分钟后": ", 다음 시도는 최소 {minutes}분 후",
   "，已写入 {count} 个模型": ", 모델 {count}개 저장됨",
-  "，并从 {n} 把 Key 的可用提供商里移除": ", Key {n}개의 사용 가능한 제공자 목록에서 이 제공자를 제거했습니다"
+  "，并从 {n} 把 Key 的可用提供商里移除": ", Key {n}개의 사용 가능한 제공자 목록에서 이 제공자를 제거했습니다",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "OpenAI 호환 주소는 /v1까지만 입력(/chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone, /audio/speech, /audio/transcriptions 불필요)"
 }

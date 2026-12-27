@@ -80,6 +80,14 @@ fn manifest(provider: &str) -> Vec<Value> {
                     if let Some(map) = enriched.as_object_mut() {
                         map.insert("kind".into(), Value::String("decision".into()));
                     }
+                } else if custom_providers::is_speech_protocol(&effective) {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("speech".into()));
+                    }
+                } else if custom_providers::is_transcription_protocol(&effective) {
+                    if let Some(map) = enriched.as_object_mut() {
+                        map.insert("kind".into(), Value::String("transcription".into()));
+                    }
                 }
                 enriched
             })
@@ -110,6 +118,8 @@ pub fn choices(store: &AccountStore) -> Vec<Value> {
             if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) { continue; }
             if providers::images::model_is_image(&item)
                 || providers::embeddings::model_is_embedding(&item)
+                || providers::speech::model_is_speech(&item)
+                || providers::transcription::model_is_transcription(&item)
                 || providers::rerank::model_is_rerank(&item)
                 || providers::decisions::model_is_decision(&item)
             {

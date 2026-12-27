@@ -18,8 +18,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::server::core::plugin_host::wasm::manifest::{
+    check_min_app_version_for, normalize_min_app_version, HostCompatibility,
+};
 use crate::server::core::plugin_host::{PackInstallSource, OFFICIAL_PUBKEYS};
-use crate::server::core::update::compare_versions;
+use crate::server::core::update::{compare_versions, CURRENT_VERSION};
 use crate::server::logging;
 
 pub const COLLECTOR_TARGET: &str = "wasm32-unknown-unknown";
@@ -90,6 +93,9 @@ pub struct CollectorPackManifest {
     pub icons: Option<String>,
     #[serde(default)]
     pub homepage: Option<String>,
+    /// 该采集包要求的最低主程序语义化版本（可选；兼容 `min_app_version`）。
+    #[serde(default, alias = "min_app_version")]
+    pub min_app_version: Option<String>,
     #[serde(default)]
     pub signature: Option<CollectorSignature>,
 }
@@ -569,27 +575,137 @@ fn validate_allowed_roots(roots: &[AllowedRootSpec]) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_COLLECTOR_REQUIRES_ENTRIES: usize = 256;
+
+/// 按当前主程序版本与只读采集能力集合做兼容性预检。
+/// - `collector.*` 未知能力引导升级主程序；
+/// - 任何非 `collector.*` 的能力（如 `http.v1`、`websocket.v1` 等联网或提供商能力）仍严词拒绝。
+pub fn check_collector_host_compatibility(
+    protocol: Option<u32>,
+    abi: Option<u32>,
+    requires: &[String],
+    min_app_version: Option<&str>,
+) -> HostCompatibility {
+    check_collector_host_compatibility_for_version(
+        CURRENT_VERSION,
+        protocol,
+        abi,
+        requires,
+        min_app_version,
+    )
+}
+
+pub(crate) fn check_collector_host_compatibility_for_version(
+    current_version: &str,
+    protocol: Option<u32>,
+    abi: Option<u32>,
+    requires: &[String],
+    min_app_version: Option<&str>,
+) -> HostCompatibility {
+    let normalized_min = normalize_min_app_version(min_app_version);
+    if let Some(proto_ver) = protocol {
+        if proto_ver > COLLECTOR_PROTOCOL {
+            return HostCompatibility::fail(
+                true,
+                Vec::new(),
+                normalized_min,
+                format!(
+                    "当前软件版本过低，该采集插件要求协议版本 {proto_ver}（当前支持 {COLLECTOR_PROTOCOL}），请先升级主程序"
+                ),
+            );
+        }
+        if proto_ver < COLLECTOR_PROTOCOL {
+            return HostCompatibility::fail(
+                false,
+                Vec::new(),
+                normalized_min,
+                format!(
+                    "当前采集插件版本过旧，要求协议版本 {proto_ver}（当前支持 {COLLECTOR_PROTOCOL}），请更新插件到最新版本"
+                ),
+            );
+        }
+    }
+    if let Err(reason) = check_min_app_version_for(current_version, min_app_version) {
+        return HostCompatibility::fail(true, Vec::new(), normalized_min, reason);
+    }
+    if let Some(declared_abi) = abi {
+        if declared_abi > COLLECTOR_ABI {
+            return HostCompatibility::fail(
+                true,
+                Vec::new(),
+                normalized_min,
+                format!(
+                    "当前软件版本过低，该采集插件需要 ABI {declared_abi}（当前支持 {COLLECTOR_ABI}），请先升级主程序"
+                ),
+            );
+        }
+        if declared_abi < COLLECTOR_ABI {
+            return HostCompatibility::fail(
+                false,
+                Vec::new(),
+                normalized_min,
+                format!(
+                    "当前采集插件版本过旧，需要 ABI {declared_abi}（当前支持 {COLLECTOR_ABI}），请更新插件到最新版本"
+                ),
+            );
+        }
+    }
+    if requires.len() > MAX_COLLECTOR_REQUIRES_ENTRIES {
+        return HostCompatibility::fail(
+            false,
+            Vec::new(),
+            normalized_min,
+            "采集插件能力声明过多".to_string(),
+        );
+    }
+    let mut missing_collector_caps = Vec::new();
+    for cap in requires {
+        if COLLECTOR_CAPABILITIES.contains(&cap.as_str()) {
+            continue;
+        }
+        if cap.starts_with("collector.") {
+            if !missing_collector_caps.contains(cap) {
+                missing_collector_caps.push(cap.clone());
+            }
+        } else {
+            return HostCompatibility::fail(
+                false,
+                Vec::new(),
+                normalized_min,
+                format!(
+                    "本机采集插件不允许申请能力「{cap}」（采集插件严格断网、仅支持受控只读能力）"
+                ),
+            );
+        }
+    }
+    if !missing_collector_caps.is_empty() {
+        let joined = missing_collector_caps
+            .iter()
+            .take(8)
+            .map(|s| s.chars().filter(|c| !c.is_control()).take(80).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("、");
+        return HostCompatibility::fail(
+            true,
+            missing_collector_caps,
+            normalized_min,
+            format!("当前软件版本过低，不支持该采集插件所需能力（{joined}），请先升级主程序"),
+        );
+    }
+    HostCompatibility::ok(normalized_min)
+}
+
 fn validate_wasm_manifest(wasm: &CollectorWasmManifest) -> Result<(), String> {
-    if wasm.abi != COLLECTOR_ABI {
-        return Err(format!(
-            "采集插件需要 ABI {}，当前主程序仅支持 ABI {}",
-            wasm.abi, COLLECTOR_ABI
-        ));
+    let compat = check_collector_host_compatibility(None, Some(wasm.abi), &wasm.requires, None);
+    if !compat.compatible {
+        return Err(compat.reason.unwrap_or_else(|| "采集插件与当前主程序不兼容".into()));
     }
     if !(MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&wasm.memory_mib) {
         return Err(format!(
             "采集插件内存上限必须在 {MIN_MEMORY_MIB}–{MAX_MEMORY_MIB} MiB 之间"
         ));
     }
-    let mut seen = HashSet::new();
-    for cap in &wasm.requires {
-        if !COLLECTOR_CAPABILITIES.contains(&cap.as_str()) {
-            return Err(format!(
-                "本机采集插件不允许申请能力「{cap}」（采集插件严格断网、仅支持受控只读能力）"
-            ));
-        }
-        seen.insert(cap.as_str());
-    }
+    let seen: HashSet<&str> = wasm.requires.iter().map(String::as_str).collect();
     if !seen.contains("collector.fs.v1") && !seen.contains("collector.sqlite.v1") {
         return Err("采集插件至少需要声明 collector.fs.v1 或 collector.sqlite.v1".into());
     }
@@ -668,11 +784,14 @@ pub fn prepare_zip_bytes(
         if manifest.category != COLLECTOR_CATEGORY {
             return Err("pack.json 的 category 必须为 local_collector".into());
         }
-        if manifest.protocol != COLLECTOR_PROTOCOL {
-            return Err(format!(
-                "插件协议版本（{}）与当前主程序（{COLLECTOR_PROTOCOL}）不兼容",
-                manifest.protocol
-            ));
+        let pack_compat = check_collector_host_compatibility(
+            Some(manifest.protocol),
+            None,
+            &[],
+            manifest.min_app_version.as_deref(),
+        );
+        if !pack_compat.compatible {
+            return Err(pack_compat.reason.unwrap_or_else(|| "采集插件与当前主程序不兼容".into()));
         }
         if !is_valid_slug(&manifest.id) {
             return Err("插件包 id 只能包含小写字母、数字和短横线".into());
@@ -712,6 +831,35 @@ pub fn prepare_zip_bytes(
             .map_err(|_| "本机采集插件缺少 wasm.json 权限清单".to_string())?;
         if wasm_json_bytes.len() > 32 * 1024 {
             return Err("wasm.json 权限清单超过 32 KiB 上限".into());
+        }
+        // 安装校验前先解析顶层对象核对 ABI 与能力（未知 collector.* 引导升级主程序，联网能力严词拒绝）。
+        let raw_wasm: Value = serde_json::from_slice(&wasm_json_bytes)
+            .map_err(|err| format!("wasm.json 格式无效：{err}"))?;
+        let wasm_obj = raw_wasm
+            .as_object()
+            .ok_or_else(|| "wasm.json 顶层必须是 JSON 对象".to_string())?;
+        let pre_abi = wasm_obj
+            .get("abi")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok());
+        let pre_requires: Vec<String> = wasm_obj
+            .get("requires")
+            .and_then(Value::as_array)
+            .filter(|arr| arr.iter().all(Value::is_string))
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pre_compat = check_collector_host_compatibility(
+            Some(manifest.protocol),
+            pre_abi,
+            &pre_requires,
+            manifest.min_app_version.as_deref(),
+        );
+        if !pre_compat.compatible {
+            return Err(pre_compat.reason.unwrap_or_else(|| "采集插件与当前主程序不兼容".into()));
         }
         let wasm_manifest: CollectorWasmManifest = serde_json::from_slice(&wasm_json_bytes)
             .map_err(|err| format!("wasm.json 格式无效：{err}"))?;
@@ -1053,4 +1201,98 @@ pub fn uninstall_pack(pack_id: &str) -> Result<InstalledCollectorPack, String> {
     }
     super::notify_settings_changed();
     Ok(removed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collector_compat_checks_min_app_version_and_abi() {
+        let too_old = check_collector_host_compatibility_for_version(
+            "3.7.6",
+            Some(1),
+            Some(1),
+            &["collector.fs.v1".into()],
+            Some("3.8.0"),
+        );
+        assert!(!too_old.compatible);
+        assert!(too_old.upgrade_app_required);
+        assert!(too_old.reason.as_deref().unwrap_or("").contains("请先升级主程序"));
+
+        let abi_hi = check_collector_host_compatibility_for_version(
+            "3.7.6",
+            Some(1),
+            Some(2),
+            &["collector.fs.v1".into()],
+            None,
+        );
+        assert!(!abi_hi.compatible);
+        assert!(abi_hi.upgrade_app_required);
+
+        let abi_lo = check_collector_host_compatibility_for_version(
+            "3.7.6",
+            Some(1),
+            Some(0),
+            &["collector.fs.v1".into()],
+            None,
+        );
+        assert!(!abi_lo.compatible);
+        assert!(!abi_lo.upgrade_app_required);
+    }
+
+    #[test]
+    fn collector_compat_guides_upgrade_for_unknown_collector_cap_and_rejects_network_cap() {
+        let future_collector = check_collector_host_compatibility_for_version(
+            "3.7.6",
+            Some(1),
+            Some(1),
+            &["collector.fs.v1".into(), "collector.git.v1".into()],
+            None,
+        );
+        assert!(!future_collector.compatible);
+        assert!(future_collector.upgrade_app_required);
+        assert_eq!(future_collector.missing_capabilities, vec!["collector.git.v1".to_string()]);
+        assert!(future_collector.reason.as_deref().unwrap_or("").contains("请先升级主程序"));
+
+        let network = check_collector_host_compatibility_for_version(
+            "3.7.6",
+            Some(1),
+            Some(1),
+            &["collector.fs.v1".into(), "http.v1".into()],
+            None,
+        );
+        assert!(!network.compatible);
+        assert!(!network.upgrade_app_required);
+        assert!(network.reason.as_deref().unwrap_or("").contains("不允许申请能力"));
+    }
+
+    #[test]
+    fn collector_pack_manifest_accepts_min_app_version_aliases() {
+        let camel: CollectorPackManifest = serde_json::from_value(json!({
+            "id": "demo-col",
+            "name": "Demo",
+            "version": "1.0.0",
+            "category": "local_collector",
+            "protocol": 1,
+            "minAppVersion": "3.8.0",
+            "collector": { "id": "demo", "name": "Demo" },
+            "entry": { "wasm32-unknown-unknown": "demo.wasm" }
+        }))
+        .expect("camelCase");
+        assert_eq!(camel.min_app_version.as_deref(), Some("3.8.0"));
+
+        let snake: CollectorPackManifest = serde_json::from_value(json!({
+            "id": "demo-col",
+            "name": "Demo",
+            "version": "1.0.0",
+            "category": "local_collector",
+            "protocol": 1,
+            "min_app_version": "3.9.0",
+            "collector": { "id": "demo", "name": "Demo" },
+            "entry": { "wasm32-unknown-unknown": "demo.wasm" }
+        }))
+        .expect("snake_case");
+        assert_eq!(snake.min_app_version.as_deref(), Some("3.9.0"));
+    }
 }

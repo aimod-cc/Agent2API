@@ -66,6 +66,7 @@ const PROTOCOL_SHORT: Record<string, string> = {
   decisions: 'Decisions',
   systemone: 'System One',
   tts: 'Speech (/audio/speech)',
+  transcription: 'Transcription (/audio/transcriptions)',
 }
 
 const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = [
@@ -132,7 +133,9 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage 
   const isEmbedding = result?.protocol === 'embeddings'
   const isRerank = result?.protocol === 'rerank'
   const isDecision = result?.protocol === 'decisions' || result?.protocol === 'systemone'
-  const isNonChat = isImageResult || isEmbedding || isRerank || isDecision
+  const isTts = result?.protocol === 'tts'
+  const isTranscription = result?.protocol === 'transcription'
+  const isNonChat = isImageResult || isEmbedding || isRerank || isDecision || isTts || isTranscription
   return (
     <div className='rounded-md border border-border bg-surface-2'>
       {head(<Badge shape='tag' variant='success' className='flex-none'>{Number(result?.status) || 200}</Badge>,
@@ -144,7 +147,17 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage 
           <span className='flex-none'>
             {isImageResult
               ? (isImageEdit ? t('编辑结果') : t('生成结果'))
-              : isEmbedding ? t('嵌入结果') : isRerank ? t('重排结果') : isDecision ? t('决策结果') : t('回复')}
+              : isEmbedding
+                ? t('嵌入结果')
+                : isRerank
+                  ? t('重排结果')
+                  : isDecision
+                    ? t('决策结果')
+                    : isTts
+                      ? t('语音结果')
+                      : isTranscription
+                        ? t('转写结果')
+                        : t('回复')}
           </span>
           {meta ? <span className='min-w-0 truncate' title={meta}>{meta}</span> : null}
           {!images.length ? (

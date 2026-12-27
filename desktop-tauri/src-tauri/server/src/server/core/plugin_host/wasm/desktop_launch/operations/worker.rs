@@ -3,7 +3,7 @@ use std::sync::Arc;
 use futures::FutureExt;
 use super::{LaunchMode, Operation};
 use crate::server::core::plugin_host::wasm::desktop_launch::{
-    binding::Call, declaration::{self, CredentialPlan}, Secret, storage::{self, Edit, Journal},
+    binding::Call, declaration::{self, CredentialPlan}, isolated, Secret, storage::{self, Edit, Journal},
     windows::{self, HotSwitchRespawn},
 };
 
@@ -24,6 +24,9 @@ pub(super) async fn run(operation: Arc<Operation>) {
 async fn execute(operation: Arc<Operation>) -> Result<(), String> {
     if operation.mode == LaunchMode::RestartOnly {
         return execute_restart_only(operation).await;
+    }
+    if operation.mode == LaunchMode::IsolatedInstance {
+        return execute_isolated(operation).await;
     }
     operation.check()?;
     operation.binding.origin()?.check(operation.binding.origin()?.initial())?;
@@ -49,6 +52,96 @@ async fn execute_restart_only(operation: Arc<Operation>) -> Result<(), String> {
     operation.check_proxy()?;
     let runner = operation.clone();
     tokio::task::spawn_blocking(move || restart_only(runner)).await.map_err(|_| "客户端启动结果未确认")?
+}
+
+async fn execute_isolated(operation: Arc<Operation>) -> Result<(), String> {
+    operation.check()?;
+    operation.binding.origin()?.check(operation.binding.origin()?.initial())?;
+    operation.check_proxy()?;
+    // 独立窗口不触碰主窗口凭据资源，不传入主窗口 targets，只让插件刷新并生成账号凭证方案。
+    let call = Call::new(&operation.binding, operation.manager.clone(), Some(operation.executable.clone()), None)
+        .with_cancel(operation.cancel.clone());
+    let result = Secret(operation.binding.invoke(call, declaration::PREPARE).await?);
+    let plan: CredentialPlan = serde_json::from_value(result.0.clone()).map_err(|_| "插件本机凭证准备格式无效")?;
+    if plan.client != operation.binding.client.id {
+        return Err("插件准备了另一客户端的凭证，未写入".into());
+    }
+    operation.check()?;
+    let accepted = operation.binding.origin()?.accept(&plan.expect)?;
+    *operation.expected.lock().map_err(|_| "本机启动账号状态不可用")? = Some(Secret(accepted.0.clone()));
+    let runner = operation.clone();
+    tokio::task::spawn_blocking(move || commit_isolated(runner, plan, accepted))
+        .await
+        .map_err(|_| "独立窗口启动结果未确认")?
+}
+
+fn commit_isolated(operation: Arc<Operation>, plan: CredentialPlan, accepted: Secret) -> Result<(), String> {
+    let profile = operation.isolated.clone().ok_or("缺少独立窗口隔离配置")?;
+    let _lock = super::super::lock::isolated_lock(&profile.root)?;
+    operation.check()?;
+    operation.binding.origin()?.check(&accepted)?;
+    operation.check_proxy()?;
+    let running = windows::running_isolated(&operation.executable, &profile.user_data_dir)?;
+    if running && !operation.initial_running {
+        return Err("该账号的独立窗口在准备后已启动，请重新确认".into());
+    }
+    if running && !operation.restart {
+        return Err("该账号的独立窗口在准备后已启动，请重新确认重启".into());
+    }
+    {
+        let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.client_running = running;
+        state.phase = if running { "closing" } else { "writing" };
+    }
+    if running {
+        windows::close_isolated(&operation.executable, &profile.user_data_dir)?;
+        operation.state.lock().map_err(|_| "本机启动状态不可用")?.client_running = false;
+        operation.check()?;
+        operation.binding.origin()?.check(&accepted)?;
+        if windows::running_isolated(&operation.executable, &profile.user_data_dir)? {
+            return Err("该账号的独立窗口尚未完全关闭，未写入凭证".into());
+        }
+    }
+    operation.state.lock().map_err(|_| "本机启动状态不可用")?.phase = "writing";
+    isolated::ensure_shared_config_junction(&profile)?;
+    isolated::write_isolated_credentials(
+        &profile,
+        &plan,
+        &operation.binding.provider,
+        &operation.binding.client,
+        &operation.binding.account,
+        &operation.executable,
+    )?;
+    {
+        let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.committed = true;
+        state.phase = "starting";
+    }
+    operation.check()?;
+    operation.binding.origin()?.check(&accepted)?;
+    operation.check_proxy()?;
+    let args = isolated::sanitized_launch_args(&profile, &operation.launch_args);
+    let env = isolated::launch_env(&profile);
+    windows::start_isolated(
+        &operation.executable,
+        &profile.user_data_dir,
+        operation.proxy.resolved.as_ref(),
+        &args,
+        &env,
+    )?;
+    {
+        let mut state = operation.state.lock().map_err(|_| "本机启动状态不可用")?;
+        state.started = true;
+        state.client_running = true;
+    }
+    let message = match (running, operation.proxy.resolved.is_some()) {
+        (true, true) => "已使用账号代理重启独立窗口",
+        (true, false) => "已重启该账号的独立窗口",
+        (false, true) => "已使用账号代理在新独立窗口中启动客户端",
+        (false, false) => "已在新独立窗口中启动客户端",
+    };
+    operation.finish("started", message, false);
+    Ok(())
 }
 
 fn restart_only(operation: Arc<Operation>) -> Result<(), String> {

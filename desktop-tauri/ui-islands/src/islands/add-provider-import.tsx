@@ -125,6 +125,7 @@ function protocolLabel(protocol?: string): string {
   if (protocol === 'images_edits') return 'Images Edit'
   if (protocol === 'tts') return 'Speech'
   if (protocol === 'gemini_tts') return 'Gemini Speech'
+  if (protocol === 'transcription') return 'Transcription'
   if (protocol === 'embeddings') return 'Embeddings'
   if (protocol === 'rerank') return 'Rerank'
   if (protocol === 'decisions') return 'Decisions'

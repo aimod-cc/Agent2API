@@ -35,7 +35,7 @@ mod status;
 pub(super) use lifecycle::Record;
 pub(super) use runtime_slot::ExecutorSlot;
 pub(super) use status::{EndReason, NotSentReason};
-mod strict_json;
+pub(super) mod strict_json;
 pub(super) mod types;
 
 pub(crate) fn account_concurrency_limit(provider: &str) -> Option<u64> {

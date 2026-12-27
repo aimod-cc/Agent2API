@@ -864,4 +864,74 @@ mod tests {
             assert!(decision.context_length_exceeded, "should recognize: {msg}");
         }
     }
+
+    #[test]
+    fn account_request_invalid_deprioritizes_account_and_switches_while_bad_params_hard_stops() {
+        let snapshot = ErrorPolicySnapshot::default();
+        let declared = DeclaredErrorPolicy {
+            classifications: vec![PluginErrorClassification {
+                kind: ErrorKind::BadRequest,
+                statuses: vec![400, 413, 422],
+                codes: vec!["11115".into()],
+                scope: None,
+                hard_stop: false,
+            }],
+            ..DeclaredErrorPolicy::default()
+        };
+
+        let acct_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "WorkBuddy 国内版请求头不合规或超出上限，请检查自定义请求头及插件版本".into(),
+            upstream_code: None,
+        };
+        let acct_body = json!({
+            "code": "account_request_invalid",
+            "message": "WorkBuddy 国内版请求头不合规或超出上限，请检查自定义请求头及插件版本"
+        });
+        let acct_decision = decide_with_declared(
+            &snapshot,
+            &declared,
+            "workbuddy",
+            "deepseek-v4.1-flash",
+            &acct_class,
+            400,
+            &acct_body,
+            true,
+            false,
+        );
+        assert!(!acct_decision.hard_stop);
+        assert!(!acct_decision.retries());
+        assert!(acct_decision.switches());
+        assert!(!acct_decision.skips_provider());
+        assert!(acct_decision.deprioritizes());
+        assert_eq!(acct_decision.scope, CooldownScope::Account);
+        assert_eq!(
+            acct_decision.action,
+            crate::server::config::error_policy::ErrorAction::SwitchAccount
+        );
+
+        let body_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "WorkBuddy 国内版请求缺少对话消息，请检查客户端发送的内容".into(),
+            upstream_code: None,
+        };
+        let body_err = json!({
+            "code": "bad_params",
+            "message": "WorkBuddy 国内版请求缺少对话消息，请检查客户端发送的内容"
+        });
+        let body_decision = decide_with_declared(
+            &snapshot,
+            &declared,
+            "workbuddy",
+            "deepseek-v4.1-flash",
+            &body_class,
+            400,
+            &body_err,
+            true,
+            false,
+        );
+        assert!(body_decision.hard_stop);
+        assert!(!body_decision.switches());
+        assert!(!body_decision.deprioritizes());
+    }
 }

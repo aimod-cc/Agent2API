@@ -71,6 +71,9 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
   const [error, setError] = React.useState('')
   const [maxFailuresInput, setMaxFailuresInput] = React.useState('5')
   const [banMinutesInput, setBanMinutesInput] = React.useState('5')
+  const [gwMaxFailuresInput, setGwMaxFailuresInput] = React.useState('20')
+  const [gwWindowSecondsInput, setGwWindowSecondsInput] = React.useState('300')
+  const [gwBanMinutesInput, setGwBanMinutesInput] = React.useState('15')
   const [manualIp, setManualIp] = React.useState('')
   const [manualDuration, setManualDuration] = React.useState('60')
   const [manualReason, setManualReason] = React.useState('')
@@ -84,6 +87,9 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
     setData(snap)
     setMaxFailuresInput(String(snap.settings.maxFailures))
     setBanMinutesInput(String(snap.settings.banMinutes))
+    setGwMaxFailuresInput(String(snap.settings.gatewayMaxFailures ?? 20))
+    setGwWindowSecondsInput(String(snap.settings.gatewayWindowSeconds ?? 300))
+    setGwBanMinutesInput(String(snap.settings.gatewayBanMinutes ?? 15))
   }, [])
 
   const load = React.useCallback(async () => {
@@ -142,6 +148,30 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
       return
     }
     await saveSettings({ maxFailures: parsedMax, banMinutes: parsedMinutes })
+  }
+
+  async function handleSaveGatewayThresholds(event: React.FormEvent): Promise<void> {
+    event.preventDefault()
+    const parsedMax = Number.parseInt(gwMaxFailuresInput.trim(), 10)
+    const parsedWindow = Number.parseInt(gwWindowSecondsInput.trim(), 10)
+    const parsedMinutes = Number.parseInt(gwBanMinutesInput.trim(), 10)
+    if (!Number.isFinite(parsedMax) || parsedMax < 3 || parsedMax > 500) {
+      setError(t('网关认证失败阈值需在 3 到 500 次之间'))
+      return
+    }
+    if (!Number.isFinite(parsedWindow) || parsedWindow < 60 || parsedWindow > 3600) {
+      setError(t('网关统计窗口需在 60 到 3600 秒之间'))
+      return
+    }
+    if (!Number.isFinite(parsedMinutes) || parsedMinutes < 1 || parsedMinutes > 10080) {
+      setError(t('网关封禁时长需在 1 到 10080 分钟之间'))
+      return
+    }
+    await saveSettings({
+      gatewayMaxFailures: parsedMax,
+      gatewayWindowSeconds: parsedWindow,
+      gatewayBanMinutes: parsedMinutes,
+    })
   }
 
   async function handleManualBan(event: React.FormEvent): Promise<void> {
@@ -223,6 +253,14 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
   const step3 = Math.min(baseMin * 9, capMin)
   const thresholdsDirty = settings
     ? (maxFailuresInput.trim() !== String(settings.maxFailures) || banMinutesInput.trim() !== String(settings.banMinutes))
+    : false
+  const gwEnabled = settings?.gatewayAuthEnabled !== false
+  const gwDirty = settings
+    ? (
+      gwMaxFailuresInput.trim() !== String(settings.gatewayMaxFailures ?? 20)
+      || gwWindowSecondsInput.trim() !== String(settings.gatewayWindowSeconds ?? 300)
+      || gwBanMinutesInput.trim() !== String(settings.gatewayBanMinutes ?? 15)
+    )
     : false
   const scope: IpBanScope = settings?.scope === 'all' ? 'all' : 'panel'
   const scopeLabel = scope === 'all'
@@ -389,6 +427,82 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
           </FieldDescription>
         </Field>
 
+        <div className='flex flex-col gap-3 border-t border-hairline pt-3'>
+          <ItemGroup className='overflow-hidden rounded-md border border-border bg-surface'>
+            <Item className='rounded-none px-3.5 py-2.5'>
+              <ItemContent>
+                <label htmlFor={`${prefix}-gw-enabled`} className='block cursor-pointer'>
+                  <ItemTitle>{t('网关 API 防爆破（401 自动封禁）')}</ItemTitle>
+                  <ItemDescription>
+                    {t('仅统计缺少或无效 API Key 导致的 401 响应（不计入 403/429）；触发后即使拦截范围仅限管理面板也会拦截该 IP 的网关访问')}
+                  </ItemDescription>
+                </label>
+              </ItemContent>
+              <ItemActions>
+                <Switch
+                  id={`${prefix}-gw-enabled`}
+                  checked={gwEnabled}
+                  disabled={locked}
+                  onCheckedChange={value => void saveSettings({ gatewayAuthEnabled: value })}
+                />
+              </ItemActions>
+            </Item>
+          </ItemGroup>
+
+          <form
+            className='grid grid-cols-1 gap-3 sm:grid-cols-4 sm:items-end'
+            onSubmit={event => { void handleSaveGatewayThresholds(event) }}
+          >
+            <Field>
+              <FieldLabel htmlFor={`${prefix}-gw-max`} className='text-[12.5px] font-medium text-foreground'>
+                {t('401 失败阈值（次）')}
+              </FieldLabel>
+              <Input
+                id={`${prefix}-gw-max`}
+                type='number'
+                min={3}
+                max={500}
+                value={gwMaxFailuresInput}
+                disabled={locked || !gwEnabled}
+                onChange={event => setGwMaxFailuresInput(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${prefix}-gw-window`} className='text-[12.5px] font-medium text-foreground'>
+                {t('统计窗口（秒）')}
+              </FieldLabel>
+              <Input
+                id={`${prefix}-gw-window`}
+                type='number'
+                min={60}
+                max={3600}
+                value={gwWindowSecondsInput}
+                disabled={locked || !gwEnabled}
+                onChange={event => setGwWindowSecondsInput(event.target.value)}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor={`${prefix}-gw-ban`} className='text-[12.5px] font-medium text-foreground'>
+                {t('封禁时长（分钟）')}
+              </FieldLabel>
+              <Input
+                id={`${prefix}-gw-ban`}
+                type='number'
+                min={1}
+                max={10080}
+                value={gwBanMinutesInput}
+                disabled={locked || !gwEnabled}
+                onChange={event => setGwBanMinutesInput(event.target.value)}
+              />
+            </Field>
+            <div className='flex items-center'>
+              <Button type='submit' variant='outline' size='sm' disabled={locked || !gwEnabled || !gwDirty}>
+                {t('保存网关阈值')}
+              </Button>
+            </div>
+          </form>
+        </div>
+
         <div className='flex flex-col gap-2.5 border-t border-hairline pt-3'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <div className='text-[13px] font-medium text-foreground'>
@@ -463,6 +577,11 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
                       <Badge variant={entry.source === 'manual' ? 'brand' : 'warning'} shape='tag'>
                         {entry.source === 'manual' ? t('手动封禁') : t('自动封禁')}
                       </Badge>
+                      {entry.blockGateway ? (
+                        <Badge variant='outline' shape='tag'>
+                          {t('网关认证封禁')}
+                        </Badge>
+                      ) : null}
                       {entry.strikes > 1 ? (
                         <Badge variant='outline' shape='tag'>
                           {t('第 {n} 次', { n: entry.strikes })}

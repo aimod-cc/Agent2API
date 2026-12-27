@@ -3,6 +3,53 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <script>
+    // 按屏幕视口自适应分流：放在 viewport 之后、所有样式与业务脚本之前，
+    // 窄屏（≤767px）及触控手机横屏（短边 ≤500px）在加载任何桌面资源前直接进入 /m；
+    // Tauri 桌面壳及用户手动锁定桌面版时不跳转。
+    (function () {
+      if (window.workbuddyDesktop && window.workbuddyDesktop.platform && window.workbuddyDesktop.platform !== 'web') return;
+      function isMobileViewport() {
+        var w = window.innerWidth || document.documentElement.clientWidth || 0;
+        var h = window.innerHeight || document.documentElement.clientHeight || 0;
+        if (w > 0 && w <= 767) return true;
+        var coarse = false;
+        try { coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches; } catch (e) {}
+        return Boolean(coarse && h > 0 && h <= 500);
+      }
+      var params = null;
+      var view = '';
+      try {
+        params = new URLSearchParams(window.location.search);
+        view = params.get('view') || '';
+      } catch (e) {}
+      if (view === 'desktop') {
+        try { localStorage.setItem('agent2api.uiView', 'desktop'); } catch (e) {}
+        try { sessionStorage.removeItem('agent2api.autoMobile'); } catch (e) {}
+        if (params) {
+          params.delete('view');
+          var cleaned = params.toString();
+          try { window.history.replaceState(null, '', window.location.pathname + (cleaned ? '?' + cleaned : '') + window.location.hash); } catch (e) {}
+        }
+        return;
+      }
+      if (view === 'mobile') {
+        try { localStorage.removeItem('agent2api.uiView'); } catch (e) {}
+        try { sessionStorage.removeItem('agent2api.autoMobile'); } catch (e) {}
+        if (params) params.delete('view');
+        var nextQs = params ? params.toString() : '';
+        window.location.replace('/m' + (nextQs ? '?' + nextQs : '') + window.location.hash);
+        return;
+      }
+      var lockedDesktop = false;
+      try { lockedDesktop = localStorage.getItem('agent2api.uiView') === 'desktop'; } catch (e) {}
+      if (lockedDesktop) return;
+      if (isMobileViewport()) {
+        try { sessionStorage.setItem('agent2api.autoMobile', '1'); } catch (e) {}
+        window.location.replace('/m' + window.location.search + window.location.hash);
+      }
+    })();
+  </script>
   <!-- ─── PWA：让 iOS「添加到主屏幕」后以独立窗口打开（不是每次都跳回 Safari）───
        iOS 只认 manifest 里 display: standalone + apple-touch-icon；没有这套声明，
        主屏幕图标点击会退回 Safari。注意：加了之后用户必须删掉旧书签重新添加。 -->

@@ -55,11 +55,13 @@ my-collector/
     "wasm32-unknown-unknown": "my_tool.wasm"
   },
   "icons": "assets",
-  "homepage": "https://github.com/owner/agent2api-collector-my-tool"
+  "homepage": "https://github.com/owner/agent2api-collector-my-tool",
+  "min_app_version": "3.7.6"
 }
 ```
 
 字段约束：
+- `min_app_version`（可选，兼容 `minAppVersion`）：声明安装与运行此采集插件所需的最低主程序语义化版本；未知 `collector.*` 能力引导用户升级主程序，联网/提供商能力（如 `http.v1`）仍严词拒绝。
 - `category`：必须固定为 `"local_collector"`。
 - `protocol`：必须为 `1`。
 - `id`：官方仓库内推荐使用 `agent2api-collector-<collector.id>`；第三方独立发布请使用自有小写字母、数字和连字符组合（如 `mytool-collector`），不要冒用官方包 ID。
@@ -317,6 +319,12 @@ node scripts/build.mjs --check-only
 ---
 
 ## 五、协议变更记录
+
+### 2026-12（3.7.6 之后）：支持可选 `min_app_version` 与本机客户端兼容复检
+
+- **变更内容**：`pack.json` 新增可选 `"min_app_version"`（兼容 `"minAppVersion"`）；目录支持版本级 `abi`、`requires`、`minAppVersion` 预检。未知 `collector.*` 能力引导升级主程序（保留商店条目、不置 `error: true`、`updatable = false` 且不计入可更新数），任何非 `collector.*` 联网/提供商能力仍严词拒绝。远端桌面模式下，本机采集插件商店列表与下载前拦截会按**当前电脑客户端**的版本和只读能力集合重新复检。
+- **生效版本**：主程序 `3.7.6` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.15`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**，无需强制修改或重编。
 
 ### 2026-12（3.6.2-beta.2 之后）：开放本机采集插件第三方收录、直装与自定义源
 

@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use super::{binding::{Binding, Call, Caller}, declaration, paths, proxy, storage, windows};
+use super::{binding::{Binding, Call, Caller}, declaration, isolated, paths, proxy, storage, windows};
 use crate::server::{core::account_store::AccountStore, db::Db};
 use crate::server::core::plugin_host::Host;
 
@@ -25,6 +25,7 @@ pub enum LaunchMode {
     SwitchAndRestart,
     SwitchOnly,
     RestartOnly,
+    IsolatedInstance,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -79,6 +80,7 @@ pub(super) struct Operation {
     pub setting: settings::Setting,
     pub launch_args: Vec<String>,
     pub mode: LaunchMode,
+    pub isolated: Option<isolated::IsolatedProfile>,
     pub restart: bool,
     pub hot_switch: bool,
     pub initial_running: bool,
@@ -121,6 +123,12 @@ impl Operation {
         let state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         let resources = if self.mode == LaunchMode::RestartOnly {
             Vec::new()
+        } else if let Some(profile) = &self.isolated {
+            vec![json!({
+                "id": "oauth",
+                "label": "独立窗口登录凭证",
+                "location": profile.token_path.display().to_string(),
+            })]
         } else {
             self.binding.client.resources.iter().map(|resource| json!({
                 "id": resource.id,
@@ -128,6 +136,7 @@ impl Operation {
                 "location": self.targets.get(&resource.id).map(storage::Target::display),
             })).collect::<Vec<_>>()
         };
+        let is_isolated = self.mode == LaunchMode::IsolatedInstance;
         json!({ "intent": self.id, "provider": self.binding.provider, "account": self.binding.account,
             "client": { "id": self.binding.client.id, "label": self.binding.client.label },
             "mode": self.mode,
@@ -141,8 +150,8 @@ impl Operation {
             "resources": resources,
             "backup": state.backup, "pendingBackup": self.pending_backup,
             "remainingMs": self.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,
-            "canRestore": self.mode != LaunchMode::RestartOnly && (state.backup.is_some() || self.pending_backup.is_some()) && !state.restored && !state.worker,
-            "canRetryStart": !self.binding.client.switch_only && self.mode != LaunchMode::SwitchOnly && self.mode != LaunchMode::RestartOnly && state.committed && !state.started && !state.restored && !state.worker })
+            "canRestore": !is_isolated && self.mode != LaunchMode::RestartOnly && (state.backup.is_some() || self.pending_backup.is_some()) && !state.restored && !state.worker,
+            "canRetryStart": !is_isolated && !self.binding.client.switch_only && self.mode != LaunchMode::SwitchOnly && self.mode != LaunchMode::RestartOnly && state.committed && !state.started && !state.restored && !state.worker })
     }
 
     pub fn finish(&self, phase: &'static str, message: impl Into<String>, error: bool) {
@@ -177,12 +186,23 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
     valid_parts(&selection.provider, &selection.client, &selection.account)?;
     let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
     let mode = if binding.client.switch_only {
-        if selection.mode == LaunchMode::RestartOnly {
-            return Err("当前客户端不支持重启，仅支持更换凭证".into());
+        if matches!(selection.mode, LaunchMode::RestartOnly | LaunchMode::IsolatedInstance) {
+            return Err("当前客户端不支持此操作方式，仅支持更换凭证".into());
         }
         LaunchMode::SwitchOnly
     } else {
         selection.mode
+    };
+    let isolated_profile = if mode == LaunchMode::IsolatedInstance {
+        if manager.local_source().is_none() {
+            return Err("独立窗口多开仅支持本机桌面模式".into());
+        }
+        if !isolated::supported(&binding.provider, &binding.client) {
+            return Err("当前客户端暂不支持独立窗口多开".into());
+        }
+        Some(isolated::profile_for(&binding.provider, &binding.client.id, &binding.account)?)
+    } else {
+        None
     };
     if mode != LaunchMode::RestartOnly {
         let check = binding.invoke(Call::new(&binding, manager.clone(), None, None), declaration::CHECK).await?;
@@ -222,6 +242,7 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
     let launch_args_for_probe = launch_args.clone();
     let client = binding.client.clone();
     let override_path = setting.path.clone();
+    let isolated_for_probe = isolated_profile.clone();
     let (executable, targets, running, hot_switch, proxy_state, pending) = crate::server::core::blocking::run(move || {
         let proxy_state = if mode == LaunchMode::SwitchOnly {
             proxy::LaunchProxyState::disabled()
@@ -229,21 +250,25 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
             proxy::prepare_state(proxy_supported, &raw_proxy, requested_use_proxy)?
         };
         let executable = paths::detect(&client, &override_path)?.ok_or("没有找到本机客户端，请先选择程序位置")?;
-        let targets = if mode == LaunchMode::RestartOnly {
+        let targets = if matches!(mode, LaunchMode::RestartOnly | LaunchMode::IsolatedInstance) {
             BTreeMap::new()
         } else {
             let targets = storage::targets(&client, &executable)?;
             for target in targets.values() { target.probe()?; }
             targets
         };
-        let running = windows::running(&executable, client.switch_only)?;
+        let running = if let Some(profile) = &isolated_for_probe {
+            windows::running_isolated(&executable, &profile.user_data_dir)?
+        } else {
+            windows::running(&executable, client.switch_only)?
+        };
         let hot_switch = if mode == LaunchMode::SwitchAndRestart && running && !client.switch_only && proxy_state.resolved.is_none() {
             windows::hot_switch_targets(&executable, client.hot_switch.as_ref())?.is_some()
                 && windows::running_has_args(&executable, &launch_args_for_probe)?
         } else {
             false
         };
-        let pending = if mode == LaunchMode::RestartOnly {
+        let pending = if matches!(mode, LaunchMode::RestartOnly | LaunchMode::IsolatedInstance) {
             None
         } else {
             storage::Journal::pending(&executable, &targets)?
@@ -255,11 +280,11 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
     let restart = match mode {
         LaunchMode::SwitchAndRestart => running && !hot_switch,
         LaunchMode::SwitchOnly => binding.client.switch_only && running,
-        LaunchMode::RestartOnly => running,
+        LaunchMode::RestartOnly | LaunchMode::IsolatedInstance => running,
     };
     let id = random_id()?;
     let operation = Arc::new(Operation { id: id.clone(), manager, binding, db, executable, targets: Arc::new(targets), setting, launch_args,
-        mode, restart, hot_switch, initial_running: running, proxy: proxy_state, warnings, pending_backup: pending, cancel: CancellationToken::new(), deadline: Instant::now() + Duration::from_secs(180),
+        mode, isolated: isolated_profile, restart, hot_switch, initial_running: running, proxy: proxy_state, warnings, pending_backup: pending, cancel: CancellationToken::new(), deadline: Instant::now() + Duration::from_secs(180),
         state: Mutex::new(State { phase: "awaiting_confirmation", message: String::new(), confirmed: false, worker: false,
             committed: false, started: false, restored: false, client_running: running, backup: None, error: false }), changed: Notify::new(),
         expected: Mutex::new(None), recovery_only: false });
@@ -313,17 +338,22 @@ pub fn confirm(manager: Caller, intent: &str, restart_confirmed: bool) -> Result
     let use_proxy = operation.proxy.resolved.is_some();
     let launch_args = operation.launch_args.clone();
     let mode = operation.mode;
+    let isolated_for_confirm = operation.isolated.clone();
     let keep_client_untouched = !client.switch_only && mode == LaunchMode::SwitchOnly;
     let (running, hot_switch, pending) = crate::server::core::blocking::in_place(move || {
         paths::identity(&client, &executable)?;
-        let running = windows::running(&executable, client.switch_only)?;
+        let running = if let Some(profile) = &isolated_for_confirm {
+            windows::running_isolated(&executable, &profile.user_data_dir)?
+        } else {
+            windows::running(&executable, client.switch_only)?
+        };
         let hot_switch = if mode == LaunchMode::SwitchAndRestart && running && !client.switch_only && !use_proxy {
             windows::hot_switch_targets(&executable, client.hot_switch.as_ref())?.is_some()
                 && windows::running_has_args(&executable, &launch_args)?
         } else {
             false
         };
-        let pending = if mode == LaunchMode::RestartOnly {
+        let pending = if matches!(mode, LaunchMode::RestartOnly | LaunchMode::IsolatedInstance) {
             None
         } else {
             storage::Journal::pending(&executable, &targets)?
@@ -337,17 +367,25 @@ pub fn confirm(manager: Caller, intent: &str, restart_confirmed: bool) -> Result
     if mode != LaunchMode::SwitchOnly {
         operation.check_proxy()?;
     }
-    if mode != LaunchMode::RestartOnly && (operation.pending_backup.is_some() || pending.is_some()) {
+    if !matches!(mode, LaunchMode::RestartOnly | LaunchMode::IsolatedInstance)
+        && (operation.pending_backup.is_some() || pending.is_some())
+    {
         return Err("上次本机切换未完整结束，请先恢复原凭证".into());
     }
     if !keep_client_untouched && running && !operation.initial_running {
-        return Err("客户端在准备后已启动，请重新确认".into());
+        return Err(if mode == LaunchMode::IsolatedInstance {
+            "该账号的独立窗口在准备后已启动，请重新确认"
+        } else {
+            "客户端在准备后已启动，请重新确认"
+        }.into());
     }
     if operation.hot_switch && running && !hot_switch {
         return Err("客户端后台服务状态已变化，请重新确认".into());
     }
     if operation.restart && !restart_confirmed {
-        return Err(if operation.binding.client.switch_only {
+        return Err(if mode == LaunchMode::IsolatedInstance {
+            "该账号的独立窗口正在运行，请确认已保存内容并允许重启该窗口"
+        } else if operation.binding.client.switch_only {
             "客户端正在运行，请确认已保存内容并允许关闭后切换"
         } else {
             "客户端正在运行，请确认已保存内容并允许重启"
@@ -385,15 +423,70 @@ pub async fn settings(manager: Caller, store: AccountStore, db: Db, selection: S
     let setting = settings::read(&db, &selection.provider, &selection.client)?;
     let client = binding.client.clone();
     let configured = setting.path.clone();
-    let detected = crate::server::core::blocking::run(move || paths::detect(&client, &configured)).await.map_err(|_| "客户端位置检查中断")?;
+    let isolated_supported = manager.local_source().is_some() && isolated::supported(&binding.provider, &binding.client);
+    let isolated_profile = if isolated_supported {
+        isolated::profile_for(&binding.provider, &binding.client.id, &binding.account).ok()
+    } else {
+        None
+    };
+    let (detected, isolated_running) = crate::server::core::blocking::run(move || {
+        let detected = paths::detect(&client, &configured);
+        let isolated_running = match (&detected, &isolated_profile) {
+            (Ok(Some(exe)), Some(profile)) => windows::running_isolated(exe, &profile.user_data_dir).unwrap_or(false),
+            _ => false,
+        };
+        (detected, isolated_running)
+    }).await.map_err(|_| "客户端位置检查中断")?;
     binding.current()?;
     if !manager.is_current() { return Err("本机管理会话已变化".into()); }
     Ok(json!({ "provider": selection.provider, "client": binding.client.id, "path": setting.path,
         "args": if binding.client.switch_only { "" } else { setting.args.as_str() },
         "switchOnly": binding.client.switch_only,
+        "isolatedSupported": isolated_supported,
+        "isolatedRunning": isolated_running,
         "detected": detected.as_ref().ok().and_then(|path| path.as_ref()).map(|path| path.display().to_string()),
         "error": detected.err(), "revision": settings::revision(&binding.package, &setting),
         "permission": "per_operation_confirmation" }))
+}
+
+pub async fn isolated_close(manager: Caller, store: AccountStore, db: Db, selection: Selection) -> Result<Value, String> {
+    isolated_control(manager, store, db, selection, false).await
+}
+
+pub async fn isolated_focus(manager: Caller, store: AccountStore, db: Db, selection: Selection) -> Result<Value, String> {
+    isolated_control(manager, store, db, selection, true).await
+}
+
+async fn isolated_control(
+    manager: Caller,
+    store: AccountStore,
+    db: Db,
+    selection: Selection,
+    focus_only: bool,
+) -> Result<Value, String> {
+    valid(&selection)?;
+    if manager.local_source().is_none() || !manager.is_current() {
+        return Err("独立窗口操作仅支持本机桌面模式".into());
+    }
+    let binding = Binding::capture(&store, &selection.provider, &selection.account, &selection.client)?;
+    if !isolated::supported(&binding.provider, &binding.client) {
+        return Err("当前客户端暂不支持独立窗口多开".into());
+    }
+    let setting = settings::read(&db, &binding.provider, &binding.client.id)?;
+    let client = binding.client.clone();
+    let provider = binding.provider.clone();
+    let account = binding.account.clone();
+    let override_path = setting.path.clone();
+    crate::server::core::blocking::run(move || {
+        let executable = paths::detect(&client, &override_path)?.ok_or("没有找到本机客户端程序")?;
+        if focus_only {
+            isolated::focus_instance(&executable, &provider, &client.id, &account)
+        } else {
+            isolated::close_instance(&executable, &provider, &client.id, &account)
+        }
+    })
+    .await
+    .map_err(|_| "独立窗口操作中断")?
 }
 
 pub async fn configure(manager: Caller, store: AccountStore, db: Db, selection: Selection, path: Option<String>, args: Option<String>, revision: &str) -> Result<Value, String> {
@@ -474,5 +567,11 @@ mod tests {
         )
         .expect("restart_only");
         assert_eq!(restart_only.mode, LaunchMode::RestartOnly);
+
+        let isolated: PrepareSelection = serde_json::from_str(
+            r#"{"provider":"antigravity","account":"a1","client":"classic","mode":"isolated_instance"}"#,
+        )
+        .expect("isolated_instance");
+        assert_eq!(isolated.mode, LaunchMode::IsolatedInstance);
     }
 }

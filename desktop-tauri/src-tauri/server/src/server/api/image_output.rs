@@ -274,17 +274,18 @@ async fn download_once(
     Err(DownloadError::Fatal(failure("生成图片下载跳转次数超限")))
 }
 
-fn base_url(headers: &HeaderMap, port: u16) -> Result<url::Url, GatewayError> {
+fn base_url(
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    native_tls: bool,
+    port: u16,
+) -> Result<url::Url, GatewayError> {
     let host = headers
         .get("host")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
         .unwrap_or_else(|| format!("127.0.0.1:{port}"));
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| *value == "https")
-        .unwrap_or("http");
+    let scheme = crate::server::trusted_proxies::resolve_request_scheme(peer, headers, native_tls);
     let url = url::Url::parse(&format!("{scheme}://{host}"))
         .map_err(|_| GatewayError::bad_request("无法从 Host 构造图片下载地址"))?;
     if !url.username().is_empty()
@@ -303,9 +304,11 @@ pub(super) async fn normalize(
     payload: &Value,
     response: Value,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    native_tls: bool,
     telemetry: &Arc<RequestTelemetry>,
 ) -> Result<Value, GatewayError> {
-    normalize_with_proxy(state, payload, response, headers, telemetry, None).await
+    normalize_with_proxy(state, payload, response, headers, peer, native_tls, telemetry, None).await
 }
 
 pub(super) async fn normalize_with_proxy(
@@ -313,11 +316,22 @@ pub(super) async fn normalize_with_proxy(
     payload: &Value,
     response: Value,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    native_tls: bool,
     telemetry: &Arc<RequestTelemetry>,
     proxy_override: Option<&crate::server::core::upstream::ProxyOverride>,
 ) -> Result<Value, GatewayError> {
     let budget = Duration::from_millis(crate::server::config::timeout_settings().body_ms());
-    let normalize = normalize_inner(state, payload, response, headers, telemetry, proxy_override);
+    let normalize = normalize_inner(
+        state,
+        payload,
+        response,
+        headers,
+        peer,
+        native_tls,
+        telemetry,
+        proxy_override,
+    );
     let timed = async {
         tokio::time::timeout(budget, normalize)
             .await
@@ -337,6 +351,8 @@ async fn normalize_inner(
     payload: &Value,
     response: Value,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    native_tls: bool,
     telemetry: &Arc<RequestTelemetry>,
     proxy_override: Option<&crate::server::core::upstream::ProxyOverride>,
 ) -> Result<Value, GatewayError> {
@@ -448,7 +464,7 @@ async fn normalize_inner(
         out.push(entry);
     }
     if !assets.is_empty() {
-        let base = base_url(headers, state.port)?;
+        let base = base_url(headers, peer, native_tls, state.port)?;
         let ids = image_assets::store(assets)?;
         for (index, id) in asset_indices.into_iter().zip(ids) {
             let link = base

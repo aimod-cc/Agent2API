@@ -2,9 +2,19 @@
 import { watchClaimVerification } from './claim-verification'
 import { locale } from './i18n'
 import type { UsageQueryRow } from '../../../ui-shared/usage-query-state'
+import type { UsageQueryStart, UsageQueryTask } from '../../../ui-shared/usage-query-task'
 import type { UsageQuerySettings } from '../../../ui-shared/usage-query-settings'
+import type { CreditExpirySummary } from '../../../ui-shared/credit-expiry'
 
 /* ─── 会话与账号 ─────────────────────────────────────────── */
+
+export type AccountFeatureFlags = {
+  usage?: boolean
+  usageDetail?: boolean
+  creditDetail?: boolean
+  creditExpiry?: boolean
+  [key: string]: unknown
+}
 
 export type ProviderSummary = {
   id?: string
@@ -73,6 +83,7 @@ export type Account = {
   maxConcurrent?: number
   maxRpm?: number
   rpmWaitSeconds?: number
+  balanceQuery?: { scheme?: string; [key: string]: unknown } | null
   usageQuery?: Partial<UsageQuerySettings>
   [key: string]: unknown
 }
@@ -106,6 +117,7 @@ export type SessionPayload = {
   providerIcons?: Record<string, string>
   providerIconsRev?: string
   providerIconsUnchanged?: boolean
+  accountFeatures?: Record<string, AccountFeatureFlags>
   claimVerificationProviders?: string[]
   accountVerificationProviders?: string[]
   lastRequestModel?: string | null
@@ -209,19 +221,122 @@ export type UsageRow = UsageQueryRow & {
   }>
 }
 
+export type DailyBurnSample = {
+  at: number
+  kind: 'first' | 'burn' | 'gain' | 'reset' | 'unchanged'
+  delta?: number
+  balance: number
+}
+
+export type DailyBurnSummary = {
+  status: 'normal' | 'sampling'
+  used: number
+  added: number
+  resets: number
+  unit: string
+  firstAt: number
+  firstBalance: number
+  currentAt: number
+  currentBalance: number
+  samples?: DailyBurnSample[]
+}
+
+export type GroupDailyBurnSummary = {
+  used: number
+  counted: number
+  sampling: number
+  total: number
+  unit: string
+  lowEstimate: boolean
+}
+
+export type GroupRatioReading = {
+  label: string
+  percent: number | null
+  unlimited: boolean
+  shortWindow?: boolean
+}
+
+export type GroupBalanceData = {
+  counted: number
+  total: number
+  sum: number | null
+  unlimited: number
+  unit: string
+  failed: number
+  verificationRequired?: number
+  uncountable: number
+  pending: number
+  partial: number
+  scope?: 'group' | 'filtered'
+  additive: boolean
+  ratio: {
+    percent: number
+    hasShortWindow: boolean
+    adjusted: boolean
+    windows: GroupRatioReading[]
+  } | null
+  expiring?: CreditExpirySummary
+}
+
 export type UsageSnapshot = {
   at?: number
   results?: UsageRow[]
+  queries?: UsageQueryTask[]
+  dailyBurn?: Record<string, DailyBurnSummary>
+  dailyBurnRev?: number
+  resultsRev?: string
+  resultsUnchanged?: boolean
+  partial?: boolean
 }
 
-export function fetchUsageSnapshot(signal?: AbortSignal, ids?: string[]): Promise<UsageSnapshot> {
-  return ids
-    ? apiCall<UsageSnapshot>('/api/accounts/usage/snapshot', { method: 'POST', body: { ids }, signal })
-    : apiCall<UsageSnapshot>('/api/accounts/usage/snapshot', { signal })
+export function fetchUsageSnapshot(
+  signal?: AbortSignal,
+  ids?: string[],
+  options?: { resultsRev?: string },
+): Promise<UsageSnapshot> {
+  const resultsRev = options?.resultsRev?.trim()
+  if (ids) {
+    return apiCall<UsageSnapshot>('/api/accounts/usage/snapshot', {
+      method: 'POST',
+      body: resultsRev ? { ids, resultsRev } : { ids },
+      signal,
+    })
+  }
+  const path = resultsRev
+    ? `/api/accounts/usage/snapshot?resultsRev=${encodeURIComponent(resultsRev)}`
+    : '/api/accounts/usage/snapshot'
+  return apiCall<UsageSnapshot>(path, { signal })
 }
 
 export function fetchAccountUsage(id: string): Promise<{ results?: UsageRow[] }> {
   return apiCall<{ results?: UsageRow[] }>(`/api/accounts/usage?id=${encodeURIComponent(id)}`)
+}
+
+export function startUsageQuery(
+  target?: string | string[],
+  replace = true,
+): Promise<UsageQueryStart> {
+  if (Array.isArray(target)) {
+    return apiCall<UsageQueryStart>('/api/accounts/usage/start', {
+      method: 'POST',
+      body: { ids: target, replace },
+    })
+  }
+  return apiCall<UsageQueryStart>('/api/accounts/usage/start', {
+    method: 'POST',
+    body: { id: target || null, replace },
+  })
+}
+
+export function cancelUsageQuery(
+  id: string,
+  requestId: string,
+): Promise<{ cancelled?: boolean }> {
+  return apiCall<{ cancelled?: boolean }>('/api/accounts/usage/cancel', {
+    method: 'POST',
+    body: { id, requestId },
+  })
 }
 
 /* ─── 动态添加账号 ───────────────────────────────────────── */
@@ -817,6 +932,8 @@ export function testModelOnline(
       | 'rerank'
       | 'decisions'
       | 'systemone'
+      | 'tts'
+      | 'transcription'
   },
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {
@@ -1112,6 +1229,8 @@ export type AccountQueryGroup = {
   disabled?: number
   limited?: number
   matched?: number
+  balance?: GroupBalanceData | null
+  dailyBurn?: GroupDailyBurnSummary | null
 }
 
 export type AccountQueryResponse = {
@@ -1119,6 +1238,7 @@ export type AccountQueryResponse = {
   counts?: AccountQueryCounts
   groups?: AccountQueryGroup[]
   accounts: Account[]
+  matchedIds?: string[]
   providers?: Array<{ id?: string; label?: string }>
   currentAccountId?: string | null
   currentAccountIds?: Record<string, string | null>
@@ -1136,7 +1256,13 @@ export function queryAccounts(
   const { pageSize = 50, offset = 0, ...rest } = filters
   return apiCall<AccountQueryResponse>('/api/accounts/query', {
     method: 'POST',
-    body: { mobile: true, pageSize, offset, ...rest },
+    body: {
+      mobile: true,
+      pageSize,
+      offset,
+      utcOffsetMinutes: -new Date().getTimezoneOffset(),
+      ...rest,
+    },
     signal,
   })
 }

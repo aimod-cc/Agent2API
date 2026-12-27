@@ -2502,11 +2502,10 @@ impl ModelRefreshOutcome {
 
 /// 对**当前缓存清单**里的模型补一次默认规则种子（各家一条）。
 ///
-/// ── 小浣熊的这一手已经不需要了 ──────────────────────────────
-/// 它的 `raccoon-<hex>` 默认禁用与 `sn-` 去前缀映射，依赖「网关手里有这家的
-/// 清单」。目录已随实现搬到插件，网关只拿插件返回的成品清单（其中已带
-/// `visibility`），默认规则改由插件在 `models.refresh` 里自己申报 ——
-/// 网关这边再种一次只会与插件打架（两处都在写同一批 `seeded` 记账）。
+/// ── 小浣熊的专属旧种子已移除 ────────────────────────────────
+/// 目录已随实现搬到插件，网关只拿插件返回的成品清单（其中已带 `visibility`）；
+/// `raccoon-<hex>` 等隐藏模型的默认禁用统一由 `seed_hidden_visibility_defaults`
+/// 按清单里的 `visibility: "hidden"` 处理，不再在网关里单独写死小浣熊规则。
 ///
 /// 对**当前缓存清单**里的 WorkBuddy 模型补一次默认规则种子（默认只启用白名单
 /// 内的模型，见 `model_rules::seed_workbuddy_defaults`）。
@@ -2635,9 +2634,9 @@ fn seed_current_cline_defaults() {
 ///
 /// ── 为什么单列一个函数（而不并进上面那几个）──────────────────
 /// 上面几个走的是**白名单制**（由人挑几个「装上就能用」的），本函数走
-/// **可见性制**：判据来自各家 `models.rs` 算出的 `visibility` 字段（Antigravity
-/// 按世代、Qoder 读上游 `enable`、CodeArts 读
-/// `display_enabled`）。判据在谁手里，就在谁那里算 —— 聚合层只负责读。
+/// **可见性制**：判据来自各家插件 / 适配器的 `visibility` 字段（例如
+/// Antigravity 按世代、Qoder 读上游 `enable`、Raccoon 读 `visible`、CodeArts 读
+/// `display_enabled` 等）。判据在谁手里，就在谁那里算 —— 聚合层只负责读。
 ///
 /// ── 为什么「默认关闭」= 真正不可用 ─────────────────────────
 /// 本仓的路由门是「默认绑定关掉 = 这个名字调不动」
@@ -2645,41 +2644,43 @@ fn seed_current_cline_defaults() {
 /// 所以关掉默认绑定同时达到两个效果：不出现在 `/v1/models`，也不接受点名调用。
 /// 只隐藏列表不关绑定会留下「列表里没有、但点名能用」的矛盾状态。
 ///
-/// 只对**有判据的四家**生效（其余家的清单没有 `visibility` 键，这里自然跳过）：
-/// 别的家目前没有可靠判据，按「没依据就不藏」处理（见
-/// `officeace/probe.rs` 的同一纪律）。
-pub(crate) fn seed_hidden_visibility_defaults() {
-    for kind in [
-        super::ProviderKind::WorkBuddy,
-        super::ProviderKind::WorkBuddyIntl,
-        super::ProviderKind::Antigravity,
-        super::ProviderKind::Qoder,
-        super::ProviderKind::QoderIntl,
-    ] {
-        let provider = crate::server::core::providers::kind_id(kind);
-        let Some(adapter) = adapter_by_id(provider) else { continue };
-        let entries: Vec<(String, &str)> = adapter
-            .list_models()
-            .iter()
-            .filter_map(|item| {
-                let id = item.get("id").and_then(Value::as_str)?.trim().to_string();
-                if id.is_empty() {
-                    return None;
-                }
-                // 没有可见性判据的条目直接跳过（不给种子记账 —— 将来这家补上
-                // 判据时还能正常种）
-                let visibility = item.get("visibility").and_then(Value::as_str)?;
-                // `'static` 生命周期：这里把三种取值转成常量字符串，
-                // 免得把 Json 值借给 `seed_hidden_disabled` 活过本次循环
-                let owned: &'static str = match visibility {
-                    "hidden" => "hidden",
-                    "shown" => "shown",
-                    _ => "undeclared",
-                };
-                Some((id, owned))
-            })
-            .collect();
-        if entries.is_empty() {
+/// 遍历全部当前可执行提供商（含所有已装 WASM / 脚本插件与内置订阅）：
+/// 没有声明 `visibility` 字段、或不包含 `hidden` 条目的提供商会自动跳过，
+/// 既不写冗余种子记录，也避免新插件或历史插件漏网。
+fn visibility_entries(models: &[Value]) -> Vec<(String, &'static str)> {
+    models
+        .iter()
+        .filter_map(|item| {
+            let id = item.get("id").and_then(Value::as_str)?.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            // 没有可见性判据的条目直接跳过（不给种子记账 —— 将来这家补上
+            // 判据时还能正常种）
+            let visibility = item.get("visibility").and_then(Value::as_str)?.trim();
+            // `'static` 生命周期：这里把三种取值转成常量字符串，
+            // 免得把 Json 值借给 `seed_hidden_disabled` 活过本次循环
+            let owned: &'static str = if visibility.eq_ignore_ascii_case("hidden") {
+                "hidden"
+            } else if visibility.eq_ignore_ascii_case("shown")
+                || visibility.eq_ignore_ascii_case("visible")
+            {
+                "shown"
+            } else {
+                "undeclared"
+            };
+            Some((id, owned))
+        })
+        .collect()
+}
+
+fn seed_hidden_visibility_for<'a>(
+    providers: impl IntoIterator<Item = &'a str>,
+    mut models_of: impl FnMut(&str) -> Vec<Value>,
+) {
+    for provider in providers {
+        let entries = visibility_entries(&models_of(provider));
+        if !entries.iter().any(|(_, visibility)| *visibility == "hidden") {
             continue;
         }
         if let Some(summary) = crate::server::core::model_rules::seed_hidden_disabled(
@@ -2690,6 +2691,15 @@ pub(crate) fn seed_hidden_visibility_defaults() {
             crate::server::logging::log("[Models]", &summary);
         }
     }
+}
+
+pub(crate) fn seed_hidden_visibility_defaults() {
+    let providers = super::executable_provider_ids();
+    seed_hidden_visibility_for(providers.iter().map(String::as_str), |provider| {
+        adapter_by_id(provider)
+            .map(|adapter| adapter.list_models())
+            .unwrap_or_default()
+    });
 }
 
 /// 让所有**已实现**的 provider 各刷新一次模型目录（**自动**路径入口）。
@@ -2873,3 +2883,78 @@ pub async fn refresh_implemented_forced(
 // 两家先后接上真身（W5-T-d4 / W4b-T-c2）后，占位实现不再有任何生产调用点，
 // W6 收尾时连文件一起删除 —— 现在加 provider 的过渡方案是：先在
 // `adapter_for` 里给一个最小实现，而不是重新引入一层占位结构。
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::config;
+    use crate::server::core::model_rules;
+    use crate::server::db::Db;
+    use serde_json::json;
+
+    #[test]
+    fn visibility_entries_normalizes_hidden_shown_and_skips_missing() {
+        let models = vec![
+            json!({ "id": "raccoon-090dd3", "visibility": "hidden" }),
+            json!({ "id": "raccoon-19b265", "visibility": " HIDDEN " }),
+            json!({ "id": "sn-qwen4-max", "visibility": "shown" }),
+            json!({ "id": "other-visible", "visibility": "visible" }),
+            json!({ "id": "unknown-vis", "visibility": "list" }),
+            json!({ "id": "raccoon-image" }),
+            json!({ "id": "   ", "visibility": "hidden" }),
+        ];
+        assert_eq!(
+            visibility_entries(&models),
+            vec![
+                ("raccoon-090dd3".to_string(), "hidden"),
+                ("raccoon-19b265".to_string(), "hidden"),
+                ("sn-qwen4-max".to_string(), "shown"),
+                ("other-visible".to_string(), "shown"),
+                ("unknown-vis".to_string(), "undeclared"),
+            ]
+        );
+    }
+
+    #[test]
+    fn seed_hidden_visibility_covers_plugin_providers_like_raccoon_and_codearts() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::seed_hidden_visibility_covers_plugin_providers_like_raccoon_and_codearts"
+            ),
+            || {
+                let dir = tempfile::tempdir().expect("创建临时目录失败");
+                let db = Db::open(&dir.path().join("agent2api.db")).expect("打开库失败");
+                config::init(Some(db));
+
+                let providers = ["raccoon", "codearts", "custom-like-plugin"];
+                let models_of = |provider: &str| match provider {
+                    "raccoon" => vec![
+                        json!({ "id": "raccoon-090dd3", "visibility": "hidden" }),
+                        json!({ "id": "raccoon-19b265", "visibility": "hidden" }),
+                        json!({ "id": "raccoon-405a1c", "visibility": "hidden" }),
+                        json!({ "id": "sn-qwen4-max", "visibility": "shown" }),
+                        json!({ "id": "raccoon-image" }),
+                    ],
+                    "codearts" => vec![
+                        json!({ "id": "internal-preview", "visibility": "hidden" }),
+                        json!({ "id": "public-model", "visibility": "shown" }),
+                    ],
+                    _ => vec![json!({ "id": "plain-model" })],
+                };
+
+                seed_hidden_visibility_for(providers, models_of);
+
+                let rules = model_rules::current();
+                assert!(rules.is_disabled("raccoon", "raccoon-090dd3"));
+                assert!(rules.is_disabled("raccoon", "raccoon-19b265"));
+                assert!(rules.is_disabled("raccoon", "raccoon-405a1c"));
+                assert!(!rules.is_disabled("raccoon", "sn-qwen4-max"));
+                assert!(!rules.is_disabled("raccoon", "raccoon-image"));
+                assert!(rules.is_disabled("codearts", "internal-preview"));
+                assert!(!rules.is_disabled("codearts", "public-model"));
+                assert!(!rules.is_disabled("custom-like-plugin", "plain-model"));
+            },
+        );
+    }
+}

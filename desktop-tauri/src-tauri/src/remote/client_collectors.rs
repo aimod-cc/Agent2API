@@ -759,6 +759,36 @@ async fn third_party_prepare(connection: Option<&str>, payload: &Value) -> Resul
                                 || item["sourceId"].as_str() == source_id)
                     })
                     .ok_or_else(|| format!("商店目录中找不到对应的采集插件：{id}"))?;
+                let protocol = entry
+                    .get("protocol")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|v| *v > 0);
+                let abi = entry
+                    .get("abi")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok());
+                let requires: Vec<String> = entry
+                    .get("requires")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .take(256)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let min_app = entry
+                    .get("minAppVersion")
+                    .or_else(|| entry.get("min_app_version"))
+                    .and_then(Value::as_str);
+                let compat = manifest::check_collector_host_compatibility(protocol, abi, &requires, min_app);
+                if !compat.compatible {
+                    return Err(compat
+                        .reason
+                        .unwrap_or_else(|| "当前软件版本过低，请先升级主程序后再安装".to_string()));
+                }
                 let version = entry["version"]
                     .as_str()
                     .ok_or_else(|| "当前通道暂无可安装的版本".to_string())?

@@ -14,9 +14,11 @@ mod images;
 mod native;
 mod errors;
 mod rerank;
+mod transcription;
 mod translate;
 mod tts;
 pub(crate) use decisions::forward as forward_decisions;
+pub(crate) use transcription::forward as forward_transcription;
 pub(crate) use tts::forward as forward_tts;
 pub(crate) use embeddings::forward as forward_embeddings;
 pub(crate) use images::forward as forward_images;
@@ -118,6 +120,12 @@ pub(crate) async fn forward(
                 "该模型使用语音合成协议，请通过 POST /v1/audio/speech 调用",
             )
             .with_code("tts_endpoint_required"));
+        }
+        custom_providers::PROTOCOL_TRANSCRIPTION => {
+            return Err(GatewayError::bad_request(
+                "该模型使用语音转写协议，请通过 POST /v1/audio/transcriptions 调用",
+            )
+            .with_code("transcription_endpoint_required"));
         }
         custom_providers::PROTOCOL_DECISIONS | custom_providers::PROTOCOL_SYSTEMONE => {
             return Err(GatewayError::bad_request(

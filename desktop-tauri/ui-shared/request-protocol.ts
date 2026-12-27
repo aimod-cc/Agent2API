@@ -101,6 +101,23 @@ export function normalizeRequestProtocol(raw: unknown): string {
     case '/systemone':
     case '/v1/systemone':
       return 'systemone'
+    case 'tts':
+    case 'speech':
+    case 'audio_speech':
+    case '/audio/speech':
+    case '/v1/audio/speech':
+      return 'tts'
+    case 'gemini_tts':
+      return 'gemini_tts'
+    case 'transcription':
+    case 'transcriptions':
+    case 'asr':
+    case 'stt':
+    case 'audio_transcription':
+    case 'audio_transcriptions':
+    case '/audio/transcriptions':
+    case '/v1/audio/transcriptions':
+      return 'transcription'
     case 'claude_cli':
       return 'claude_cli'
     case 'ai_sdk_ndjson':
@@ -145,6 +162,12 @@ export function requestProtocolShortLabel(
       return '/v1/decisions'
     case 'systemone':
       return '/v1/systemone'
+    case 'tts':
+      return '/v1/audio/speech'
+    case 'gemini_tts':
+      return 'Gemini TTS'
+    case 'transcription':
+      return '/v1/audio/transcriptions'
     case 'claude_cli':
       return 'Claude CLI'
     case 'ai_sdk_ndjson':
@@ -196,6 +219,12 @@ export function requestProtocolFullLabel(
       return '/v1/decisions (OpenAI Decisions)'
     case 'systemone':
       return '/v1/systemone (System One)'
+    case 'tts':
+      return '/v1/audio/speech (OpenAI Speech)'
+    case 'gemini_tts':
+      return '/v1beta/models:generateContent (Gemini TTS)'
+    case 'transcription':
+      return '/v1/audio/transcriptions (OpenAI Transcription)'
     case 'claude_cli':
       return 'Claude Code CLI'
     case 'ai_sdk_ndjson':

@@ -1087,5 +1087,6 @@
   "（有效期 {window}）": "",
   "，下一次最快 {minutes} 分钟后": "",
   "，已写入 {count} 个模型": "",
-  "，并从 {n} 把 Key 的可用提供商里移除": ""
+  "，并从 {n} 把 Key 的可用提供商里移除": "",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "OpenAI 相容請填到 /v1；無需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions"
 }

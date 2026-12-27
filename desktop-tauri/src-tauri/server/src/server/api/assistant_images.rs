@@ -105,6 +105,8 @@ async fn run(
         ImageExecution {
             operation,
             headers: HeaderMap::new(),
+            peer: None,
+            native_tls: false,
             scope: access.scope,
             key_source: access.key_source,
             source: access.source,

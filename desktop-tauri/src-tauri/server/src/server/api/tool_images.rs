@@ -197,6 +197,7 @@ async fn submit(name: &str, args: &Value, ctx: &McpRequestContext, db: &Db) -> R
             tokio::spawn(async move {
                 let _usage_lease = usage_lease;
                 run_job(state, db, id, payload, ImageExecution { operation, headers: HeaderMap::new(),
+                    peer: None, native_tls: false,
                     scope: Some(scope), key_source, source, started_at: logging::now_ms(), is_assistant: false }, timeout).await;
             });
         }

@@ -1,12 +1,12 @@
 import * as React from 'react'
 import {
-  Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
+  Badge, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle,
 } from '@ui'
 import { PluginNotesDialog, type PluginNotes } from './plugins-notes'
 import { PluginPackSettingsDialog } from './plugins-pack-settings'
 import { PluginSettingsDialog, type PluginSettingsPaneId } from './plugins-settings'
 import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
-import { api, bridge, errorMessage, pluginDescription, pluginName } from './plugins-shared'
+import { api, bridge, errorMessage, openAppUpdate, pluginDescription, pluginName } from './plugins-shared'
 import { UnifiedPluginInstallDialog, type PluginFileInstallModel, type UnifiedInstallTab } from './plugins-file-install'
 import type { UnifiedInstallTarget } from '../../../ui-shared/plugins-unified-install'
 import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
@@ -259,7 +259,12 @@ export function PluginsPageDialogs({
           {detailsItem.origins && detailsItem.origins.length > 0 ? (
             <PluginOriginsList origins={detailsItem.origins} t={t} />
           ) : null}
-          {detailsItem.error ? <div className='text-warning'>{errorMessage(detailsItem.reason)}</div>
+          {detailsItem.upgradeAppRequired === true || detailsItem.hostCompatible === false ? (
+            <div className='flex flex-wrap items-center gap-2 text-warning'>
+              <Badge variant='warning' shape='tag'>{t('需升级主程序')}</Badge>
+              <span>{detailsItem.compatibilityReason || t('当前软件版本过低，请先升级主程序')}</span>
+            </div>
+          ) : detailsItem.error ? <div className='text-warning'>{errorMessage(detailsItem.reason)}</div>
             : detailsItem.version && !detailsInstallable ? <p className='m-0 text-warning'>{t('当前平台暂无包')}</p> : null}
         </div>}
         settings={(() => {
@@ -299,7 +304,9 @@ export function PluginsPageDialogs({
             })
           }}>{t('更新日志')}</Button>
         ) : null}
-        primaryAction={(
+        primaryAction={detailsItem.upgradeAppRequired === true || detailsItem.hostCompatible === false ? (
+          <Button onClick={() => { onCloseDetails(); openAppUpdate() }}>{t('升级主程序')}</Button>
+        ) : (
           <PluginInstallButton
             t={t}
             disabled={locked || !detailsInstallable || operations.some(item => item.id === detailsItem.id && item.active)}

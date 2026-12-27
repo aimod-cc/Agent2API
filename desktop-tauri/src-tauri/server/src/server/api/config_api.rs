@@ -37,10 +37,8 @@ use crate::server::http::{ok_json, parse_body};
 use crate::server::logging;
 use crate::server::ServerState;
 
-/// API Key 最小长度（Node 版硬编码 8）
-const MIN_API_KEY_LENGTH: usize = 8;
-/// 长度不足时的文案，逐字照抄 Node 版
-const API_KEY_TOO_SHORT: &str = "API Key 至少需要 8 个字符";
+/// API Key 非字符串或不符合强度要求时的兜底错误文案
+const API_KEY_TOO_SHORT: &str = "API Key 至少需要 16 个字符";
 
 /// GET /api/config
 pub async fn get_config(State(_state): State<ServerState>) -> Response {
@@ -82,15 +80,16 @@ pub async fn post_config(State(_state): State<ServerState>, body: Bytes) -> Resp
                 logging::log("[Config]", "API Key 已清除；模型调用仍需携带启用的 Key");
             }
             Value::String(text) => {
-                if text.chars().count() < MIN_API_KEY_LENGTH {
-                    return errors::management_error(400, API_KEY_TOO_SHORT);
-                }
+                let validated = match crate::server::core::api_keys::validate_custom_key(text) {
+                    Ok(key) => key,
+                    Err(message) => return errors::management_error(400, message),
+                };
                 // 收明文、落 `enc1:` 信封（见 `config::set_api_key`）。加密失败时一个
                 // 字节都没写、盘上仍是旧值 —— 必须报出去，绝不能报成功（面板会以为
                 // Key 已更新）。与校验不过的 400 不同：请求本身没问题，是本机加密环境
                 // 不可用，所以是 500（与 panel 注册的「密码加密失败」同一处置）；
                 // 原因一并带上，让用户能照着排查
-                if let Err(reason) = config::set_api_key(Some(text.clone())) {
+                if let Err(reason) = config::set_api_key(Some(validated)) {
                     logging::log("[Config]", &format!("❌ API Key 保存失败: {reason}"));
                     return errors::management_error(500, format!("API Key 保存失败: {reason}"));
                 }

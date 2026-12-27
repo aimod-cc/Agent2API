@@ -391,6 +391,8 @@ export function ModelsView() {
                   {m.supports_embeddings || m.kind === 'embedding' ? <TonalChip tone='primary'>{t('嵌入')}</TonalChip> : null}
                   {m.supports_rerank || m.kind === 'rerank' ? <TonalChip tone='primary'>{t('重排')}</TonalChip> : null}
                   {m.supports_decisions || m.kind === 'decision' ? <TonalChip tone='primary'>{t('决策')}</TonalChip> : null}
+                  {m.kind === 'speech' ? <TonalChip tone='primary'>{t('语音')}</TonalChip> : null}
+                  {m.kind === 'transcription' ? <TonalChip tone='primary'>{t('转写')}</TonalChip> : null}
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <button

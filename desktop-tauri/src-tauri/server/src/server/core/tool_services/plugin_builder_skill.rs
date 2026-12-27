@@ -9,7 +9,7 @@ use super::skill_package::SkillFile;
 
 pub const PLUGIN_BUILDER_SERVICE_ID: &str = "plugin-builder";
 pub const PLUGIN_BUILDER_SKILL_NAME: &str = "agent2api-plugin-builder";
-pub const PLUGIN_BUILDER_SKILL_VERSION: &str = "1.0.14";
+pub const PLUGIN_BUILDER_SKILL_VERSION: &str = "1.0.15";
 pub const PLUGIN_BUILDER_DOCS_URL: &str = "https://agent2api.dev/plugin-docs";
 
 const SKILL_MD: &str = include_str!("plugin_builder_assets/SKILL.md");
@@ -70,6 +70,22 @@ pub fn build_plugin_builder_skill_files() -> Vec<SkillFile> {
 mod tests {
     use super::*;
 
+    fn extract_frontmatter(markdown: &str) -> String {
+        let mut lines = markdown.lines();
+        assert_eq!(lines.next().map(str::trim), Some("---"));
+        let mut yaml_lines = Vec::new();
+        let mut closed = false;
+        for line in lines {
+            if line.trim() == "---" {
+                closed = true;
+                break;
+            }
+            yaml_lines.push(line);
+        }
+        assert!(closed, "SKILL.md frontmatter must be closed with ---");
+        yaml_lines.join("\n")
+    }
+
     #[test]
     fn builds_complete_standalone_skill_pack() {
         let files = build_plugin_builder_skill_files();
@@ -81,5 +97,32 @@ mod tests {
         assert!(files[2].content.contains("wasm32-unknown-unknown"));
         assert!(files[3].content.contains("@agent2api-task-plugin"));
         assert!(files[4].content.contains("local_collector"));
+    }
+
+    #[test]
+    fn builtin_skills_have_valid_yaml_frontmatter() {
+        let plugin_builder_yaml = extract_frontmatter(skill_markdown());
+        let doc: serde_yaml::Value = serde_yaml::from_str(&plugin_builder_yaml)
+            .expect("agent2api-plugin-builder SKILL.md frontmatter must be valid YAML");
+        assert_eq!(doc["name"].as_str(), Some(PLUGIN_BUILDER_SKILL_NAME));
+        let desc = doc["description"]
+            .as_str()
+            .expect("description must be a YAML string");
+        assert!(desc.contains("plugin types: Provider Plugins"));
+        assert_eq!(doc["metadata"]["author"].as_str(), Some("Agent2API"));
+        assert_eq!(
+            doc["metadata"]["version"].as_str(),
+            Some(PLUGIN_BUILDER_SKILL_VERSION)
+        );
+
+        let web_search_files =
+            super::super::skill_package::build_skill_files("http://127.0.0.1:3065", "node");
+        let web_search_yaml = extract_frontmatter(&web_search_files[0].content);
+        let web_search_doc: serde_yaml::Value = serde_yaml::from_str(&web_search_yaml)
+            .expect("web-search SKILL.md frontmatter must be valid YAML");
+        assert!(web_search_doc["name"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(web_search_doc["description"]
+            .as_str()
+            .is_some_and(|v| !v.is_empty()));
     }
 }

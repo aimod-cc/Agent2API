@@ -273,6 +273,8 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
     const isSpeech = row.kind === 'speech'
       || row.effectiveProtocol === 'tts'
       || row.effectiveProtocol === 'gemini_tts'
+    const isTranscription = row.kind === 'transcription'
+      || row.effectiveProtocol === 'transcription'
     const imageTags: Array<{ key: string; label: string; title: string }> = []
     if (isImage) {
       if (row.supports_image_generation) imageTags.push({ key: 'generate', label: t('图片生成'), title: 'POST /v1/images/generations' })
@@ -315,6 +317,10 @@ export const ModelCell = React.memo(function ModelCell({ columns, model, selecti
         ) : isSpeech ? (
           <span className='mm-spec-img-tags'>
             <span className='binding-default' title='POST /v1/audio/speech'>{t('语音合成')}</span>
+          </span>
+        ) : isTranscription ? (
+          <span className='mm-spec-img-tags'>
+            <span className='binding-default' title='POST /v1/audio/transcriptions'>{t('语音转写')}</span>
           </span>
         ) : (
           <span className='mm-spec-dots'>

@@ -263,6 +263,13 @@ pub(super) async fn attempt_queue(
             )
             .with_code("tts_not_supported"));
         }
+        if ctx.transcription {
+            return Err(GatewayError::with_status(
+                501,
+                "该提供商尚未声明语音转写能力（ASR），请改用自定义提供商的 Transcription 协议",
+            )
+            .with_code("transcription_not_supported"));
+        }
         // 查表与租约登记原子完成；切换期间等待新执行体，不消耗上游重试预算。
         let ready = crate::server::core::providers::adapter::adapter_by_id_ready(&target.provider);
         let adapter_handle = if let Some(token) = ctx.telemetry.cancel_token() {
@@ -284,6 +291,7 @@ pub(super) async fn attempt_queue(
         let provider_id = adapter.provider_id();
         let subscription_native = ctx.native.filter(|native| ctx.images.is_none()
             && !ctx.tts
+            && !ctx.transcription
             && crate::server::core::providers::subscriptions::native_protocol(provider_id) == Some(native.protocol));
         // 没有「按家重置预算」这一步了：两份预算都在循环外开好、整份请求共用
         // （理由见上面的注释）。`provider_id` 仍然要取 —— 下面的发送体缓存、

@@ -71,6 +71,7 @@ function launchModeLabel(mode: LaunchMode, t: LaunchTranslate): string {
   switch (mode) {
     case 'switch_only': return t('仅更换凭证')
     case 'restart_only': return t('仅重启')
+    case 'isolated_instance': return t('独立窗口打开（多开）')
     default: return t('更换凭证并重启')
   }
 }
@@ -150,6 +151,8 @@ export function PluginDesktopLaunchDialog({
   const effectiveMode: LaunchMode = switchOnly ? 'switch_only' : (result?.mode || mode)
   const isSwitchOnlyMode = switchOnly || effectiveMode === 'switch_only'
   const isRestartOnlyMode = !switchOnly && effectiveMode === 'restart_only'
+  const isIsolatedMode = !switchOnly && effectiveMode === 'isolated_instance'
+  const canUseIsolated = !isRemoteTarget && !recoveryBackup && !!settings?.isolatedSupported
   const canChangeTarget = remoteMode && !recoveryBackup && !locked && !result?.committed && !result?.started && !result?.restored
   const canChangeMode = !recoveryBackup && !!settings && !settings.switchOnly && !locked && !result?.committed && !result?.started && !result?.restored
   const canChangeLocalProxy = isRemoteLocalTarget && !locked && result?.phase === 'awaiting_confirmation' && !result.committed && !result.started && !result.restored
@@ -515,19 +518,21 @@ export function PluginDesktopLaunchDialog({
 
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}>
     <DialogContent className='desktop-launch-dialog w-[min(560px,calc(100vw-32px))]'>
-      <DialogHeader className='py-4'><DialogTitle>{recoveryBackup ? t('恢复原凭证') : isRestartOnlyMode ? t('重启客户端') : (result?.hotSwitch || isSwitchOnlyMode) ? t('切换客户端账号') : t('启动客户端')}</DialogTitle></DialogHeader>
+      <DialogHeader className='py-4'><DialogTitle>{recoveryBackup ? t('恢复原凭证') : isRestartOnlyMode ? t('重启客户端') : isIsolatedMode ? t('独立窗口打开') : (result?.hotSwitch || isSwitchOnlyMode) ? t('切换客户端账号') : t('启动客户端')}</DialogTitle></DialogHeader>
       <DialogBody className='gap-4 py-4'>
         <DialogDescription>{recoveryBackup
           ? (isRemoteTarget ? t('关闭远程服务器客户端并恢复上次切换前的登录凭证') : t('关闭客户端并恢复上次切换前的登录凭证'))
           : isRestartOnlyMode
             ? (isRemoteTarget ? t('仅重启远程服务器客户端，不修改登录凭证') : t('仅重启本机客户端，不修改登录凭证'))
-            : effectiveMode === 'switch_only' && !switchOnly
-              ? (isRemoteTarget ? t('仅替换远程服务器客户端的登录凭证，不关闭也不重启客户端') : t('仅替换本机客户端的登录凭证，不关闭也不重启客户端'))
-              : result?.hotSwitch
-                ? t('在线切换当前客户端的登录账号，无需重启')
-                : switchOnly
-                  ? (isRemoteTarget ? t('将远程服务器上的客户端切换到此账号，不自动启动') : t('将本机客户端切换到此账号，不自动启动'))
-                  : (isRemoteTarget ? t('将远程服务器上的客户端切换到此账号后启动') : t('将本机客户端切换到此账号后启动'))}</DialogDescription>
+            : isIsolatedMode
+              ? t('在独立窗口中打开此账号，不影响当前主窗口；技能、规则、插件和 MCP 配置与主环境实时共用')
+              : effectiveMode === 'switch_only' && !switchOnly
+                ? (isRemoteTarget ? t('仅替换远程服务器客户端的登录凭证，不关闭也不重启客户端') : t('仅替换本机客户端的登录凭证，不关闭也不重启客户端'))
+                : result?.hotSwitch
+                  ? t('在线切换当前客户端的登录账号，无需重启')
+                  : switchOnly
+                    ? (isRemoteTarget ? t('将远程服务器上的客户端切换到此账号，不自动启动') : t('将本机客户端切换到此账号，不自动启动'))
+                    : (isRemoteTarget ? t('将远程服务器上的客户端切换到此账号后启动') : t('将本机客户端切换到此账号后启动'))}</DialogDescription>
         <dl className='grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2 text-sm'>
           <dt className='text-muted-foreground'>{t('账号')}</dt><dd className='break-words'>{name}</dd>
           {remoteMode ? <>
@@ -561,11 +566,14 @@ export function PluginDesktopLaunchDialog({
             <dt className='self-center text-muted-foreground'>{t('操作方式')}</dt>
             <dd>
               {canChangeMode ? <Select value={mode} onValueChange={value => {
-                if (value === 'switch_and_restart' || value === 'switch_only' || value === 'restart_only') void changeMode(value)
+                if (value === 'switch_and_restart' || value === 'switch_only' || value === 'restart_only' || (value === 'isolated_instance' && canUseIsolated)) {
+                  void changeMode(value)
+                }
               }}>
                 <SelectTrigger className='w-full'><SelectValue>{launchModeLabel(mode, t)}</SelectValue></SelectTrigger>
                 <SelectContent>
                   <SelectItem value='switch_and_restart'>{t('更换凭证并重启')}</SelectItem>
+                  {canUseIsolated ? <SelectItem value='isolated_instance'>{t('独立窗口打开（多开）')}</SelectItem> : null}
                   <SelectItem value='switch_only'>{t('仅更换凭证')}</SelectItem>
                   <SelectItem value='restart_only'>{t('仅重启')}</SelectItem>
                 </SelectContent>
@@ -680,21 +688,25 @@ export function PluginDesktopLaunchDialog({
               ? t('仅恢复备份中的登录凭证，完成后客户端保持关闭')
               : isRestartOnlyMode
                 ? t('确认后将直接重启客户端（未运行时直接启动），不会修改任何登录凭证')
-                : effectiveMode === 'switch_only' && !result.switchOnly
-                  ? t('确认后仅备份并替换上述登录凭证，不会关闭或重启客户端；不会改变反代优先级')
-                  : result.hotSwitch
-                    ? t('确认后将备份并替换上述登录凭证，仅重载后台服务，已打开的窗口与内容保持不变')
-                    : result.switchOnly
-                      ? t('确认后将备份并替换上述登录凭证，不会自动启动客户端；不会改变反代优先级')
-                      : t('确认后将备份并替换上述登录凭证；不会改变反代优先级')}</p>
+                : isIsolatedMode
+                  ? t('确认后仅向该账号的独立隔离目录写入登录凭证，不改动系统凭据库与主窗口账号；不会改变反代优先级')
+                  : effectiveMode === 'switch_only' && !result.switchOnly
+                    ? t('确认后仅备份并替换上述登录凭证，不会关闭或重启客户端；不会改变反代优先级')
+                    : result.hotSwitch
+                      ? t('确认后将备份并替换上述登录凭证，仅重载后台服务，已打开的窗口与内容保持不变')
+                      : result.switchOnly
+                        ? t('确认后将备份并替换上述登录凭证，不会自动启动客户端；不会改变反代优先级')
+                        : t('确认后将备份并替换上述登录凭证；不会改变反代优先级')}</p>
             {launchWarnings.map(warning => (
               <Alert key={warning.code} variant='warning'>{launchMessage(warning.message, t)}</Alert>
             ))}
             {result.proxy.enabled && !result.proxy.available && result.proxy.error && !recoveryBackup && !isSwitchOnlyMode
               ? <Alert variant='warning'>{launchMessage(result.proxy.error, t)}</Alert> : null}
-            {result.requiresRestart && !result.hotSwitch && !recoveryBackup ? <Alert variant='warning'>{result.switchOnly
-              ? t('客户端正在运行，继续会关闭客户端后切换，请先保存未完成的内容')
-              : t('客户端正在运行，继续会关闭并重启，请先保存未完成的内容')}</Alert> : null}
+            {result.requiresRestart && !result.hotSwitch && !recoveryBackup ? <Alert variant='warning'>{isIsolatedMode
+              ? t('该账号的独立窗口正在运行，继续将关闭并重启该独立窗口（不影响主窗口和其他窗口），请先保存未完成的内容')
+              : result.switchOnly
+                ? t('客户端正在运行，继续会关闭客户端后切换，请先保存未完成的内容')
+                : t('客户端正在运行，继续会关闭并重启，请先保存未完成的内容')}</Alert> : null}
             {result.pendingBackup && !recoveryBackup && !isRestartOnlyMode ? <Alert variant='warning'>{t('上次切换未完整结束，请先恢复原凭证')}</Alert> : null}
           </> : <div role='status' className='flex flex-col gap-2'>
             <p className='flex items-center gap-2 text-sm'>{processing ? <Spinner className='size-4' /> : null}{launchPhaseText(result.phase, t, isSwitchOnlyMode)}</p>
@@ -729,23 +741,27 @@ export function PluginDesktopLaunchDialog({
             disabled={locked || unknown || sent.current.has(`confirm:${result.intent}`) || result.remainingMs === 0 || (result.proxy.enabled && !result.proxy.available)}
             onClick={() => void execute('confirm')}>{isRestartOnlyMode
               ? (result.requiresRestart ? t('重启客户端') : t('启动客户端'))
-              : hasReloginWarning && onRelogin
-                ? (effectiveMode === 'switch_only' && !result.switchOnly
-                    ? t('仍要仅更换凭证')
-                    : result.hotSwitch || result.switchOnly
-                      ? t('仍要切换')
-                      : result.requiresRestart
-                        ? t('仍要切换并重启')
-                        : t('仍要切换并启动'))
-                : effectiveMode === 'switch_only' && !result.switchOnly
-                  ? t('仅更换凭证')
-                  : result.hotSwitch
-                    ? t('立即切换')
-                    : result.switchOnly
-                      ? (result.requiresRestart ? t('关闭并切换') : t('立即切换'))
-                      : result.requiresRestart
-                        ? t('切换并重启')
-                        : t('切换并启动')}</Button>
+              : isIsolatedMode
+                ? (hasReloginWarning && onRelogin
+                    ? (result.requiresRestart ? t('仍要重启独立窗口') : t('仍要打开独立窗口'))
+                    : (result.requiresRestart ? t('重启独立窗口') : t('打开独立窗口')))
+                : hasReloginWarning && onRelogin
+                  ? (effectiveMode === 'switch_only' && !result.switchOnly
+                      ? t('仍要仅更换凭证')
+                      : result.hotSwitch || result.switchOnly
+                        ? t('仍要切换')
+                        : result.requiresRestart
+                          ? t('仍要切换并重启')
+                          : t('仍要切换并启动'))
+                  : effectiveMode === 'switch_only' && !result.switchOnly
+                    ? t('仅更换凭证')
+                    : result.hotSwitch
+                      ? t('立即切换')
+                      : result.switchOnly
+                        ? (result.requiresRestart ? t('关闭并切换') : t('立即切换'))
+                        : result.requiresRestart
+                          ? t('切换并重启')
+                          : t('切换并启动')}</Button>
           {hasReloginWarning && onRelogin ? <Button disabled={locked} onClick={onRelogin}>{t('重新登录')}</Button> : null}
         </> : null}
       </DialogFooter>

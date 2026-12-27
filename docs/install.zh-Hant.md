@@ -162,6 +162,9 @@ http://<伺服器IP>:3065/
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 憑證鏈和未加密私密金鑰路徑。同時設定後，閘道和面板都使用 HTTPS，連接埠不變。兩者皆空時使用 HTTP，缺一項或載入失敗時拒絕啟動。 |
 | `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 `127.0.0.1/32,10.0.0.0/8`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP |
+| `AGENT2API_IP_WHITELIST` | 全域 IP 白名單唯讀補充規則（逗號分隔 IP/CIDR，如 `10.0.0.0/8,203.0.113.5`）。與資料庫規則合併生效，介面唯讀顯示 |
+| `AGENT2API_IP_WHITELIST_DISABLE` | 設為 `1` / `true` / `on` 臨時旁路全域 IP 白名單（誤鎖應急解鎖用；排障後請移除並重啟） |
+| `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | 覆寫「管理員登入開啟後是否允許不受限 API Key 存取一般管理介面」（`1`/`true`/`0`/`false`）。未設定時跟隨面板設定（預設關閉）；高危安全設定仍硬性要求管理員工作階段 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_PANEL_PORT` | 面板分連接埠：管理面單獨監聽該連接埠，主連接埠只留 `/v1/*` |
 | `AGENT2API_ALLOW_NO_KEY` | 設 `1` 關閉 fail-closed（僅純內網） |
@@ -225,6 +228,9 @@ services:
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | 監聽位址（預設 `0.0.0.0`）/ 連接埠（預設 `3065`） |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | PEM 憑證鏈和未加密私密金鑰路徑。同時設定後，閘道和面板都使用 HTTPS，連接埠不變。兩者皆空時使用 HTTP，缺一項或載入失敗時拒絕啟動。 |
 | `AGENT2API_TRUSTED_PROXIES` | 可信反向代理 IP/CIDR 白名單（逗號分隔，如 Docker 預設橋接 `172.17.0.1/32` 或內網段 `172.16.0.0/12`）。預設留空不信任轉發標頭；僅直連對端命中白名單時從 `X-Forwarded-For` 由右向左解析真實用戶端 IP。經 Nginx 等反向代理存取時務必設定，避免登入防爆破將橋接 IP 一併封鎖 |
+| `AGENT2API_IP_WHITELIST` | 全域 IP 白名單唯讀補充規則（逗號分隔 IP/CIDR，如 `10.0.0.0/8,203.0.113.5`）。與資料庫規則合併生效，介面唯讀顯示 |
+| `AGENT2API_IP_WHITELIST_DISABLE` | 設為 `1` / `true` / `on` 臨時旁路全域 IP 白名單（誤鎖應急解鎖用；排障後請移除並重啟） |
+| `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | 覆寫「管理員登入開啟後是否允許不受限 API Key 存取一般管理介面」（`1`/`true`/`0`/`false`）。未設定時跟隨面板設定（預設關閉）；高危安全設定仍硬性要求管理員工作階段 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推論請求本文上限（正整數位元組數，預設無限制）。超限時回傳 HTTP 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 設 `1` 關閉 fail-closed（未設 Key 也放行 `/v1`，僅限純內網） |
 | `AGENT2API_CAPTCHA_ENABLED` | 登入頁人機驗證元件：預設 `1` 開啟，`0` 關閉 |
@@ -362,6 +368,11 @@ location = /api/panel/events {
 >    ```
 >
 >    應急解封後仍請儘快補齊 `AGENT2API_TRUSTED_PROXIES`，避免再次觸發誤封。
+>
+> **全域 IP 白名單誤鎖如何應急解除？**
+>
+> 1. **推薦（臨時旁路）**：為服務或容器加上環境變數 `AGENT2API_IP_WHITELIST_DISABLE=1` 並重啟，即可臨時跳過白名單檢查；登入面板前往「設定 → 安全 → 全域 IP 白名單」修正規則或關閉開關後，記得移除該環境變數並再次重啟。
+> 2. **資料庫清除**：白名單持久化保存在 `agent2api.db` 的 `kv` 表（鍵名 `panelIpWhitelist`）中。也可先停止服務／容器，執行 `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpWhitelist';"` 後重啟（不影響帳號、閘道 Key 與日誌）。
 
 ## 手機端
 

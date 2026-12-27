@@ -34,13 +34,13 @@ pub fn normalize_ip(ip: IpAddr) -> IpAddr {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cidr {
+pub(crate) enum Cidr {
     V4 { network: u32, mask: u32 },
     V6 { network: u128, mask: u128 },
 }
 
 impl Cidr {
-    fn v4(addr: Ipv4Addr, prefix: u8) -> Option<Self> {
+    pub(crate) fn v4(addr: Ipv4Addr, prefix: u8) -> Option<Self> {
         if prefix > 32 {
             return None;
         }
@@ -55,7 +55,7 @@ impl Cidr {
         })
     }
 
-    fn v6(addr: Ipv6Addr, prefix: u8) -> Option<Self> {
+    pub(crate) fn v6(addr: Ipv6Addr, prefix: u8) -> Option<Self> {
         if prefix > 128 {
             return None;
         }
@@ -75,7 +75,7 @@ impl Cidr {
         })
     }
 
-    fn parse(token: &str) -> Option<Self> {
+    pub(crate) fn parse(token: &str) -> Option<Self> {
         let token = token.trim();
         if token.is_empty() {
             return None;
@@ -99,7 +99,7 @@ impl Cidr {
         }
     }
 
-    fn contains(self, ip: IpAddr) -> bool {
+    pub(crate) fn contains(self, ip: IpAddr) -> bool {
         match (self, normalize_ip(ip)) {
             (Self::V4 { network, mask }, IpAddr::V4(v4)) => (u32::from(v4) & mask) == network,
             (Self::V6 { network, mask }, IpAddr::V6(v6)) => (u128::from(v6) & mask) == network,
@@ -179,6 +179,119 @@ pub fn current() -> &'static TrustedProxies {
 /// 从进程配置的可信反向代理规则解析真实客户端 IP（未配置或来源不可信时返回直连对端 IP）。
 pub fn resolve_client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     resolve_client_ip_with(peer, headers, current())
+}
+
+/// 判断直连对端是否命中进程配置的可信反向代理白名单。
+pub fn is_trusted_peer(peer: SocketAddr) -> bool {
+    is_trusted_peer_with(peer, current())
+}
+
+/// 判断直连对端是否命中给定可信反向代理白名单。
+pub fn is_trusted_peer_with(peer: SocketAddr, trusted: &TrustedProxies) -> bool {
+    !trusted.is_empty() && trusted.contains(normalize_ip(peer.ip()))
+}
+
+/// 按进程配置的可信反向代理规则与原生 TLS 标记解析请求协议（`http` / `https`）。
+///
+/// - 原生 TLS 连接（`native_tls == true`）恒返回 `"https"`；
+/// - 否则仅当直连对端命中 `trusted_proxies` 时采信 `X-Forwarded-Proto` 首段；
+/// - 其他情况一律返回 `"http"`，忽略不可信来源伪造的转发头。
+pub fn resolve_request_scheme(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    native_tls: bool,
+) -> &'static str {
+    resolve_request_scheme_with(peer, headers, native_tls, current())
+}
+
+/// 按给定白名单与原生 TLS 标记解析请求协议（纯函数，便于单测）。
+pub fn resolve_request_scheme_with(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    native_tls: bool,
+    trusted: &TrustedProxies,
+) -> &'static str {
+    if native_tls {
+        return "https";
+    }
+    if peer.is_some_and(|addr| is_trusted_peer_with(addr, trusted)) {
+        let forwarded_https = headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+        if forwarded_https {
+            return "https";
+        }
+    }
+    "http"
+}
+
+fn is_valid_forwarded_host(candidate: &str) -> bool {
+    if candidate.is_empty()
+        || candidate
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, '/' | '@'))
+    {
+        return false;
+    }
+    candidate.parse::<axum::http::uri::Authority>().is_ok()
+}
+
+/// 按进程配置的可信反向代理规则解析请求 Host。
+///
+/// 仅当 `allow_forwarded_host && peer 命中 trusted_proxies` 时优先采信合法的
+/// `X-Forwarded-Host` 首段；否则原样保留 `Host` 头（严守 #1125 不拼接内部端口），
+/// 缺失时回落 `127.0.0.1:{fallback_port}`。
+pub fn resolve_request_host(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    fallback_port: u16,
+    allow_forwarded_host: bool,
+) -> String {
+    resolve_request_host_with(peer, headers, fallback_port, allow_forwarded_host, current())
+}
+
+/// 按给定白名单解析请求 Host（纯函数，便于单测）。
+pub fn resolve_request_host_with(
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+    fallback_port: u16,
+    allow_forwarded_host: bool,
+    trusted: &TrustedProxies,
+) -> String {
+    if allow_forwarded_host && peer.is_some_and(|addr| is_trusted_peer_with(addr, trusted)) {
+        if let Some(forwarded) = headers
+            .get("x-forwarded-host")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .map(str::trim)
+            .filter(|candidate| is_valid_forwarded_host(candidate))
+        {
+            return forwarded.to_string();
+        }
+    }
+    headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("127.0.0.1:{fallback_port}"))
+}
+
+/// 从请求扩展中提取直连对端地址（缺失时返回 `None`，兼容无 `ConnectInfo` 的单元测试）。
+pub fn peer_from_extensions(extensions: &axum::http::Extensions) -> Option<SocketAddr> {
+    extensions
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|info| info.0)
+}
+
+/// 判断请求是否经由进程原生 TLS 监听进入。
+pub fn native_tls_from_extensions(extensions: &axum::http::Extensions) -> bool {
+    extensions
+        .get::<crate::server::tls::NativeTlsConnection>()
+        .is_some()
 }
 
 /// 按给定白名单解析真实客户端 IP（纯函数，便于单元测试覆盖所有代理链形态）。
@@ -412,5 +525,97 @@ mod tests {
         assert!(zero_invalid.is_empty());
         assert!(zero_prefix.contains(ip("203.0.113.5")));
         assert!(zero_prefix.contains(ip("2606:4700::1")));
+    }
+
+    #[test]
+    fn resolve_request_scheme_respects_native_tls_and_trusted_proxies() {
+        let (trusted, _) = TrustedProxies::parse("127.0.0.1/32,10.0.0.0/8");
+        let spoofed = headers_with(&[("x-forwarded-proto", "https")]);
+
+        // 原生 TLS 恒为 https，即使没有 peer 或来源不在白名单
+        assert_eq!(resolve_request_scheme_with(None, &HeaderMap::new(), true, &trusted), "https");
+        assert_eq!(
+            resolve_request_scheme_with(Some(peer("203.0.113.9")), &HeaderMap::new(), true, &trusted),
+            "https"
+        );
+
+        // 非原生 TLS：仅可信代理才采信 x-forwarded-proto 首段
+        assert_eq!(
+            resolve_request_scheme_with(Some(peer("127.0.0.1")), &spoofed, false, &trusted),
+            "https"
+        );
+        let chain = headers_with(&[("x-forwarded-proto", "HTTPS, http")]);
+        assert_eq!(
+            resolve_request_scheme_with(Some(peer("10.1.2.3")), &chain, false, &trusted),
+            "https"
+        );
+        let http_first = headers_with(&[("x-forwarded-proto", "http, https")]);
+        assert_eq!(
+            resolve_request_scheme_with(Some(peer("127.0.0.1")), &http_first, false, &trusted),
+            "http"
+        );
+
+        // 不可信来源或无 peer 时忽略伪造头
+        assert_eq!(
+            resolve_request_scheme_with(Some(peer("203.0.113.9")), &spoofed, false, &trusted),
+            "http"
+        );
+        assert_eq!(resolve_request_scheme_with(None, &spoofed, false, &trusted), "http");
+        assert!(!is_trusted_peer_with(peer("203.0.113.9"), &trusted));
+        assert!(is_trusted_peer_with(peer("127.0.0.1"), &trusted));
+    }
+
+    #[test]
+    fn resolve_request_host_guards_forwarded_host_and_preserves_host() {
+        let (trusted, _) = TrustedProxies::parse("127.0.0.1/32");
+        let headers = headers_with(&[
+            ("host", "internal.local:3065"),
+            ("x-forwarded-host", "panel.example.com:8443, proxy.local"),
+        ]);
+
+        // 允许且可信：采信首段
+        assert_eq!(
+            resolve_request_host_with(Some(peer("127.0.0.1")), &headers, 3065, true, &trusted),
+            "panel.example.com:8443"
+        );
+        // 不允许 forwarded host：原样保留 Host
+        assert_eq!(
+            resolve_request_host_with(Some(peer("127.0.0.1")), &headers, 3065, false, &trusted),
+            "internal.local:3065"
+        );
+        // 不可信来源或无 peer：忽略 x-forwarded-host
+        assert_eq!(
+            resolve_request_host_with(Some(peer("198.51.100.5")), &headers, 3065, true, &trusted),
+            "internal.local:3065"
+        );
+        assert_eq!(
+            resolve_request_host_with(None, &headers, 3065, true, &trusted),
+            "internal.local:3065"
+        );
+
+        // 畸形 x-forwarded-host 必须被拒绝并回落 Host
+        for bad in [
+            "evil.com/path",
+            "user@evil.com",
+            "evil.com bad",
+            "evil.com\r\nX-Injected: 1",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert("host", HeaderValue::from_static("safe.local:8080"));
+            if let Ok(v) = HeaderValue::from_str(bad) {
+                h.insert("x-forwarded-host", v);
+            }
+            assert_eq!(
+                resolve_request_host_with(Some(peer("127.0.0.1")), &h, 3065, true, &trusted),
+                "safe.local:8080",
+                "应拒绝非法 x-forwarded-host: {bad:?}"
+            );
+        }
+
+        // 缺失 Host 时回落 127.0.0.1:{fallback_port}
+        assert_eq!(
+            resolve_request_host_with(None, &HeaderMap::new(), 4099, true, &trusted),
+            "127.0.0.1:4099"
+        );
     }
 }

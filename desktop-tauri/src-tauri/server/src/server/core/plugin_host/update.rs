@@ -58,6 +58,9 @@ pub struct ReleaseAssets {
     pub platforms: Vec<(String, String, u64)>,
     pub digests: std::collections::HashMap<String, String>,
     pub require_signed: bool,
+    pub abi: Option<u32>,
+    pub requires: Vec<String>,
+    pub min_app_version: Option<String>,
 }
 
 impl ReleaseAssets {
@@ -276,6 +279,27 @@ pub(super) fn pick_release_assets(
         (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
             .then(|| (text(asset, "browser_download_url"), value.to_ascii_lowercase()))
     }).collect();
+    let abi = release
+        .get("abi")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok());
+    let requires: Vec<String> = release
+        .get("requires")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .take(256)
+                .collect()
+        })
+        .unwrap_or_default();
+    let min_app_version = release
+        .get("minAppVersion")
+        .or_else(|| release.get("min_app_version"))
+        .and_then(Value::as_str)
+        .and_then(|raw| super::wasm::manifest::normalize_min_app_version(Some(raw)));
     Some(ReleaseAssets {
         prerelease: release.get("prerelease").and_then(Value::as_bool) == Some(true)
             || is_prerelease_version(&version),
@@ -286,6 +310,9 @@ pub(super) fn pick_release_assets(
         platforms,
         digests,
         require_signed: false,
+        abi,
+        requires,
+        min_app_version,
     })
 }
 
@@ -784,5 +811,42 @@ mod tests {
             !retired_err.contains("未通过可信签名校验"),
             "下线能力不兼容不应误报签名错误: {retired_err}"
         );
+    }
+
+    #[test]
+    fn pick_release_assets_parses_optional_compatibility_metadata() {
+        let release = json!({
+            "tag_name": "v1.2.0",
+            "abi": 1,
+            "requires": ["http.v1", "future.cap.v1"],
+            "minAppVersion": "v3.8.0",
+            "assets": [
+                {
+                    "name": "agent2api-providers-1.2.0-wasm32-unknown-unknown.zip",
+                    "browser_download_url": "https://example.com/a.zip",
+                    "size": 123
+                }
+            ]
+        });
+        let picked = pick_release_assets(&release, "agent2api-providers", None).expect("release");
+        assert_eq!(picked.abi, Some(1));
+        assert_eq!(picked.requires, vec!["http.v1".to_string(), "future.cap.v1".to_string()]);
+        assert_eq!(picked.min_app_version.as_deref(), Some("3.8.0"));
+
+        let snake_release = json!({
+            "tag_name": "v1.2.1",
+            "min_app_version": "3.9.0",
+            "assets": [
+                {
+                    "name": "agent2api-providers-1.2.1-wasm32-unknown-unknown.zip",
+                    "browser_download_url": "https://example.com/b.zip",
+                    "size": 123
+                }
+            ]
+        });
+        let picked_snake = pick_release_assets(&snake_release, "agent2api-providers", None).expect("release");
+        assert_eq!(picked_snake.abi, None);
+        assert!(picked_snake.requires.is_empty());
+        assert_eq!(picked_snake.min_app_version.as_deref(), Some("3.9.0"));
     }
 }

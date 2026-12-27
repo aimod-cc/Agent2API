@@ -89,7 +89,7 @@ fn public_models(state: &ServerState) -> Vec<Value> {
     for item in catalog::session_models(store) {
         if matches!(
             item.get("kind").and_then(Value::as_str),
-            Some("image" | "embedding" | "rerank" | "decision" | "speech")
+            Some("image" | "embedding" | "rerank" | "decision" | "speech" | "transcription")
         ) {
             continue;
         }

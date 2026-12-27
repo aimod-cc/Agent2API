@@ -44,8 +44,20 @@ pub async fn export_logs(app: AppHandle, query: Option<String>) -> Result<Value,
 /// 路径再被告知「没东西可存」是纯打扰。只有定义没有账号（或反之）仍值得导：
 /// 导出文件现在同时承载两层（v2 起带 `customProviders` 段）。
 #[tauri::command]
-pub async fn export_accounts(app: AppHandle) -> Result<Value, String> {
-    let data = gateway::call("GET", "/api/accounts/export", None).await?;
+pub async fn export_accounts(app: AppHandle, connection: Option<String>) -> Result<Value, String> {
+    let remote = crate::remote::remote();
+    let conn = connection.as_deref();
+    if remote {
+        crate::remote::ready_target(conn)?;
+    }
+    let data = if remote {
+        crate::remote::request(conn, "GET", "/api/accounts/export", None, None, false).await?
+    } else {
+        gateway::call("GET", "/api/accounts/export", None).await?
+    };
+    if remote {
+        crate::remote::check_connection(conn)?;
+    }
     let accounts = data
         .get("accounts")
         .and_then(Value::as_array)
@@ -77,6 +89,9 @@ pub async fn export_accounts(app: AppHandle) -> Result<Value, String> {
     let path = target
         .into_path()
         .map_err(|error| format!("保存路径无效: {error}"))?;
+    if remote {
+        crate::remote::check_connection(conn)?;
+    }
     let text = serde_json::to_string_pretty(&data)
         .map_err(|error| format!("导出内容序列化失败: {error}"))?;
     std::fs::write(&path, text.as_bytes()).map_err(|error| format!("写入账号文件失败: {error}"))?;

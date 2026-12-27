@@ -176,6 +176,7 @@ pub struct PackSummary {
     pub support_state: super::PackSupportState,
     pub required_version: Option<String>,
     pub update_required: bool,
+    pub upgrade_app_required: bool,
     pub compatibility_error: Option<String>,
     pub unavailable_reason: Option<String>,
     /// 是否启用。
@@ -409,6 +410,9 @@ pub fn list_packs() -> Vec<PackSummary> {
             let supported = support_state == super::PackSupportState::Supported;
             let compatibility_error = supported.then(|| disk.compatibility_error.clone()).flatten();
             let update_required = compatibility_error.is_some();
+            let upgrade_app_required = compatibility_error
+                .as_deref()
+                .is_some_and(super::wasm::manifest::error_requires_app_upgrade);
             let manifest = disk.manifest.as_ref().ok();
             let name = manifest
                 .map(|item| display_name(&item.name).to_string())
@@ -445,6 +449,7 @@ pub fn list_packs() -> Vec<PackSummary> {
                 support_state,
                 required_version: None,
                 update_required,
+                upgrade_app_required,
                 compatibility_error,
                 unavailable_reason: super::ownership::unavailable_reason(pack),
                 enabled: pack.enabled,

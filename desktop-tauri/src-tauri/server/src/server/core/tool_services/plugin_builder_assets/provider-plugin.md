@@ -40,12 +40,14 @@
     "wasm32-unknown-unknown": "myprovider.wasm"
   },
   "icons": "assets",
-  "homepage": "https://github.com/owner/repo"
+  "homepage": "https://github.com/owner/repo",
+  "min_app_version": "3.7.6"
 }
 ```
 
 - Set `"provider_category": "web"` for web-session / cookie-based providers (omit or `"agent"` for Agent CLI / IDE providers).
 - `id` must be lowercase alphanumeric + hyphens (`^[a-z0-9][a-z0-9-]*$`, ≤ 64 chars).
+- `min_app_version` (optional, alias `minAppVersion`): minimum Agent2API semver required to install/run this pack. Older hosts ignore unknown fields in `pack.json`, while hosts after `3.7.6` clearly prompt the user to upgrade the app. **Never put unsupported top-level fields in `wasm.json`** (`wasm.json` keeps strict `deny_unknown_fields`).
 
 ### `wasm.json`
 
@@ -179,6 +181,17 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### After `3.7.6` — Optional `min_app_version`, Two-Phase Manifest Validation & Release-Level Compatibility Precheck
+
+- **What changed**:
+  - `pack.json` now accepts optional `"min_app_version"` (alias `"minAppVersion"`), checked before strict `wasm.json` deserialization.
+  - `wasm.json` validation now runs in two phases while keeping 32 KiB / UTF-8 / depth / duplicate-key / `deny_unknown_fields` security rules intact: (1) check `pack.json` `min_app_version`, top-level `abi`, and `requires` (DoS cap 256; retired caps prompt plugin update, unknown caps prompt app upgrade) **before** strict struct deserialization; (2) if strict deserialization fails, distinguish unknown top-level keys and nested unknown fields/variants as app-upgrade hints rather than "invalid format". **Do not add unsupported top-level fields to `wasm.json`**.
+  - Official and third-party catalogs now read optional per-release `abi`, `requires`, and `minAppVersion` (falling back to top-level fields), precheck provider `requires`, pick the highest compatible release within the selected channel (recording `latestIncompatibleVersion`), recompute compatibility on cache read, skip incompatible entries during background auto-update (logged as `skipped` / `"需升级主程序"`), block download before starting, and expose dedicated fields (`hostCompatible`, `upgradeAppRequired`, `missingCapabilities`, `compatibilityReason`) without setting `error: true`.
+- **Effective from**: First Agent2API host release after `3.7.6` (built-in Skill `1.0.15`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible with no rebuild or manifest changes required (`protocol: 1` and `abi: 1` unchanged).
+  - **Older hosts (`<= 3.7.6`)**: Silently ignore unknown `min_app_version` in `pack.json`, and still enforce strict `wasm.json` fields and capability checks.
 
 ### After `3.7.5` — Optional Account-Based Web Fetch on Provider Plugins (`web-search.capabilities` / `web-fetch.fetch`)
 

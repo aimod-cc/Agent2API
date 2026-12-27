@@ -45,7 +45,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
 
@@ -382,9 +382,15 @@ pub async fn chat_completions(
 ///
 /// `/v1/models` 不消耗模型额度，未携带 Key 时可读取公开清单。
 /// 携带 Key 时必须有效，列表按同一份鉴权结果的白名单过滤。
-pub async fn list_models(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+pub async fn list_models(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
     let scope = if headers.contains_key("x-api-key") || headers.contains_key(axum::http::header::AUTHORIZATION) {
-        match super::model_access::authenticate(&headers, "") {
+        let auth_result = super::model_access::authenticate(&headers, "");
+        crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+        match auth_result {
             Ok(access) => access.scope,
             Err(error) => return error.payload_response(),
         }
@@ -411,9 +417,15 @@ pub async fn list_models(State(state): State<ServerState>, headers: HeaderMap) -
 /// GET /claude-desktop/v1/models —— Claude Desktop 3P 专用模型发现入口。
 /// 与 `/v1/models` 共用可选 Key 鉴权与 `KeyScope` 过滤，并将非 Claude 角色模型无状态编码为
 /// Claude Desktop 认可的安全路由 ID，避免触发客户端 fail-all 校验拒收整组模型。
-pub async fn list_claude_desktop_models(State(state): State<ServerState>, headers: HeaderMap) -> Response {
+pub async fn list_claude_desktop_models(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
     let scope = if headers.contains_key("x-api-key") || headers.contains_key(axum::http::header::AUTHORIZATION) {
-        match super::model_access::authenticate(&headers, "") {
+        let auth_result = super::model_access::authenticate(&headers, "");
+        crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+        match auth_result {
             Ok(access) => access.scope,
             Err(error) => return error.payload_response(),
         }

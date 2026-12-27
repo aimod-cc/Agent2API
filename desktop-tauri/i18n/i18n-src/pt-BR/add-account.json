@@ -1152,5 +1152,6 @@
   "your-company.vpc.qwenwork.cn 或 https://your-company.vpc.qwenwork.cn": "your-company.vpc.qwenwork.cn ou https://your-company.vpc.qwenwork.cn",
   "zcode-switch 加密导出包": "Pacote criptografado zcode-switch",
   "zcode-switch 里没有属于当前版本的账号（另有 {n} 个「{other}」账号）": "Nenhuma conta no zcode-switch corresponde a esta edição ({n} conta(s) \"{other}\" encontrada(s))",
-  "zcode-switch 账号包": "Pacote de contas zcode-switch"
+  "zcode-switch 账号包": "Pacote de contas zcode-switch",
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "Preencha a URL base compatível com OpenAI até /v1; não precisa adicionar /chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone, /audio/speech ou /audio/transcriptions"
 }

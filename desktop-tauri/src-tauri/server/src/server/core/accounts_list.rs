@@ -181,13 +181,18 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
     } else {
         display.into_iter().skip(offset).take(size).collect()
     };
-    let antigravity_local_active = if !query.mobile
+    let has_antigravity_local = !query.mobile
         && plugin_host::wasm::desktop_launch::host_supported().is_ok()
         && page_accounts
             .iter()
-            .any(|account| routing::provider_of(account) == "antigravity")
-    {
+            .any(|account| routing::provider_of(account) == "antigravity");
+    let antigravity_local_active = if has_antigravity_local {
         plugin_host::wasm::antigravity_acp::detect_local_active_accounts(store)
+    } else {
+        HashMap::new()
+    };
+    let antigravity_local_isolated = if has_antigravity_local {
+        plugin_host::wasm::desktop_launch::isolated::running_accounts_for("antigravity")
     } else {
         HashMap::new()
     };
@@ -201,6 +206,9 @@ pub fn page(store: &AccountStore, query: &AccountListQuery, ids_only: bool) -> V
         }
         if let Some(clients) = antigravity_local_active.get(&id).filter(|list| !list.is_empty()) {
             account["localActiveClients"] = json!(clients);
+        }
+        if let Some(isolated_clients) = antigravity_local_isolated.get(&id).filter(|list| !list.is_empty()) {
+            account["localIsolatedClients"] = json!(isolated_clients);
         }
         account["detailsLoaded"] = Value::Bool(true);
         account

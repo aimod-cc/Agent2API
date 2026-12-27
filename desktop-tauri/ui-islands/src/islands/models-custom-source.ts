@@ -235,6 +235,7 @@ export const CUSTOM_PROTOCOL_OPTIONS = [
   { value: 'systemone', label: 'System One (/systemone)', shortLabel: 'System One' },
   { value: 'tts', label: 'OpenAI - Speech (/audio/speech)', shortLabel: 'Speech' },
   { value: 'gemini_tts', label: 'Gemini - Speech (/audio/speech, 翻译)', shortLabel: 'Gemini Speech' },
+  { value: 'transcription', label: 'OpenAI - Transcription (/audio/transcriptions)', shortLabel: 'Transcription' },
 ] as const
 
 export type CustomProtocolValue = (typeof CUSTOM_PROTOCOL_OPTIONS)[number]['value']
@@ -288,6 +289,10 @@ export function previewCustomEndpointUrl(baseUrl: unknown, protocol: unknown, ur
   if (proto === 'gemini_tts') {
     const versioned = geminiVersionedBase(base)
     return versioned ? `${versioned}/models/{model}:generateContent${suffix}` : ''
+  }
+  if (proto === 'transcription') {
+    const cleanBase = base.replace(/\/audio\/transcriptions$/i, '')
+    return `${cleanBase}/audio/transcriptions${suffix}`
   }
   if (proto === 'embeddings') {
     return `${base}/embeddings${suffix}`
@@ -600,9 +605,11 @@ export function buildView(id: string): { models: ManageModel[]; mappings: Manage
             ? 'rerank'
             : (effectiveProtocol === 'tts' || effectiveProtocol === 'gemini_tts')
               ? 'speech'
-              : (effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone')
-                ? 'decision'
-                : (typeof raw?.kind === 'string' ? raw.kind : undefined),
+              : effectiveProtocol === 'transcription'
+                ? 'transcription'
+                : (effectiveProtocol === 'decisions' || effectiveProtocol === 'systemone')
+                  ? 'decision'
+                  : (typeof raw?.kind === 'string' ? raw.kind : undefined),
       output_modalities: effectiveProtocol === 'images' || effectiveProtocol === 'images_edits'
         ? ['image']
         : undefined,

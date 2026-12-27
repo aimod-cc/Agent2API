@@ -21,9 +21,13 @@ use windows::Win32::System::Threading::{
     WaitForSingleObject, PROCESS_ACCESS_RIGHTS, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE, WM_CLOSE,
+};
 
 use super::super::declaration::HotSwitch;
+use super::super::isolated;
 use crate::server::core::plugin_host::wasm::desktop_launch::paths;
 
 #[derive(Clone)]
@@ -130,6 +134,7 @@ pub fn running_executables(names: &[String], include_all_args: bool) -> Result<V
     let mut system = system();
     let candidates: Vec<_> = system.processes().iter().filter(|(_, process)| {
         !has_isolated_gemini_dir(process.cmd())
+            && !isolated::is_managed_user_data_arg(process.cmd())
             && names.iter().any(|name| process.name().to_string_lossy().eq_ignore_ascii_case(name))
             && (include_all_args || !is_non_main_cmd(process.cmd()))
     }).map(|(pid, _)| *pid).collect();
@@ -156,6 +161,7 @@ fn has_explicit_profile(cmd: &[OsString]) -> bool {
 fn main_root_pids(system: &mut sysinfo::System, executable: &Path, include_all_args: bool) -> HashSet<u32> {
     let candidates: Vec<_> = system.processes().iter().filter(|(_, process)| {
         !has_isolated_gemini_dir(process.cmd())
+            && !isolated::is_managed_user_data_arg(process.cmd())
             && observed_exe(process).is_some_and(|path| paths::same(path, executable))
             && (include_all_args || !is_non_main_cmd(process.cmd()))
     }).map(|(pid, _)| *pid).collect();
@@ -614,6 +620,189 @@ pub fn start(executable: &Path, proxy: Option<&super::super::proxy::LaunchProxy>
         std::thread::sleep(Duration::from_millis(100));
     }
     Err("凭证已切换，但客户端启动结果未确认".into())
+}
+
+fn isolated_root_pids(system: &mut sysinfo::System, executable: &Path, user_data_dir: &Path) -> HashSet<u32> {
+    let target_key = isolated::normalize_dir_key(user_data_dir);
+    let candidates: Vec<_> = system.processes().iter().filter(|(_, process)| {
+        !has_isolated_gemini_dir(process.cmd())
+            && observed_exe(process).is_some_and(|path| paths::same(path, executable))
+            && !is_non_main_cmd(process.cmd())
+            && isolated::extract_user_data_dir(process.cmd())
+                .is_some_and(|dir| isolated::normalize_dir_key(&dir) == target_key)
+    }).map(|(pid, _)| *pid).collect();
+    let node_pids = run_as_node_pids(system, &candidates);
+    candidates
+        .into_iter()
+        .map(|pid| pid.as_u32())
+        .filter(|pid| !node_pids.contains(pid))
+        .collect()
+}
+
+fn isolated_targets(executable: &Path, user_data_dir: &Path) -> Result<Vec<(u32, PathBuf, u64)>, String> {
+    let executable = paths::checked(executable, false)?;
+    let mut system = system();
+    let root = executable.parent().ok_or("客户端安装目录不可用")?;
+    let current = std::process::id();
+    let roots = isolated_root_pids(&mut system, &executable, user_data_dir);
+    if roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let selected = expand_descendants(&system, &roots, root);
+    if selected.contains(&current) {
+        return Err("不能关闭主程序自己的进程".into());
+    }
+    verified_processes(&system, &selected, root)
+}
+
+pub fn running_isolated(executable: &Path, user_data_dir: &Path) -> Result<bool, String> {
+    Ok(!isolated_targets(executable, user_data_dir)?.is_empty())
+}
+
+pub fn running_isolated_dirs(managed_root: &Path) -> HashSet<String> {
+    let root_key = isolated::normalize_dir_key(managed_root);
+    if root_key.is_empty() {
+        return HashSet::new();
+    }
+    let system = system();
+    let mut active = HashSet::new();
+    for (_, process) in system.processes() {
+        if has_isolated_gemini_dir(process.cmd()) || is_non_main_cmd(process.cmd()) {
+            continue;
+        }
+        let Some(dir) = isolated::extract_user_data_dir(process.cmd()) else {
+            continue;
+        };
+        let key = isolated::normalize_dir_key(&dir);
+        if key.len() > root_key.len()
+            && key.starts_with(&root_key)
+            && key.as_bytes().get(root_key.len()) == Some(&b'\\')
+        {
+            active.insert(key);
+        }
+    }
+    active
+}
+
+pub fn close_isolated(executable: &Path, user_data_dir: &Path) -> Result<bool, String> {
+    let original = isolated_targets(executable, user_data_dir)?;
+    if original.is_empty() {
+        return Ok(false);
+    }
+    let selected: HashSet<_> = original.iter().map(|(id, _, _)| *id).collect();
+    let mut window_state = CloseWindowState { selected: &selected, sent: false };
+    unsafe { EnumWindows(Some(close_window), LPARAM(&mut window_state as *mut _ as isize)) }
+        .map_err(|_| "无法请求独立窗口关闭")?;
+    if window_state.sent {
+        let grace = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < grace {
+            if isolated_targets(executable, user_data_dir)?.is_empty() {
+                return Ok(true);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    let mut active = isolated_targets(executable, user_data_dir)?;
+    let snapshot = system();
+    let active_ids: HashSet<u32> = active.iter().map(|(id, _, _)| *id).collect();
+    active.sort_by_key(|(id, path, _)| {
+        let has_active_parent = snapshot
+            .process(sysinfo::Pid::from_u32(*id))
+            .and_then(|process| process.parent())
+            .is_some_and(|parent| active_ids.contains(&parent.as_u32()));
+        (usize::from(has_active_parent), usize::from(!paths::same(path, executable)))
+    });
+    for (id, path, started) in active {
+        terminate(id, &path, started)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if isolated_targets(executable, user_data_dir)?.is_empty() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("独立窗口进程尚未全部退出，请手动关闭后重试".into())
+}
+
+struct FocusWindowState<'a> {
+    selected: &'a HashSet<u32>,
+    focused: bool,
+}
+
+unsafe extern "system" fn focus_window(
+    window: windows::Win32::Foundation::HWND,
+    value: LPARAM,
+) -> windows::core::BOOL {
+    let state = &mut *(value.0 as *mut FocusWindowState<'_>);
+    let mut pid = 0;
+    GetWindowThreadProcessId(window, Some(&mut pid));
+    if state.selected.contains(&pid) && IsWindowVisible(window).as_bool() {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(window);
+        let _ = SetForegroundWindow(window);
+        state.focused = true;
+        return windows::core::BOOL(0);
+    }
+    windows::core::BOOL(1)
+}
+
+pub fn focus_isolated(executable: &Path, user_data_dir: &Path) -> Result<bool, String> {
+    let executable = paths::checked(executable, false)?;
+    let mut sys = system();
+    let roots = isolated_root_pids(&mut sys, &executable, user_data_dir);
+    if roots.is_empty() {
+        return Ok(false);
+    }
+    let mut state = FocusWindowState { selected: &roots, focused: false };
+    let _ = unsafe { EnumWindows(Some(focus_window), LPARAM(&mut state as *mut _ as isize)) };
+    Ok(state.focused)
+}
+
+pub fn start_isolated(
+    executable: &Path,
+    user_data_dir: &Path,
+    proxy: Option<&super::super::proxy::LaunchProxy>,
+    args: &[String],
+    env_vars: &[(String, String)],
+) -> Result<(), String> {
+    paths::checked(executable, false)?;
+    if running_isolated(executable, user_data_dir)? {
+        return Err("该账号的独立窗口已经在运行，未再次启动".into());
+    }
+    let mut command = std::process::Command::new(executable);
+    command
+        .current_dir(executable.parent().ok_or("客户端安装目录不可用")?)
+        .creation_flags(0x08000000)
+        .args(args);
+    for (key, value) in env_vars {
+        command.env(key, value);
+    }
+    if let Some(proxy) = proxy {
+        for key in ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"] {
+            command.env_remove(key);
+        }
+        command
+            .env("HTTP_PROXY", &proxy.url)
+            .env("HTTPS_PROXY", &proxy.url)
+            .env("ALL_PROXY", &proxy.url)
+            .env("NO_PROXY", "localhost,127.0.0.1,::1")
+            .arg(format!("--proxy-server={}", proxy.url));
+    }
+    let mut child = command.spawn().map_err(|_| "凭证已准备，但独立窗口未能启动")?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if running_isolated(executable, user_data_dir)? {
+            return Ok(());
+        }
+        if child.try_wait().map_err(|_| "独立窗口启动结果未确认")?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err("凭证已准备，但独立窗口启动结果未确认".into())
 }
 
 #[cfg(test)]

@@ -2755,6 +2755,21 @@ pub fn shim_js() -> &'static str {
       return call('POST', '/api/panel/ip-blacklist/unban', { ip: String(ip || '') });
     },
     clearIpBlacklist: function () { return call('POST', '/api/panel/ip-blacklist/clear', {}); },
+    getIpWhitelist: function () { return call('GET', '/api/panel/ip-whitelist'); },
+    saveIpWhitelistSettings: function (payload) {
+      return call('PUT', '/api/panel/ip-whitelist/settings', payload || {});
+    },
+    addIpWhitelistEntry: function (payload) {
+      return call('POST', '/api/panel/ip-whitelist/add', payload || {});
+    },
+    removeIpWhitelistEntry: function (cidr) {
+      return call('POST', '/api/panel/ip-whitelist/remove', { cidr: String(cidr || '') });
+    },
+    clearIpWhitelist: function () { return call('POST', '/api/panel/ip-whitelist/clear', {}); },
+    getApiKeyManagement: function () { return call('GET', '/api/panel/api-key-management'); },
+    saveApiKeyManagement: function (allow) {
+      return call('PUT', '/api/panel/api-key-management', { allowApiKeyManagement: allow === true });
+    },
 
     // ── models.dev 模型元数据（能力位与逐模型思考档位）──
     // 与上面几个开关同形：GET 读（开关 + 索引状态）、PUT 写开关；
@@ -2911,7 +2926,7 @@ pub fn shim_js() -> &'static str {
   };
 
   if (desktop) {
-    ['exportLogs', 'exportAccounts', 'exportAccountFiles', 'importAccounts',
+    ['exportLogs', 'importAccounts',
       'getSystemInfo', 'cloudSyncUpload', 'cloudSyncDownload', 'importCloudSyncKey',
       'checkUpdate', 'downloadUpdate', 'updateProgress', 'cancelUpdate', 'runInstaller',
       'installUpdate', 'startSystemdUpdate', 'startWindowsServiceUpdate', 'restartService'].forEach(function (name) { desktop[name] = webApi[name]; });

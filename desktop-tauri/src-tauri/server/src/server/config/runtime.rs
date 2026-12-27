@@ -117,6 +117,8 @@ pub struct RuntimeConfig {
     pub(super) cors_enabled: bool,
     /// 配额查询 API 是否允许访问，默认 `false`，见 `KEY_QUOTA_API_ENABLED`。
     pub(super) quota_api_enabled: bool,
+    /// 管理员登录开启后是否允许不受限 API Key 访问普通管理接口，默认 `false`。
+    pub(super) allow_api_key_management: bool,
     /// AI 助手配置（助手页「助手设置」抽屉：默认行为 / 系统提示词 / 工具勾选）。
     ///
     /// 与 `prompt` 同一模式：低频读取 + 整块进出（只有助手页的设置抽屉与对话
@@ -252,6 +254,11 @@ impl RuntimeConfig {
     /// 配额查询 API 是否允许访问（默认关闭）。
     pub fn quota_api_enabled(&self) -> bool {
         self.quota_api_enabled
+    }
+
+    /// 持久化配置中是否允许不受限 API Key 访问普通管理接口（默认关闭）。
+    pub fn allow_api_key_management(&self) -> bool {
+        self.allow_api_key_management
     }
 
     /// 「丢弃保活换行分片」开关（与能力位相与后才生效，见字段说明）

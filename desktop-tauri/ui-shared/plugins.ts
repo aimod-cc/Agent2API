@@ -24,6 +24,7 @@ export type PackSummary = {
   supportState?: 'supported' | 'legacy_unsupported'
   requiredVersion?: string | null
   updateRequired?: boolean
+  upgradeAppRequired?: boolean
   compatibilityError?: string | null
   unavailableReason?: string | null
   enabled: boolean
@@ -77,6 +78,13 @@ export type StorePlugin = {
   repository?: string | null
   origins?: string[]
   requires?: string[]
+  abi?: number | null
+  minAppVersion?: string | null
+  hostCompatible?: boolean
+  upgradeAppRequired?: boolean
+  missingCapabilities?: string[]
+  compatibilityReason?: string | null
+  latestIncompatibleVersion?: string | null
   verified?: boolean
   sourceKind?: 'official' | 'community_wasm' | 'custom_source'
   sourceId?: string | null
@@ -203,6 +211,12 @@ export type PluginUpdate = {
   reason: string | null
   error: boolean
   catalogError?: boolean
+  hostCompatible?: boolean
+  upgradeAppRequired?: boolean
+  missingCapabilities?: string[]
+  minAppVersion?: string | null
+  compatibilityReason?: string | null
+  latestIncompatibleVersion?: string | null
   sourceKind?: 'official' | 'community_wasm' | 'custom_source'
   sourceId?: string | null
   repository?: string | null

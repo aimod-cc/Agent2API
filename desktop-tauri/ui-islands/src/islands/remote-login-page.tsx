@@ -323,7 +323,11 @@ export function RemoteLoginPage({
                   value={apiKey}
                   onChange={event => setApiKey(event.target.value)}
                 />
-                <FieldDescription>{t('使用有管理权限的 Key；受限模型 Key 不能登录面板。')}</FieldDescription>
+                <FieldDescription>
+                  {panel.registered
+                    ? t('管理员登录已开启，推荐使用管理员账号登录；若需使用 Key 登录，请先在「设置 → 安全 → 管理接口访问控制」中开启允许。受限模型 Key 不能登录面板。')
+                    : t('使用有管理权限的 Key；受限模型 Key 不能登录面板。')}
+                </FieldDescription>
               </Field>
             ) : (
               <>

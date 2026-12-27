@@ -94,6 +94,11 @@ fn enrich_provider_with(provider: &mut Value, pricing: &ModelPricingSettings, no
             object.remove("output_modalities");
             object.remove("supports_image_generation");
             object.remove("supports_image_editing");
+        } else if custom_providers::is_transcription_protocol(&effective_protocol) {
+            object.insert("kind".to_string(), json!("transcription"));
+            object.remove("output_modalities");
+            object.remove("supports_image_generation");
+            object.remove("supports_image_editing");
         } else if effective_protocol == custom_providers::PROTOCOL_EMBEDDINGS {
             object.insert("kind".to_string(), json!("embedding"));
             object.remove("output_modalities");

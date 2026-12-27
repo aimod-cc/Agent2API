@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{Extensions, HeaderMap};
 use axum::response::Response;
 use serde_json::{json, Value};
 
@@ -13,8 +13,14 @@ use crate::server::{config, errors, http, ServerState};
 
 /// Read cached balances only. This deliberately uses read-only authentication:
 /// metadata must not consume key usage limits or model-call capacity.
-pub async fn quota(State(state): State<ServerState>, headers: HeaderMap) -> Response {
-    let access = match super::model_access::authenticate(&headers, "") {
+pub async fn quota(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
+    let auth_result = super::model_access::authenticate(&headers, "");
+    crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+    let access = match auth_result {
         Ok(access) => access,
         Err(error) => return error.payload_response(),
     };

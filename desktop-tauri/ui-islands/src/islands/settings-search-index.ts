@@ -421,6 +421,24 @@ export const SETTINGS_SEARCH_ENTRIES: SettingsSearchEntry[] = [
 
   // ── 安全 ──
   {
+    id: 'security-ip-whitelist',
+    category: 'security',
+    title: t('全局 IP 白名单'),
+    summary: t('仅允许指定 IP 或 CIDR 网段访问管理面板或网关 API，支持本机豁免与环境变量应急解锁'),
+    keywords: 'ip 白名单 cidr 网段 放行 限制 访问控制 防火墙 whitelist allowlist',
+    selector: '#ip-whitelist-section',
+    heading: t('全局 IP 白名单'),
+  },
+  {
+    id: 'security-api-key-management',
+    category: 'security',
+    title: t('管理接口访问控制'),
+    summary: t('控制在启用管理员登录后是否允许不受限 API Key 访问普通管理接口'),
+    keywords: 'api key 管理接口 权限 管理员会话 allowApiKeyManagement 访问控制',
+    selector: '#api-key-management-section',
+    heading: t('管理接口访问控制'),
+  },
+  {
     id: 'security-privacy',
     category: 'security',
     title: t('隐私脱敏'),

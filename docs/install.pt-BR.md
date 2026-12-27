@@ -152,6 +152,9 @@ Tanto o administrador quanto a chave de gateway podem ser predefinidos por vari�
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Endereço de escuta (padrão `0.0.0.0`) / porta (padrão `3065`) |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | Caminhos da cadeia de certificados PEM e da chave privada sem senha. Defina ambos para usar HTTPS no gateway e no painel sem mudar as portas. Deixe ambos vazios para usar HTTP. Se faltar um ou a leitura falhar, o servidor não inicia. |
 | `AGENT2API_TRUSTED_PROXIES` | Lista branca de IPs/CIDRs de proxies reversos confiáveis separados por vírgula (ex.: `127.0.0.1/32,10.0.0.0/8`). Vazia por padrão (cabeçalhos de encaminhamento são ignorados); quando o par direto corresponde, o IP do cliente é resolvido da direita para a esquerda em `X-Forwarded-For` |
+| `AGENT2API_IP_WHITELIST` | Regras somente leitura da lista branca global de IPs (IP/CIDR separados por vírgula, ex.: `10.0.0.0/8,203.0.113.5`). Mescladas às regras do banco e exibidas como somente leitura no painel |
+| `AGENT2API_IP_WHITELIST_DISABLE` | Defina como `1` / `true` / `on` para ignorar temporariamente a lista branca global de IPs (apenas para desbloqueio emergencial; remova e reinicie após corrigir as regras) |
+| `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | Sobrescreve se chaves de API irrestritas podem acessar endpoints de gerenciamento comuns com o login de administrador ativo (`1`/`true`/`0`/`false`). Segue o painel (desativado por padrão) quando ausente; configurações críticas de segurança sempre exigem sessão de administrador |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Tamanho máximo do corpo de uma requisição de inferência em bytes (inteiro positivo, sem limite por padrão). Requisições maiores recebem HTTP 413. |
 | `AGENT2API_PANEL_PORT` | Separa o painel em outra porta: o plano de gerenciamento escuta nela e a porta principal serve apenas `/v1/*` |
 | `AGENT2API_ALLOW_NO_KEY` | `1` desativa o fail-closed (somente redes internas) |
@@ -211,6 +214,9 @@ Variáveis de ambiente (todas opcionais):
 | `AGENT2API_HOST` / `AGENT2API_PROXY_PORT` | Endereço de escuta (padrão `0.0.0.0`) / porta (padrão `3065`) |
 | `AGENT2API_TLS_CERT` / `AGENT2API_TLS_KEY` | Caminhos da cadeia de certificados PEM e da chave privada sem senha. Defina ambos para usar HTTPS no gateway e no painel sem mudar as portas. Deixe ambos vazios para usar HTTP. Se faltar um ou a leitura falhar, o servidor não inicia. |
 | `AGENT2API_TRUSTED_PROXIES` | Lista branca de IPs/CIDRs de proxies reversos confiáveis separados por vírgula (ex.: bridge padrão do Docker `172.17.0.1/32` ou sub-rede interna `172.16.0.0/12`). Vazia por padrão (cabeçalhos de encaminhamento são ignorados); quando o par direto corresponde, o IP do cliente é resolvido da direita para a esquerda em `X-Forwarded-For`. Obrigatória atrás do Nginx ou outro proxy reverso para evitar que o bloqueio de força bruta bloqueie o IP da bridge |
+| `AGENT2API_IP_WHITELIST` | Regras somente leitura da lista branca global de IPs (IP/CIDR separados por vírgula, ex.: `10.0.0.0/8,203.0.113.5`). Mescladas às regras do banco e exibidas como somente leitura no painel |
+| `AGENT2API_IP_WHITELIST_DISABLE` | Defina como `1` / `true` / `on` para ignorar temporariamente a lista branca global de IPs (apenas para desbloqueio emergencial; remova e reinicie após corrigir as regras) |
+| `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | Sobrescreve se chaves de API irrestritas podem acessar endpoints de gerenciamento comuns com o login de administrador ativo (`1`/`true`/`0`/`false`). Segue o painel (desativado por padrão) quando ausente; configurações críticas de segurança sempre exigem sessão de administrador |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Tamanho máximo do corpo de uma requisição de inferência em bytes (inteiro positivo, sem limite por padrão). Requisições maiores recebem HTTP 413. |
 | `AGENT2API_ALLOW_NO_KEY` | `1` desativa o fail-closed (serve `/v1` mesmo sem chave configurada — só para redes internas) |
 | `AGENT2API_CAPTCHA_ENABLED` | Widget de verificação humana na tela de login: `1` ativado (padrão), `0` desativado |
@@ -348,6 +354,11 @@ location = /api/panel/events {
 >    ```
 >
 >    Configure `AGENT2API_TRUSTED_PROXIES` assim que possível para evitar novos bloqueios.
+>
+> **Como recuperar se ficar bloqueado pela lista branca global de IPs?**
+>
+> 1. **Recomendado (desvio temporário)**: defina `AGENT2API_IP_WHITELIST_DISABLE=1` no serviço ou contêiner e reinicie para ignorar temporariamente a lista branca. Entre no painel, ajuste ou desative as regras em Configurações → Segurança → Lista branca global de IPs, e depois remova a variável e reinicie novamente.
+> 2. **Limpeza pelo banco**: a lista branca fica salva na tabela `kv` de `agent2api.db` (chave `panelIpWhitelist`). Pare o serviço/contêiner, execute `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpWhitelist';"` e inicie novamente (contas, chaves do gateway e logs não são afetados).
 
 ## Celular
 

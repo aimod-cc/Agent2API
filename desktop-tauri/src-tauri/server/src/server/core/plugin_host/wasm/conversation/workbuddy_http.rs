@@ -473,6 +473,10 @@ fn bad_params(message: impl Into<String>) -> proto::WireError {
     proto::WireError::with_code(message, "bad_params")
 }
 
+fn account_request_invalid(message: impl Into<String>) -> proto::WireError {
+    proto::WireError::with_code(message, "account_request_invalid")
+}
+
 fn payload_too_large() -> proto::WireError {
     proto::WireError::with_code(
         format!("WorkBuddy 国内版请求内容超过 {} MiB 上限，请缩短对话历史或减少图片后重试", MAX_BODY / (1024 * 1024)),
@@ -513,19 +517,19 @@ fn non_stream_request() -> proto::WireError {
 }
 
 pub(super) fn invalid_endpoint() -> proto::WireError {
-    bad_params("WorkBuddy 国内版对话地址无效（仅允许官方国内对话端点），请检查账号端点设置或重新登录")
+    account_request_invalid("WorkBuddy 国内版对话地址无效（仅允许官方国内对话端点），请检查账号端点设置或重新登录")
 }
 
 fn invalid_token() -> proto::WireError {
-    bad_params("WorkBuddy 国内版账号登录令牌缺失或格式无效，请重新登录账号")
+    account_request_invalid("WorkBuddy 国内版账号登录令牌缺失或格式无效，请重新登录账号")
 }
 
 fn invalid_header_chars() -> proto::WireError {
-    bad_params("WorkBuddy 国内版请求头包含无效字符，请检查账号信息（如部门名称）或自定义客户端标识")
+    account_request_invalid("WorkBuddy 国内版请求头包含无效字符，请检查账号信息（如部门名称）或自定义客户端标识")
 }
 
 fn invalid_headers() -> proto::WireError {
-    bad_params("WorkBuddy 国内版请求头不合规或超出上限，请检查自定义请求头及插件版本")
+    account_request_invalid("WorkBuddy 国内版请求头不合规或超出上限，请检查自定义请求头及插件版本")
 }
 
 fn incompatible_params() -> proto::WireError {
@@ -571,7 +575,7 @@ mod tests {
             "url": "https://www.codebuddy.cn/v2/chat/completions"
         }))
         .unwrap_err();
-        assert_eq!(err.code.as_deref(), Some("bad_params"));
+        assert_eq!(err.code.as_deref(), Some("account_request_invalid"));
         assert_eq!(err.message, invalid_endpoint().message);
     }
 
@@ -611,6 +615,7 @@ mod tests {
             "Accept": "text/event-stream"
         }))
         .unwrap_err();
+        assert_eq!(missing_token.code.as_deref(), Some("account_request_invalid"));
         assert_eq!(missing_token.message, invalid_token().message);
 
         let invalid_chars = validate_headers(&json!({
@@ -620,6 +625,7 @@ mod tests {
             "X-Department-Info": "line1\nline2"
         }))
         .unwrap_err();
+        assert_eq!(invalid_chars.code.as_deref(), Some("account_request_invalid"));
         assert_eq!(invalid_chars.message, invalid_header_chars().message);
 
         let forbidden = validate_headers(&json!({
@@ -629,6 +635,7 @@ mod tests {
             "Cookie": "sid=1"
         }))
         .unwrap_err();
+        assert_eq!(forbidden.code.as_deref(), Some("account_request_invalid"));
         assert_eq!(forbidden.message, invalid_headers().message);
     }
 

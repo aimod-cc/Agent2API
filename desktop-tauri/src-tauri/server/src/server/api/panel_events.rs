@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::server::core::panel_events::{self, Revisions};
-use crate::server::{access, api::model_access, ServerState};
+use crate::server::ServerState;
 
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const COALESCE: Duration = Duration::from_millis(150);
@@ -33,14 +33,18 @@ struct Events {
 }
 
 fn authorized(headers: &HeaderMap) -> bool {
-    if access::session_valid(headers) {
-        return true;
-    }
-    if let Ok(access) = model_access::authenticate(headers, "") {
-        return !access.scope.as_ref().is_some_and(crate::server::core::key_scope::KeyScope::is_restricted);
-    }
-    !access::panel_gate() && !access::panel_auth_enabled()
-        && crate::server::config::current().active_api_keys().is_empty()
+    use crate::server::http::{check_management_auth, ManagementAuthDecision};
+    matches!(
+        check_management_auth(headers, "/api/panel/events"),
+        ManagementAuthDecision::AllowSession
+            | ManagementAuthDecision::AllowApiKey(_)
+            | ManagementAuthDecision::AllowAnonymous
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn authorized_for_test(headers: &HeaderMap) -> bool {
+    authorized(headers)
 }
 
 #[derive(Clone, Copy)]

@@ -1152,6 +1152,7 @@ pub async fn login_remote_callback(
     State(state): State<ServerState>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
 ) -> Response {
     use crate::server::core::login::callback_page;
 
@@ -1167,7 +1168,9 @@ pub async fn login_remote_callback(
     let provider = task.snapshot().provider;
     let provider_ref = (!provider.trim().is_empty()).then_some(provider.as_str());
     if provider == "raccoon" && task.snapshot().method_index.is_some() {
-        let callback = match original_callback_url(&uri, &headers) {
+        let peer = crate::server::trusted_proxies::peer_from_extensions(&extensions);
+        let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(&extensions);
+        let callback = match original_callback_url(&uri, &headers, peer, native_tls) {
             Ok(value) => value,
             Err(error) => return callback_page::error_response(error.status_code, provider_ref, &error.message),
         };
@@ -1893,6 +1896,7 @@ pub async fn login_lobsterai_callback(
     State(state): State<ServerState>,
     OriginalUri(uri): OriginalUri,
     headers: axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     use crate::server::core::login::callback_page;
@@ -1910,7 +1914,9 @@ pub async fn login_lobsterai_callback(
             return callback_page::error_response(error.status_code, Some(lobsterai), &error.message);
         }
         if task.adapter().is_some() {
-            let callback_url = match original_callback_url(&uri, &headers) {
+            let peer = crate::server::trusted_proxies::peer_from_extensions(&extensions);
+            let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(&extensions);
+            let callback_url = match original_callback_url(&uri, &headers, peer, native_tls) {
                 Ok(url) => url,
                 Err(error) => return callback_page::error_response(error.status_code, Some(lobsterai), &error.message),
             };
@@ -1956,6 +1962,7 @@ pub async fn login_antigravity_callback(
     State(state): State<ServerState>,
     OriginalUri(uri): OriginalUri,
     headers: axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     use crate::server::core::login::callback_page;
@@ -1975,7 +1982,9 @@ pub async fn login_antigravity_callback(
             "回调缺少 state 或授权码，请重新发起网页登录",
         );
     }
-    let callback_url = match original_callback_url(&uri, &headers) {
+    let peer = crate::server::trusted_proxies::peer_from_extensions(&extensions);
+    let native_tls = crate::server::trusted_proxies::native_tls_from_extensions(&extensions);
+    let callback_url = match original_callback_url(&uri, &headers, peer, native_tls) {
         Ok(url) => url,
         Err(error) => return callback_page::error_response(error.status_code, Some(antigravity), &error.message),
     };
@@ -1990,6 +1999,8 @@ pub async fn login_antigravity_callback(
 pub(super) fn original_callback_url(
     uri: &axum::http::Uri,
     headers: &axum::http::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
+    native_tls: bool,
 ) -> Result<String, crate::server::errors::GatewayError> {
     use crate::server::errors::GatewayError;
     if uri.scheme_str().is_some() && uri.authority().is_some() { return Ok(uri.to_string()); }
@@ -1997,18 +2008,17 @@ pub(super) fn original_callback_url(
         .ok_or_else(|| GatewayError::bad_request("登录回调缺少原始主机地址"))?;
     host.parse::<axum::http::uri::Authority>()
         .map_err(|_| GatewayError::bad_request("登录回调主机地址无效"))?;
-    // 原生 TLS 会覆盖此头，反代可能传递逗号分隔的协议链。
-    let https = headers.get("x-forwarded-proto")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(',').next())
-        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
-    let scheme = if https { "https" } else { "http" };
+    let scheme = crate::server::trusted_proxies::resolve_request_scheme(peer, headers, native_tls);
     Ok(format!("{scheme}://{host}{uri}"))
 }
 
 #[test]
 fn callback_preserves_forwarded_scheme_and_raw_query() {
     use axum::http::{header::HOST, HeaderMap, Uri};
+    use crate::server::trusted_proxies::{resolve_request_scheme_with, TrustedProxies};
+    let (trusted, _) = TrustedProxies::parse("127.0.0.1/32");
+    let trusted_peer = Some("127.0.0.1:54321".parse::<std::net::SocketAddr>().unwrap());
+    let untrusted_peer = Some("203.0.113.5:54321".parse::<std::net::SocketAddr>().unwrap());
     let mut headers = HeaderMap::new();
     headers.insert(HOST, "login.example:8443".parse().unwrap());
     let path = "/auth/callback?code=a%2Bb&state=x%2Fy";
@@ -2019,15 +2029,26 @@ fn callback_preserves_forwarded_scheme_and_raw_query() {
         ("invalid", "http"),
     ] {
         headers.insert("x-forwarded-proto", proto.parse().unwrap());
-        assert_eq!(
-            original_callback_url(&uri, &headers).unwrap(),
-            format!("{expected}://login.example:8443{path}")
-        );
+        let scheme = resolve_request_scheme_with(trusted_peer, &headers, false, &trusted);
+        assert_eq!(scheme, expected);
     }
+    headers.insert("x-forwarded-proto", "HTTPS, http".parse().unwrap());
+    assert_eq!(resolve_request_scheme_with(untrusted_peer, &headers, false, &trusted), "http");
+    assert_eq!(resolve_request_scheme_with(untrusted_peer, &headers, true, &trusted), "https");
+    assert_eq!(
+        original_callback_url(&uri, &headers, None, true).unwrap(),
+        format!("https://login.example:8443{path}")
+    );
     headers.remove("x-forwarded-proto");
-    assert_eq!(original_callback_url(&uri, &headers).unwrap(), format!("http://login.example:8443{path}"));
+    assert_eq!(
+        original_callback_url(&uri, &headers, None, false).unwrap(),
+        format!("http://login.example:8443{path}")
+    );
     let absolute: Uri = format!("https://example.org{path}").parse().unwrap();
-    assert_eq!(original_callback_url(&absolute, &headers).unwrap(), absolute.to_string());
+    assert_eq!(
+        original_callback_url(&absolute, &headers, None, false).unwrap(),
+        absolute.to_string()
+    );
 }
 
 #[test]

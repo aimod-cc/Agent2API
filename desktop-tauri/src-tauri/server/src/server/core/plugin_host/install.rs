@@ -734,6 +734,7 @@ mod tests {
             icons: None,
             ui: Vec::new(),
             homepage: None,
+            min_app_version: None,
             signature: None,
         }
     }
