@@ -31,6 +31,7 @@ pub(crate) mod account_egress;
 mod activity;
 mod bootstrap;
 mod callbacks;
+mod catpaw_notice;
 pub mod catalog;
 mod compatibility;
 pub(crate) mod error_rules;

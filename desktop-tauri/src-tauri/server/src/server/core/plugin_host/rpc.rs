@@ -2531,7 +2531,18 @@ impl RpcAdapter {
             }
             // 流被 drop 时会 `close_stream` + abort（见 `RpcStream`）
             return match aggregated {
-                Ok(done) => Ok(ForwardOutcome::Completion { body: done.body }),
+                Ok(done) => {
+                    // CatPaw 余额不足是一条 HTTP 200 + 正常 assistant 正文（见
+                    // `catpaw_notice`）；非流式在聚合体上按同一判据改判成余额不足，
+                    // 别把充值提示当成本次回答交付。
+                    if self.id == "catpaw" {
+                        if let Some(text) = super::catpaw_notice::billing_text(&done.body) {
+                            telemetry.note_error(&text);
+                            return Err(super::catpaw_notice::billing_error(&text));
+                        }
+                    }
+                    Ok(ForwardOutcome::Completion { body: done.body })
+                }
                 Err(error) => {
                     if self.host.options.wasm.is_some() || has_tool_emulation { return Err(error.with_code("plugin_response_started")); }
                     if strict { return Err(strict::reproject(self.id, &error)); }

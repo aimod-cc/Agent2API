@@ -238,6 +238,8 @@ pub(crate) struct RpcStream {
     workbuddy_tail: Option<WorkbuddyTail>,
     workbuddy_synthetic: bool,
     settling: Option<futures::future::BoxFuture<'static, ()>>,
+    /// CatPaw 专用：首帧预读期间累积正文，识别「余额不足」假 200 账单提示。
+    notice: Option<super::catpaw_notice::Scan>,
 }
 
 impl RpcStream {
@@ -296,6 +298,8 @@ impl RpcStream {
             }
         });
         let mut queue = VecDeque::new();
+        let mut notice = (provider == "catpaw" && !strict::applies(provider))
+            .then(super::catpaw_notice::Scan::default);
         let mut usage = UsageSniffer {
             strict_provider: strict::applies(provider).then_some(provider),
             workbuddy: provider == "workbuddy" && host.options.wasm.is_some(),
@@ -305,6 +309,7 @@ impl RpcStream {
         if let Some(bytes) = pending {
             if usage.workbuddy { let _ = credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES); }
             usage.feed(&bytes, &telemetry);
+            if let Some(notice) = &mut notice { notice.push(&bytes); }
             queue.push_back(Bytes::from(bytes));
         }
         Self {
@@ -326,6 +331,7 @@ impl RpcStream {
             workbuddy_tail: None,
             workbuddy_synthetic: false,
             settling: None,
+            notice,
         }
     }
 
@@ -463,14 +469,34 @@ impl RpcStream {
                 self.ended = true;
                 return Err(frame_failure(&error));
             }
-            if self.usage.non_error_event_seen {
+            // CatPaw 的余额不足是一条 HTTP 200 的**正常 assistant 消息**（见
+            // `catpaw_notice` 的说明）。它和真实回答在帧层面没有区别，只能在
+            // 首帧放行前按文案改判：命中就不发成功终态，交给错误策略冷却账号
+            // 并换下一家；仍是文案前缀时继续预读（`Hold`），别抢先下发。
+            let mut hold_notice = false;
+            if let Some(notice) = &self.notice {
+                match notice.verdict() {
+                    super::catpaw_notice::Verdict::Billing(text) => {
+                        self.close_conversation();
+                        self.usage.finish(&self.telemetry);
+                        self.capture_frame_failure();
+                        self.ended = true;
+                        self.telemetry.note_error(&text);
+                        return Err(super::catpaw_notice::billing_error(&text));
+                    }
+                    super::catpaw_notice::Verdict::Hold => hold_notice = true,
+                    super::catpaw_notice::Verdict::Other => {}
+                }
+            }
+            if self.usage.non_error_event_seen && !hold_notice {
                 if !self.pending.is_empty() {
                     self.telemetry.note_transport_frame();
                 }
                 self.release_deferred_telemetry_error();
                 return Ok(());
             }
-            if let Some(decision) = raw_json_initial_error(&self.pending) {
+            let raw_decision = if hold_notice { None } else { raw_json_initial_error(&self.pending) };
+            if let Some(decision) = raw_decision {
                 return match decision {
                     Ok(error) => {
                         self.close_conversation();
@@ -524,6 +550,7 @@ impl RpcStream {
                 Some(StreamEvent::Chunk(bytes)) => {
                     let _ = self.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
                     self.usage.feed(&bytes, &self.telemetry);
+                    if let Some(notice) = &mut self.notice { notice.push(&bytes); }
                     self.capture_frame_failure();
                     buffered_bytes = buffered_bytes.saturating_add(bytes.len());
                     chunks_read += 1;
@@ -549,6 +576,13 @@ impl RpcStream {
                     if let Some(error) = self.usage.failure.clone() {
                         self.ended = true;
                         return Err(frame_failure(&error));
+                    }
+                    if let Some(super::catpaw_notice::Verdict::Billing(text)) =
+                        self.notice.as_ref().map(super::catpaw_notice::Scan::verdict)
+                    {
+                        self.ended = true;
+                        self.telemetry.note_error(&text);
+                        return Err(super::catpaw_notice::billing_error(&text));
                     }
                     if let Some(Ok(error)) = raw_json_initial_error(&self.pending) {
                         self.ended = true;
