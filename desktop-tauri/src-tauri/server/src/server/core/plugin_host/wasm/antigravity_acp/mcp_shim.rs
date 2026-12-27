@@ -64,9 +64,14 @@ pub(super) fn valid_bridge_env(port: Option<&str>, token: Option<&str>) -> bool 
 }
 
 fn is_nc_shim_path(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("nc"))
+    let raw = path.to_string_lossy();
+    let file_name = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let stem = file_name
+        .rsplit_once('.')
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        .map(|(s, _)| s)
+        .unwrap_or(file_name);
+    stem.eq_ignore_ascii_case("nc")
 }
 
 fn should_run_mcp_stdio_bridge_with(
@@ -464,6 +469,7 @@ mod tests {
         }
         #[cfg(not(windows))]
         {
+            let _ = &stale_dir;
             assert_eq!(setup.mode, "posix_sh");
             let content = std::fs::read_to_string(setup.dir.join("nc")).expect("read nc");
             assert!(content.contains("中文路径 Dir/agent2api"));
