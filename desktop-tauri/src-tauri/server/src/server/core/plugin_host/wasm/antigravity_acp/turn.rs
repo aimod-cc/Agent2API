@@ -299,6 +299,7 @@ async fn run_single_attempt(
             requested_model,
             requested_effort,
             mcp_tools.to_vec(),
+            hub,
         )
         .await
         {

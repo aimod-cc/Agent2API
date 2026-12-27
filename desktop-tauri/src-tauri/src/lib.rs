@@ -715,9 +715,7 @@ pub fn run() {
     // 崩溃现场（issue #463）：`panic = "abort"` 下进程会无声秒退，
     // 这条钩子让 panic 位置先落进日志再 abort。必须早于任何可能 panic 的初始化。
     server::crash_report::install();
-    if std::env::args_os().nth(1).is_some_and(|arg| {
-        arg == server::core::plugin_host::ANTIGRAVITY_MCP_BRIDGE_ARG
-    }) {
+    if server::core::plugin_host::should_run_antigravity_mcp_bridge() {
         let code = server::core::plugin_host::run_antigravity_mcp_bridge();
         std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
     }

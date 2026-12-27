@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -103,8 +104,12 @@ pub(super) struct SessionMcpState {
     pub tools_version: Mutex<u64>,
     pub listed_version: Mutex<u64>,
     pub listed_notify: Notify,
-    pub outbound: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    pub outbound: Mutex<Option<(u64, mpsc::UnboundedSender<String>)>>,
     pub incoming_calls: Mutex<Option<mpsc::UnboundedSender<(ToolCallRequest, oneshot::Sender<ToolCallResponse>)>>>,
+    pub connections_accepted: AtomicU64,
+    pub initialized_count: AtomicU64,
+    pub tools_list_count: AtomicU64,
+    pub parse_errors: AtomicU64,
 }
 
 impl SessionMcpState {
@@ -116,7 +121,25 @@ impl SessionMcpState {
             listed_notify: Notify::new(),
             outbound: Mutex::new(None),
             incoming_calls: Mutex::new(None),
+            connections_accepted: AtomicU64::new(0),
+            initialized_count: AtomicU64::new(0),
+            tools_list_count: AtomicU64::new(0),
+            parse_errors: AtomicU64::new(0),
         })
+    }
+
+    pub(super) fn attach_outbound(&self, conn_id: u64, tx: mpsc::UnboundedSender<String>) {
+        if let Ok(mut guard) = self.outbound.lock() {
+            *guard = Some((conn_id, tx));
+        }
+    }
+
+    pub(super) fn detach_outbound(&self, conn_id: u64) {
+        if let Ok(mut guard) = self.outbound.lock() {
+            if guard.as_ref().is_some_and(|(id, _)| *id == conn_id) {
+                guard.take();
+            }
+        }
     }
 
     pub(super) fn has_tool(&self, name: &str) -> bool {
@@ -146,7 +169,7 @@ impl SessionMcpState {
 
     pub(super) fn notify_tools_changed(&self) {
         if let Ok(guard) = self.outbound.lock() {
-            if let Some(tx) = guard.as_ref() {
+            if let Some((_, tx)) = guard.as_ref() {
                 let _ = tx.send(
                     json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }).to_string(),
                 );
@@ -154,7 +177,12 @@ impl SessionMcpState {
         }
     }
 
-    pub(super) async fn wait_listed(&self, version: u64, timeout: Duration) -> Result<(), proto::WireError> {
+    pub(super) async fn wait_listed(
+        &self,
+        version: u64,
+        timeout: Duration,
+        hub: &McpHub,
+    ) -> Result<(), proto::WireError> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let notified = self.listed_notify.notified();
@@ -167,6 +195,28 @@ impl SessionMcpState {
                 return Ok(());
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                let listed = self.listed_version.lock().map(|v| *v).unwrap_or(0);
+                let conns = self.connections_accepted.load(Ordering::Relaxed);
+                let inits = self.initialized_count.load(Ordering::Relaxed);
+                let lists = self.tools_list_count.load(Ordering::Relaxed);
+                let parse_errs = self.parse_errors.load(Ordering::Relaxed);
+                let auth_fails = hub.auth_failures();
+                crate::server::logging::log_with_level(
+                    "[AntigravityACP]",
+                    &format!(
+                        "等待官方 agy 确认客户端工具目录超时（shim={}, port={}, conns={}, auth_fails={}, initialized={}, tools_list={}, parse_errors={}, listed={}/{}）",
+                        hub.shim_mode(),
+                        hub.port(),
+                        conns,
+                        auth_fails,
+                        inits,
+                        lists,
+                        parse_errs,
+                        listed,
+                        version,
+                    ),
+                    "warn",
+                );
                 return Err(proto::WireError::with_code(
                     "等待官方 agy 确认客户端工具目录超时，未发送请求",
                     "antigravity_transient",
@@ -188,13 +238,17 @@ impl SessionMcpState {
 pub(super) struct McpHub {
     port: u16,
     shim_dir: PathBuf,
+    shim_mode: &'static str,
+    #[cfg(windows)]
+    exe_path: String,
     sessions: Arc<Mutex<HashMap<String, Arc<SessionMcpState>>>>,
+    auth_failures: Arc<AtomicU64>,
     cancel: CancellationToken,
 }
 
 impl McpHub {
     pub(super) async fn start(parent_cancel: CancellationToken) -> Result<Arc<Self>, proto::WireError> {
-        let shim_dir = ensure_shim_dir()?;
+        let shim = super::mcp_shim::ensure_shim_dir()?;
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .map_err(|_| proto::WireError::with_code("无法启动本地 MCP 工具桥接端口", "internal"))?;
@@ -204,9 +258,13 @@ impl McpHub {
             .port();
         let sessions: Arc<Mutex<HashMap<String, Arc<SessionMcpState>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let auth_failures = Arc::new(AtomicU64::new(0));
+        let next_conn_id = Arc::new(AtomicU64::new(0));
         let cancel = parent_cancel.child_token();
 
         let accept_sessions = sessions.clone();
+        let accept_auth_failures = auth_failures.clone();
+        let accept_next_conn_id = next_conn_id.clone();
         let accept_cancel = cancel.clone();
         crate::spawn_task(async move {
             loop {
@@ -216,9 +274,11 @@ impl McpHub {
                     res = listener.accept() => {
                         let Ok((stream, _)) = res else { continue };
                         let sessions = accept_sessions.clone();
+                        let auth_failures = accept_auth_failures.clone();
+                        let conn_id = accept_next_conn_id.fetch_add(1, Ordering::Relaxed) + 1;
                         let conn_cancel = accept_cancel.clone();
                         crate::spawn_task(async move {
-                            handle_connection(stream, sessions, conn_cancel).await;
+                            handle_connection(stream, sessions, auth_failures, conn_id, conn_cancel).await;
                         });
                     }
                 }
@@ -227,8 +287,12 @@ impl McpHub {
 
         Ok(Arc::new(Self {
             port,
-            shim_dir,
+            shim_dir: shim.dir,
+            shim_mode: shim.mode,
+            #[cfg(windows)]
+            exe_path: shim.exe_path,
             sessions,
+            auth_failures,
             cancel,
         }))
     }
@@ -239,6 +303,19 @@ impl McpHub {
 
     pub(super) fn shim_dir(&self) -> &Path {
         &self.shim_dir
+    }
+
+    pub(super) fn shim_mode(&self) -> &'static str {
+        self.shim_mode
+    }
+
+    #[cfg(windows)]
+    pub(super) fn exe_path(&self) -> &str {
+        &self.exe_path
+    }
+
+    pub(super) fn auth_failures(&self) -> u64 {
+        self.auth_failures.load(Ordering::Relaxed)
     }
 
     pub(super) fn register(&self, token: String, state: Arc<SessionMcpState>) {
@@ -286,6 +363,8 @@ fn constant_time_lookup(
 async fn handle_connection(
     stream: TcpStream,
     sessions: Arc<Mutex<HashMap<String, Arc<SessionMcpState>>>>,
+    auth_failures: Arc<AtomicU64>,
+    conn_id: u64,
     cancel: CancellationToken,
 ) {
     let _ = stream.set_nodelay(true);
@@ -294,6 +373,7 @@ async fn handle_connection(
     let mut auth_buf = String::new();
     let auth_ok = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut auth_buf)).await;
     if !matches!(auth_ok, Ok(Ok(n)) if n > 0 && n <= 4096) {
+        auth_failures.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let token = serde_json::from_str::<Value>(auth_buf.trim())
@@ -301,13 +381,13 @@ async fn handle_connection(
         .and_then(|v| v["a2a_auth"].as_str().map(str::to_string))
         .unwrap_or_default();
     let Some(state) = constant_time_lookup(&sessions, &token) else {
+        auth_failures.fetch_add(1, Ordering::Relaxed);
         return;
     };
 
+    state.connections_accepted.fetch_add(1, Ordering::Relaxed);
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    if let Ok(mut guard) = state.outbound.lock() {
-        *guard = Some(tx.clone());
-    }
+    state.attach_outbound(conn_id, tx.clone());
     let write_cancel = cancel.clone();
     let writer = crate::spawn_task(async move {
         loop {
@@ -354,6 +434,7 @@ async fn handle_connection(
             continue;
         }
         let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+            state.parse_errors.fetch_add(1, Ordering::Relaxed);
             let _ = tx.send(
                 json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } })
                     .to_string(),
@@ -363,9 +444,7 @@ async fn handle_connection(
         dispatch_mcp_message(message, state.clone(), tx.clone(), cancel.clone());
     }
 
-    if let Ok(mut guard) = state.outbound.lock() {
-        guard.take();
-    }
+    state.detach_outbound(conn_id);
     drop(tx);
     writer.abort();
 }
@@ -389,6 +468,7 @@ fn dispatch_mcp_message(
             }
         }
         "initialize" => {
+            state.initialized_count.fetch_add(1, Ordering::Relaxed);
             if has_id {
                 let requested = message
                     .pointer("/params/protocolVersion")
@@ -415,6 +495,7 @@ fn dispatch_mcp_message(
             }
         }
         "tools/list" => {
+            state.tools_list_count.fetch_add(1, Ordering::Relaxed);
             let tools = state
                 .tools
                 .lock()
@@ -659,40 +740,6 @@ fn sanitize_schema(value: &Value, depth: usize) -> Value {
     Value::Object(out)
 }
 
-fn ensure_shim_dir() -> Result<PathBuf, proto::WireError> {
-    let exe = std::env::current_exe().map_err(|_| {
-        proto::WireError::with_code("无法定位当前主程序可执行文件", "internal")
-    })?;
-    let exe_str = exe.to_string_lossy().to_string();
-    if exe_str.contains('\0') || exe_str.contains('\r') || exe_str.contains('\n') {
-        return Err(proto::WireError::with_code("主程序路径包含非法字符", "internal"));
-    }
-    let dir = super::profile::runtime_root().join("bin");
-    super::profile::ensure_private_dir(&dir)?;
-    #[cfg(windows)]
-    {
-        let escaped = exe_str.replace('%', "%%");
-        let content = format!(
-            "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"{escaped}\" {INTERNAL_BRIDGE_ARG}\r\n"
-        );
-        std::fs::write(dir.join("nc.cmd"), content).map_err(|_| {
-            proto::WireError::with_code("无法创建本地 MCP 桥接启动垫片", "internal")
-        })?;
-    }
-    #[cfg(not(windows))]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let quoted = exe_str.replace('\'', "'\\''");
-        let content = format!("#!/bin/sh\nexec '{quoted}' {INTERNAL_BRIDGE_ARG}\n");
-        let path = dir.join("nc");
-        std::fs::write(&path, content).map_err(|_| {
-            proto::WireError::with_code("无法创建本地 MCP 桥接启动垫片", "internal")
-        })?;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
-    }
-    Ok(dir)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,5 +769,91 @@ mod tests {
             converted[0]["inputSchema"]["properties"]["path"]["type"],
             "string"
         );
+    }
+
+    #[test]
+    fn outbound_detach_only_clears_matching_connection() {
+        let state = SessionMcpState::new(vec![]);
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+
+        state.attach_outbound(1, tx1);
+        state.attach_outbound(2, tx2);
+        // 旧连接 1 延迟退出时，不得清空新连接 2 的推送通道
+        state.detach_outbound(1);
+        state.notify_tools_changed();
+        assert!(rx2.try_recv().is_ok());
+
+        // 只有连接 2 自身退出时才清空
+        state.detach_outbound(2);
+        assert!(state.outbound.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn mcp_handshake_tracks_milestones_and_wakes_wait_listed() {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+            .await
+            .expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let sessions: Arc<Mutex<HashMap<String, Arc<SessionMcpState>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let auth_failures = Arc::new(AtomicU64::new(0));
+        let cancel = CancellationToken::new();
+
+        let state = SessionMcpState::new(vec![json!({
+            "name": "Read",
+            "description": "read file",
+            "inputSchema": { "type": "object", "properties": {} }
+        })]);
+        sessions.lock().unwrap().insert("secret-token".into(), state.clone());
+
+        let hub = McpHub {
+            port,
+            shim_dir: PathBuf::new(),
+            shim_mode: "test",
+            #[cfg(windows)]
+            exe_path: String::new(),
+            sessions: sessions.clone(),
+            auth_failures: auth_failures.clone(),
+            cancel: cancel.clone(),
+        };
+
+        let srv_sessions = sessions.clone();
+        let srv_fails = auth_failures.clone();
+        let srv_cancel = cancel.clone();
+        let accept_task = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("accept");
+            handle_connection(stream, srv_sessions, srv_fails, 1, srv_cancel).await;
+        });
+
+        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .expect("connect");
+        client
+            .write_all(b"{\"a2a_auth\":\"secret-token\"}\n")
+            .await
+            .expect("auth");
+        client
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n")
+            .await
+            .expect("init");
+        client
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}\n")
+            .await
+            .expect("tools/list");
+        client.flush().await.expect("flush");
+
+        state
+            .wait_listed(1, Duration::from_secs(3), &hub)
+            .await
+            .expect("wait_listed succeeds");
+        assert_eq!(state.connections_accepted.load(Ordering::Relaxed), 1);
+        assert_eq!(state.initialized_count.load(Ordering::Relaxed), 1);
+        assert_eq!(state.tools_list_count.load(Ordering::Relaxed), 1);
+        assert_eq!(hub.auth_failures(), 0);
+
+        drop(client);
+        cancel.cancel();
+        let _ = accept_task.await;
     }
 }

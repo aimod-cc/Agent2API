@@ -16,6 +16,8 @@ use super::acp_proto::{self, AcpConn, AcpEvent, AcpRpcError};
 use super::binary;
 use super::history_gc;
 use super::mcp::{McpHub, SessionMcpState, ToolCallRequest, ToolCallResponse, ENV_MCP_PORT, ENV_MCP_TOKEN};
+#[cfg(windows)]
+use super::mcp_shim;
 use super::output_guard;
 use super::profile::{self, ProxyEnv};
 use super::prompt::PreparedRequest;
@@ -637,6 +639,9 @@ pub(super) async fn spawn_acp_proc(
         .stderr(std::process::Stdio::piped());
 
     profile::apply_child_env(&mut cmd, proxy);
+    // 清理外部 JetSki/Antigravity 环境继承的 PATH 还原变量，避免 agy 启动子进程时冲掉私有垫片目录。
+    cmd.env_remove("JETSKI_MCP_ENV_RESTORE_PREFIX")
+        .env_remove("JETSKI_MCP_ENV_RESTORE_VARS");
     let path_sep = if cfg!(windows) { ";" } else { ":" };
     let old_path = std::env::var("PATH").unwrap_or_default();
     cmd.env("PATH", format!("{}{path_sep}{old_path}", hub.shim_dir().display()))
@@ -648,10 +653,9 @@ pub(super) async fn spawn_acp_proc(
     #[cfg(windows)]
     {
         cmd.creation_flags(0x0800_0000);
-        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
-        if !pathext.split(';').any(|ext| ext.eq_ignore_ascii_case(".CMD")) {
-            cmd.env("PATHEXT", format!("{pathext};.CMD"));
-        }
+        cmd.env(mcp_shim::ENV_MCP_BIN, hub.exe_path());
+        let pathext = mcp_shim::ensure_windows_pathext(std::env::var("PATHEXT").ok().as_deref());
+        cmd.env("PATHEXT", pathext);
     }
     #[cfg(unix)]
     cmd.process_group(0);
@@ -856,6 +860,7 @@ pub(super) async fn configure_proc_for_turn(
     requested_model: &str,
     requested_effort: Option<&str>,
     mcp_tools: Vec<Value>,
+    hub: &McpHub,
 ) -> Result<(), proto::WireError> {
     let (model_pick, thought_pick) = acp_proto::resolve_config_selection(
         &proc.config_options,
@@ -939,7 +944,7 @@ pub(super) async fn configure_proc_for_turn(
     let has_tools = !mcp_tools.is_empty();
     let (target_ver, needs_wait) = proc.mcp_state.set_tools(mcp_tools);
     if has_tools && needs_wait {
-        proc.mcp_state.wait_listed(target_ver, TOOL_LIST_TIMEOUT).await?;
+        proc.mcp_state.wait_listed(target_ver, TOOL_LIST_TIMEOUT, hub).await?;
     }
     Ok(())
 }
