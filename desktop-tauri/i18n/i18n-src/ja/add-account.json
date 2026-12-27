@@ -1153,5 +1153,9 @@
   "，下一次最快 {minutes} 分钟后": "、次回は最短 {minutes} 分後",
   "，已写入 {count} 个模型": "、{count} 件のモデルを保存しました",
   "，并从 {n} 把 Key 的可用提供商里移除": "、Key {n} 個を利用可能なプロバイダーからも除外しました",
-  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "OpenAI 互換は /v1 まで入力（/chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech、/audio/transcriptions は不要）"
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "OpenAI 互換は /v1 まで入力（/chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech、/audio/transcriptions は不要）",
+  "阿里云百炼 Token Plan 国内版": "Alibaba Cloud Model Studio Token Plan 中国版",
+  "阿里云百炼国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不要与按量付费 Key 混用）；Anthropic 兼容地址为 https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic": "Alibaba Cloud Model Studio 中国サイトの Token Plan プランです。Token Plan 専用の API Key を使用してください（従量課金キーと混用不可）。Anthropic 互換エンドポイント：https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+  "腾讯 Token Plan 国内版": "Tencent Token Plan 中国版",
+  "腾讯云国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不是按量 TokenHub API Key 或 WorkBuddy 凭证）；Anthropic 兼容地址为 https://tokenhub.tencentmaas.com/plan/anthropic": "Tencent Cloud 中国サイトの Token Plan プランです。従量課金の TokenHub API Key や WorkBuddy の認証情報ではなく、Token Plan 専用の API Key を使用してください。Anthropic 互換エンドポイント：https://tokenhub.tencentmaas.com/plan/anthropic"
 }

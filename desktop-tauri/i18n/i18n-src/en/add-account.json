@@ -1153,5 +1153,9 @@
   "zcode-switch 加密导出包": "zcode-switch Encrypted Bundle",
   "zcode-switch 里没有属于当前版本的账号（另有 {n} 个「{other}」账号）": "No accounts in zcode-switch match this edition ({n} \"{other}\" account(s) found)",
   "zcode-switch 账号包": "zcode-switch Account Bundle",
-  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "Fill the OpenAI-compatible base URL up to /v1; no need to append /chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone, /audio/speech or /audio/transcriptions"
+  "OpenAI 兼容填到 /v1；无需追加 /chat/completions、/responses、/embeddings、/rerank、/decisions、/systemone、/audio/speech 或 /audio/transcriptions": "Fill the OpenAI-compatible base URL up to /v1; no need to append /chat/completions, /responses, /embeddings, /rerank, /decisions, /systemone, /audio/speech or /audio/transcriptions",
+  "阿里云百炼 Token Plan 国内版": "Alibaba Cloud Model Studio Token Plan China edition",
+  "阿里云百炼国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不要与按量付费 Key 混用）；Anthropic 兼容地址为 https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic": "Alibaba Cloud Model Studio China Token Plan; use a dedicated Token Plan API Key (do not mix with pay-as-you-go keys); Anthropic-compatible endpoint: https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+  "腾讯 Token Plan 国内版": "Tencent Token Plan China edition",
+  "腾讯云国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不是按量 TokenHub API Key 或 WorkBuddy 凭证）；Anthropic 兼容地址为 https://tokenhub.tencentmaas.com/plan/anthropic": "Tencent Cloud China Token Plan; use a dedicated Token Plan API Key (not a pay-as-you-go TokenHub API Key or WorkBuddy credentials); Anthropic-compatible endpoint: https://tokenhub.tencentmaas.com/plan/anthropic"
 }

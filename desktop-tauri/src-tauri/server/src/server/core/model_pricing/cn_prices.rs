@@ -106,29 +106,35 @@ pub fn is_domestic_cn_provider(provider_id: &str) -> bool {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if matches!(
-        preset.as_str(),
-        "beichen"
-            | "glm-cn"
-            | "minimax-cn"
-            | "volcengine-ark"
-            | "alicode"
-            | "xiaomi-tokenplan"
-            | "moonshot-cn"
-            | "stepfun-cn"
-            | "tencent-tokenhub-cn"
-            | "siliconflow-cn"
-            | "sensenova"
-    ) {
-        return true;
-    }
-
     let base_url = custom
         .get("baseUrl")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    is_domestic_cn_custom_meta(&preset, &base_url)
+}
+
+fn is_domestic_cn_custom_meta(preset: &str, base_url: &str) -> bool {
+    if matches!(
+        preset,
+        "beichen"
+            | "glm-cn"
+            | "minimax-cn"
+            | "volcengine-ark"
+            | "alicode"
+            | "alitp-cn"
+            | "xiaomi-tokenplan"
+            | "moonshot-cn"
+            | "stepfun-cn"
+            | "tencent-tokenhub-cn"
+            | "tencent-tokenplan-cn"
+            | "siliconflow-cn"
+            | "sensenova"
+    ) {
+        return true;
+    }
+
     if base_url.is_empty() {
         return false;
     }
@@ -138,6 +144,7 @@ pub fn is_domestic_cn_provider(provider_id: &str) -> bool {
         ".moonshot.cn",
         ".volces.com",
         "dashscope.aliyuncs.com",
+        "token-plan.cn-",
         "token-plan-cn.xiaomimimo.com",
         ".lkeap.cloud.tencent.com",
         "tokenhub.tencentmaas.com",
@@ -171,4 +178,31 @@ pub fn lookup(model_id: &str, peak_provider_hint: Option<&str>) -> Option<ModelP
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_domestic_cn_custom_meta;
+
+    #[test]
+    fn domestic_cn_token_plan_presets_and_endpoints_are_recognized() {
+        assert!(is_domestic_cn_custom_meta("alitp-cn", ""));
+        assert!(is_domestic_cn_custom_meta("tencent-tokenplan-cn", ""));
+        assert!(is_domestic_cn_custom_meta(
+            "",
+            "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+        ));
+        assert!(is_domestic_cn_custom_meta(
+            "",
+            "https://tokenhub.tencentmaas.com/plan/v3"
+        ));
+        assert!(!is_domestic_cn_custom_meta(
+            "alitp-intl",
+            "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+        ));
+        assert!(!is_domestic_cn_custom_meta(
+            "tencent-tokenhub",
+            "https://tokenhub-intl.tencentmaas.com/plan/v3"
+        ));
+    }
 }
