@@ -336,6 +336,55 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
     project_with_vision_for_model(group, accounts, needs, scope, vision, None)
 }
 
+/// `sources` 非空时把各 provider 目录里的全量对话模型展开成虚拟成员
+/// （口径同 [`choices`]：过滤生图/嵌入/语音/转写/重排/决策，按 model_id 小写去重，
+/// 账号范围 = 该 provider 全部账号）。返回空列表表示没有可展开的来源。
+pub fn sources_to_virtual_members(group: &RoutingGroup) -> Vec<config::RoutingMember> {
+    if group.sources.is_empty() {
+        return Vec::new();
+    }
+    let rules = model_rules::shared();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<config::RoutingMember> = Vec::new();
+    for source in &group.sources {
+        let provider = source.provider.as_str();
+        if !provider_active(provider) {
+            continue;
+        }
+        let owner = custom_providers::get(provider);
+        for item in manifest(provider) {
+            let model = model_id(&item);
+            if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) {
+                continue;
+            }
+            if providers::images::model_is_image(&item)
+                || providers::embeddings::model_is_embedding(&item)
+                || providers::speech::model_is_speech(&item)
+                || providers::transcription::model_is_transcription(&item)
+                || providers::rerank::model_is_rerank(&item)
+                || providers::decisions::model_is_decision(&item) {
+                continue;
+            }
+            if !model_enabled_with(&rules, owner.as_ref(), provider, &model) {
+                continue;
+            }
+            // 虚拟成员 id 带 `src-` 前缀避免与手选成员撞；账号范围 = 该 provider 全部账号。
+            let member_id = format!("src-{provider}-{model}");
+            out.push(config::RoutingMember {
+                id: member_id,
+                provider: provider.to_string(),
+                model: model.to_string(),
+                included: true,
+                accounts: Vec::new(),
+                account_scope: Some(config::MemberAccountScope::All),
+                excluded_accounts: Vec::new(),
+                account_order_mode: None,
+            });
+        }
+    }
+    out
+}
+
 pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], needs: &RequestNeeds, scope: Option<&KeyScope>,
     vision: Option<&config::vision_compat::VisionSettings>, requested_model: Option<&str>) -> GroupProjection {
     let mut result = GroupProjection::default();
@@ -343,10 +392,17 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
     let sorting = super::account_order::sorting_for_routing(&account_refs, crate::server::logging::now_ms());
     let by_id: HashMap<_, _> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, account))).collect();
     let rules = model_rules::shared();
-    let provider_ids: HashSet<String> = group.members.iter().map(|member| member.provider.clone()).collect();
+    // sources 非空时并入虚拟成员（手选与合成互斥，见 config::validate）。
+    let virtual_members = sources_to_virtual_members(group);
+    let member_refs: Vec<&config::RoutingMember> = group
+        .members
+        .iter()
+        .chain(virtual_members.iter())
+        .collect();
+    let provider_ids: HashSet<String> = member_refs.iter().map(|member| member.provider.clone()).collect();
     let custom_owners: HashMap<String, Option<Value>> = provider_ids.iter().map(|id| (id.clone(), custom_providers::get(id))).collect();
     let manifests: HashMap<_, _> = provider_ids.into_iter().map(|id| { let items = manifest(&id); (id, items) }).collect();
-    for member in group.members.iter().filter(|member| member.included) {
+    for member in member_refs.iter().filter(|member| member.included) {
         let item = manifests.get(&member.provider).and_then(|items| items.iter().find(|item| model_id(item).eq_ignore_ascii_case(&member.model))).cloned();
         let owner = custom_owners.get(&member.provider).and_then(|entry| entry.as_ref());
         let reason = member_block_reason(
@@ -546,6 +602,58 @@ fn is_chat_model(item: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sources_expand_to_virtual_members_deduped_by_lowercase_model_id() {
+        // 判据 1：sources 非空 → 展开成虚拟成员，口径同 choices()（过滤非对话类型、按 model_id 小写去重、
+        // 账号范围 = 该 provider 全部账号）。这里 provider_active 走的是真实 catalog，
+        // 所以挑一个测试里真实存在的 provider 来断言结构，不依赖具体模型数。
+        let group = config::RoutingGroup {
+            id: "g-src".into(),
+            name: "G".into(),
+            model: "g-auto".into(),
+            description: String::new(),
+            owned_by: None,
+            matchers: Vec::new(),
+            strategy: "order".into(),
+            sticky: "auto".into(),
+            priority: None,
+            sources: vec![
+                config::ProviderSource { provider: "workbuddy".into() },
+                config::ProviderSource { provider: "workbuddy".into() }, // 重复 provider 不报错（validate 已拦），展开去重
+            ],
+            members: Vec::new(),
+        };
+        let virtuals = sources_to_virtual_members(&group);
+        // 重复 provider 只展开一次（provider_active 命中后遍历 catalog 一次即可，
+        // 但我们的实现会对每个 source 各遍历一遍 —— 用去重断言保证结果里同一 model 只出现一次）
+        let mut seen: HashSet<String> = HashSet::new();
+        for member in &virtuals {
+            // 虚拟成员 id 一律带 `src-` 前缀、账号范围 = All（全部账号）
+            assert!(member.id.starts_with("src-"), "{:?}", member.id);
+            assert!(member.included);
+            assert!(matches!(member.account_scope, Some(config::MemberAccountScope::All)));
+            assert!(member.accounts.is_empty());
+            let model_key = member.model.to_ascii_lowercase();
+            assert!(seen.insert(model_key.clone()), "同一 model 重复展开：{model_key}");
+        }
+        // 空 sources → 空展开（手选成员组不受影响）
+        let plain = config::RoutingGroup {
+            sources: Vec::new(),
+            members: vec![config::RoutingMember {
+                id: "m1".into(),
+                provider: "workbuddy".into(),
+                model: "gpt-x".into(),
+                included: true,
+                accounts: vec!["a1".into()],
+                account_scope: None,
+                excluded_accounts: Vec::new(),
+                account_order_mode: None,
+            }],
+            ..group
+        };
+        assert!(sources_to_virtual_members(&plain).is_empty());
+    }
 
     #[test]
     fn group_member_follows_provider_order_by_default_and_respects_manual_mode() {
@@ -770,6 +878,7 @@ mod tests {
                 strategy: "order".into(),
                 sticky: "off".into(),
                 priority: None,
+                sources: Vec::new(),
                 members: Vec::new(),
             },
         );

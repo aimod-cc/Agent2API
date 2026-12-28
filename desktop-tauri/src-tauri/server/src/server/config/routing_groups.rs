@@ -65,6 +65,14 @@ impl RoutingMember {
     }
 }
 
+/// 供应商来源：`sources` 非空时，从该 provider 的目录拉全量对话模型合成虚拟成员
+/// （与手选 `members` 互斥，见 `validate` 的「至少一个来源」校验）。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderSource {
+    pub provider: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoutingGroup {
@@ -81,6 +89,10 @@ pub struct RoutingGroup {
     pub sticky: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
+    /// 合并供应商来源：非空时与 `members` 互斥，投影时展开成虚拟成员
+    /// （各 provider 目录的全量对话模型，口径同 `core::routing_groups::choices`）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ProviderSource>,
     pub members: Vec<RoutingMember>,
 }
 
@@ -103,6 +115,9 @@ impl RoutingGroup {
 
     pub fn profile(&self) -> RoutingProfile {
         let mut providers = Vec::new();
+        for source in &self.sources {
+            if !providers.contains(&source.provider) { providers.push(source.provider.clone()); }
+        }
         for member in self.members.iter().filter(|member| member.included) {
             if !providers.contains(&member.provider) { providers.push(member.provider.clone()); }
         }
@@ -149,32 +164,53 @@ pub fn validate(group: &RoutingGroup) -> Result<(), String> {
         }
     }
     super::validate_routing_profile(&group.profile())?;
-    if group.members.len() > MAX_MEMBERS { return Err(format!("一个路由组最多允许 {MAX_MEMBERS} 个成员")); }
-    let mut ids = HashSet::new();
-    let mut pairs = HashSet::new();
-    let mut count = 0;
-    for member in &group.members {
-        if !ids.insert(&member.id) || !pairs.insert((&member.provider, member.model.to_ascii_lowercase())) {
-            return Err("同一提供商的同一模型不能重复加入，成员标识也不能重复".into());
+    // ── sources 校验（合并供应商来源，与 members 互斥）──
+    // provider 标识合法性：非空、≤128、ASCII 字母数字与 -_.（同成员 provider 口径）
+    let mut src_seen = HashSet::new();
+    for source in &group.sources {
+        let provider = &source.provider;
+        if provider.is_empty() || provider.len() > 128 || provider.trim() != provider
+            || provider.bytes().any(|ch| !(ch.is_ascii_alphanumeric() || b"-_.".contains(&ch)))
+            || !src_seen.insert(provider.as_str()) {
+            return Err("供应商来源标识无效或重复".into());
         }
-        if member.provider.is_empty() || member.provider.len() > 256 || member.provider.trim() != member.provider
-            || member.provider.chars().any(char::is_control) || member.model.is_empty()
-            || member.model.trim() != member.model || super::normalize_routing_model(&member.model).is_err() {
-            return Err("成员的提供商或模型 ID 无效".into());
-        }
-        let unique: HashSet<_> = member.accounts.iter().collect();
-        if unique.len() != member.accounts.len() || member.accounts.iter().any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
-            return Err("成员的参与账号为空、重复或格式不正确".into());
-        }
-        let unique_excluded: HashSet<_> = member.excluded_accounts.iter().collect();
-        if unique_excluded.len() != member.excluded_accounts.len()
-            || member.excluded_accounts.iter().any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
-        {
-            return Err("成员的排除账号为空、重复或格式不正确".into());
-        }
-        count += member.accounts.len() + member.excluded_accounts.len();
     }
-    if count > super::routing_profiles::MAX_ROUTING_ACCOUNTS { return Err("路由组的账号候选数量过多".into()); }
+    // sources 与 members 互斥（同存报错）。两者**可以都空**：纯模型别名组
+    // （只靠 `matchers` 做模型定向、没有来源）是既有合法形态，不要求至少一个来源。
+    if !group.sources.is_empty() && !group.members.is_empty() {
+        return Err("供应商来源（sources）与手选成员（members）互斥，请只填一类".into());
+    }
+    // 手选成员（members）非空时，原样校验（向后兼容，不要求 sources）。
+    if !group.members.is_empty() {
+        // 手选成员（members）非空时走原有校验；纯 sources 组（members 空）跳过成员循环，
+    // 投影时按各 provider 目录全量对话模型展开虚拟成员（core::routing_groups::sources_to_virtual_members）。
+    if group.members.len() > MAX_MEMBERS { return Err(format!("一个路由组最多允许 {MAX_MEMBERS} 个成员")); }
+        let mut ids = HashSet::new();
+        let mut pairs = HashSet::new();
+        let mut count = 0;
+        for member in &group.members {
+            if !ids.insert(&member.id) || !pairs.insert((&member.provider, member.model.to_ascii_lowercase())) {
+                return Err("同一提供商的同一模型不能重复加入，成员标识也不能重复".into());
+            }
+            if member.provider.is_empty() || member.provider.len() > 256 || member.provider.trim() != member.provider
+                || member.provider.chars().any(char::is_control) || member.model.is_empty()
+                || member.model.trim() != member.model || super::normalize_routing_model(&member.model).is_err() {
+                return Err("成员的提供商或模型 ID 无效".into());
+            }
+            let unique: HashSet<_> = member.accounts.iter().collect();
+            if unique.len() != member.accounts.len() || member.accounts.iter().any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control)) {
+                return Err("成员的参与账号为空、重复或格式不正确".into());
+            }
+            let unique_excluded: HashSet<_> = member.excluded_accounts.iter().collect();
+            if unique_excluded.len() != member.excluded_accounts.len()
+                || member.excluded_accounts.iter().any(|id| id.is_empty() || id.len() > 256 || id.chars().any(char::is_control))
+            {
+                return Err("成员的排除账号为空、重复或格式不正确".into());
+            }
+            count += member.accounts.len() + member.excluded_accounts.len();
+        }
+        if count > super::routing_profiles::MAX_ROUTING_ACCOUNTS { return Err("路由组的账号候选数量过多".into()); }
+    }
     Ok(())
 }
 
@@ -353,5 +389,57 @@ mod model_match_tests {
         assert_eq!(legacy.members[0].account_scope(), MemberAccountScope::Selected);
         assert!(legacy.members[0].excluded_accounts.is_empty());
         assert!(validate(&legacy).is_ok());
+    }
+
+    // ── 合并供应商来源（sources）：与手选成员互斥 ──────────────────────
+    // 判据：sources 非空 且 members 非空 → 报错；只填 sources（members 空）→ 过；
+    // 只填 members（sources 空，旧行为）→ 过；两个都空 → 报错。
+
+    #[test]
+    fn sources_and_members_are_mutually_exclusive() {
+        // 同时填 sources 与 members → 互斥报错
+        let both: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash", "name": "Flash", "model": "flash-auto",
+            "strategy": "order", "sticky": "auto",
+            "sources": [{ "provider": "demo" }],
+            "members": [{ "id": "m1", "provider": "demo", "model": "demo-model", "included": true, "accounts": ["a1"] }]
+        })).unwrap();
+        assert!(validate(&both).is_err(), "sources 与 members 同存必须报错");
+
+        // 只填 sources（members 空）→ 通过
+        let only_sources: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash", "name": "Flash", "model": "flash-auto",
+            "strategy": "order", "sticky": "auto",
+            "sources": [{ "provider": "demo" }],
+            "members": []
+        })).unwrap();
+        assert!(validate(&only_sources).is_ok(), "只填 sources 应当通过");
+
+        // 两个都空 → 合法（纯模型别名组：只靠 matchers 做模型定向、没有来源，
+        // 是既有合法形态，不被来源校验误伤）
+        let neither: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash", "name": "Flash", "model": "flash-auto",
+            "strategy": "order", "sticky": "auto",
+            "sources": [], "members": []
+        })).unwrap();
+        assert!(validate(&neither).is_ok(), "全空组合法（纯 matcher 定向组）");
+
+        // 旧行为：只填 members（sources 缺省）→ 通过（向后兼容）
+        let only_members: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash", "name": "Flash", "model": "flash-auto",
+            "strategy": "order", "sticky": "auto",
+            "members": [{ "id": "m1", "provider": "demo", "model": "demo-model", "included": true, "accounts": ["a1"] }]
+        })).unwrap();
+        assert!(validate(&only_members).is_ok(), "只填 members 的旧组应当继续通过");
+        assert!(only_members.sources.is_empty(), "缺省 sources 应为空");
+
+        // sources 里 provider 标识重复 → 报错
+        let dup_src: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash", "name": "Flash", "model": "flash-auto",
+            "strategy": "order", "sticky": "auto",
+            "sources": [{ "provider": "demo" }, { "provider": "demo" }],
+            "members": []
+        })).unwrap();
+        assert!(validate(&dup_src).is_err(), "同一 provider 重复出现在 sources 里必须报错");
     }
 }
