@@ -483,12 +483,23 @@ pub(super) async fn send_body<'a>(
     if ctx.compact_routed {
         crate::server::core::compact_routing::parameters::cap_output(&mut body, provider_id, &wire.model);
     }
+    // 路由组成员级推理强度覆盖（commit: 成员级 effort 透传）：
+    // 命中路由组候选账号时，`routingEffort` 字段随账号注入；若成员配置了 effort，
+    // 用它覆盖 wire.reasoning（catalog 级），否则沿用 catalog 级 reasoning。
+    let member_effort = account
+        .and_then(crate::server::core::routing_groups::candidate_effort)
+        .map(str::to_string);
+    let effective_reasoning = match (member_effort.as_deref(), wire.reasoning.as_deref()) {
+        (Some(member), _) => Some(member.to_string()),
+        (None, catalog) => catalog.map(str::to_string),
+        (None, None) => None,
+    };
     let reasoning = apply_reasoning_outcome(
         &mut body,
         provider_id,
         &requested,
         &wire.model,
-        wire.reasoning.as_deref(),
+        effective_reasoning.as_deref(),
     )
     .await;
     // ── ④.6 思考开关与档位冲突归一（issue #928）─────────────────────────

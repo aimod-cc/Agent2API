@@ -141,6 +141,8 @@ pub fn attempt_key(account: &Value) -> String {
     account.get("routingCandidateId").and_then(Value::as_str).unwrap_or_else(|| routing::account_id(account).unwrap_or("")).to_string()
 }
 pub fn candidate_model(account: &Value) -> Option<&str> { account.get("routingModel").and_then(Value::as_str) }
+/// 路由组成员级推理强度覆盖（`routingEffort`）：投影成员时随候选账号注入，None=跟随模型默认。
+pub fn candidate_effort(account: &Value) -> Option<&str> { account.get("routingEffort").and_then(Value::as_str) }
 pub fn family_key(account: &Value) -> &str {
     account.get("routingMemberId").and_then(Value::as_str).unwrap_or_else(|| routing::provider_of(account))
 }
@@ -390,6 +392,9 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
             account["routingCandidateId"] = candidate_key(&member.id, id).into();
             account["routingMemberId"] = member.id.clone().into();
             account["routingModel"] = actual.clone().into();
+            if let Some(effort) = &member.effort {
+                account["routingEffort"] = effort.clone().into();
+            }
             account["routingPriority"] = result.accounts.len().into();
             result.accounts.push(account);
         }
@@ -564,6 +569,7 @@ mod tests {
             account_scope: None,
             excluded_accounts: Vec::new(),
             account_order_mode: None,
+            effort: None,
         };
         assert_eq!(order_member_accounts(&follow, &sorting), vec!["a2", "a1", "missing"]);
 
@@ -608,6 +614,7 @@ mod tests {
             account_scope: None,
             excluded_accounts: Vec::new(),
             account_order_mode: None,
+            effort: None,
         };
         let item = json!({ "id": "m-off" });
         let blocked = member_block_reason(&member, Some(&item), true, false, &RequestNeeds::default(), None, None, "", None);
@@ -630,6 +637,7 @@ mod tests {
             account_scope: None,
             excluded_accounts: Vec::new(),
             account_order_mode: None,
+            effort: None,
         };
         let item = json!({ "id": "text-only", "supportsImages": false });
         let needs = RequestNeeds { images: true, ..Default::default() };
@@ -701,6 +709,7 @@ mod tests {
             account_scope: Some(config::MemberAccountScope::All),
             excluded_accounts: vec!["a3".into()],
             account_order_mode: None,
+            effort: None,
         };
         assert_eq!(
             resolve_member_account_ids(&all_follow, &accounts, &sorting),
@@ -747,6 +756,7 @@ mod tests {
             account_scope: None,
             excluded_accounts: Vec::new(),
             account_order_mode: None,
+            effort: None,
         };
         assert_eq!(legacy.account_scope(), config::MemberAccountScope::Selected);
         assert_eq!(resolve_member_account_ids(&legacy, &accounts, &sorting), vec!["a1"]);

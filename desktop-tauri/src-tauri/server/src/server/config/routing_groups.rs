@@ -53,6 +53,9 @@ pub struct RoutingMember {
     pub excluded_accounts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_order_mode: Option<super::AccountOrderMode>,
+    /// 成员级推理强度覆盖：low/medium/high/xhigh/max/minimal；None=跟随模型默认。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 impl RoutingMember {
@@ -353,5 +356,63 @@ mod model_match_tests {
         assert_eq!(legacy.members[0].account_scope(), MemberAccountScope::Selected);
         assert!(legacy.members[0].excluded_accounts.is_empty());
         assert!(validate(&legacy).is_ok());
+    }
+
+    #[test]
+    fn member_effort_roundtrips_and_validates() {
+        // effort 字段序列化：显式设置、缺省（None）两种形态
+        let with_effort: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash",
+            "name": "Flash",
+            "model": "flash-auto",
+            "strategy": "order",
+            "sticky": "auto",
+            "members": [{
+                "id": "m1",
+                "provider": "demo",
+                "model": "demo-model",
+                "included": true,
+                "accounts": ["a1"],
+                "effort": "high"
+            }]
+        })).unwrap();
+        assert_eq!(with_effort.members[0].effort.as_deref(), Some("high"));
+
+        // 缺省 effort：反序列化为 None，序列化时不带该字段
+        let no_effort: RoutingGroup = serde_json::from_value(json!({
+            "id": "flash",
+            "name": "Flash",
+            "model": "flash-auto",
+            "strategy": "order",
+            "sticky": "auto",
+            "members": [{
+                "id": "m1",
+                "provider": "demo",
+                "model": "demo-model",
+                "included": true,
+                "accounts": ["a1"]
+            }]
+        })).unwrap();
+        assert!(no_effort.members[0].effort.is_none());
+        let serialized = serde_json::to_value(&no_effort).unwrap();
+        assert!(serialized["members"][0].get("effort").is_none());
+
+        // 有 effort 的成员 round-trip 保留
+        let rt: RoutingGroup = serde_json::from_value(serde_json::to_value(&with_effort).unwrap()).unwrap();
+        assert_eq!(rt.members[0].effort.as_deref(), Some("high"));
+
+        // 成员级 effort 值合法（含 minimal/xhigh），不影响 validate
+        for effort in ["low", "medium", "high", "xhigh", "max", "minimal"] {
+            let g: RoutingGroup = serde_json::from_value(json!({
+                "id": "flash", "name": "Flash", "model": "flash-auto",
+                "strategy": "order", "sticky": "auto",
+                "members": [{
+                    "id": "m1", "provider": "demo", "model": "demo-model",
+                    "included": true, "accounts": ["a1"], "effort": effort
+                }]
+            })).unwrap();
+            assert_eq!(g.members[0].effort.as_deref(), Some(effort));
+            assert!(validate(&g).is_ok(), "effort={effort}");
+        }
     }
 }

@@ -1299,6 +1299,7 @@ mod tests {
                             account_scope: None,
                             excluded_accounts: Vec::new(),
                             account_order_mode: None,
+                            effort: None,
                         }],
                     };
                     let grp_b = config::RoutingGroup {
@@ -1320,6 +1321,7 @@ mod tests {
                             account_scope: None,
                             excluded_accounts: Vec::new(),
                             account_order_mode: None,
+                            effort: None,
                         }],
                     };
                     let empty_rev = config::routing_groups::revision(None);

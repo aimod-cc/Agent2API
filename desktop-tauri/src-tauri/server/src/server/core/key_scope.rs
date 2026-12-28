@@ -590,6 +590,7 @@ mod tests {
                     account_scope: None,
                     excluded_accounts: Vec::new(),
                     account_order_mode: None,
+                    effort: None,
                 },
                 RoutingMember {
                     id: "m2".to_string(),
@@ -600,6 +601,7 @@ mod tests {
                     account_scope: None,
                     excluded_accounts: Vec::new(),
                     account_order_mode: None,
+                    effort: None,
                 },
                 RoutingMember {
                     id: "m3".to_string(),
@@ -610,6 +612,7 @@ mod tests {
                     account_scope: None,
                     excluded_accounts: Vec::new(),
                     account_order_mode: None,
+                    effort: None,
                 },
             ],
         };
