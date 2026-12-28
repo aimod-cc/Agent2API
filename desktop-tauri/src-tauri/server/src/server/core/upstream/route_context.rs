@@ -86,6 +86,9 @@ impl RequestRouting {
                 if !crate::server::core::key_scope::allows_routing_group(scope, &group.id, &group.model) {
                     return Err(crate::server::errors::GatewayError::with_status(404, "此路由组不在网关 Key 的绑定路由组或可用模型列表里").with_code("model_not_found"));
                 }
+                // 时段改道：命中 time_slots 时整组切换到 target_group 的成员池
+                // （选路核心 base_order 不受影响，只换候选来源）。
+                let group = profiles.active_group(&group);
                 let snapshot = store.routing_snapshot();
                 let accounts: Vec<_> = snapshot.accounts.iter().map(|account| account.as_ref().clone()).collect();
                 routing.group_projection = routing_groups::project_with_vision_for_model(&group, &accounts, &RequestNeeds::from_body(body), scope, vision, Some(model));
@@ -99,7 +102,7 @@ impl RequestRouting {
                 routing.settings = group.settings(profiles.settings_for("", base));
                 routing.profile = Some(group.profile());
                 routing.scope = group.model.clone();
-                routing.group = Some(group);
+                routing.group = Some(group.clone());
             }
         }
         Ok(routing)

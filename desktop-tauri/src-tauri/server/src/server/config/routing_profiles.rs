@@ -101,6 +101,37 @@ impl RoutingProfiles {
         }
         best.map(|(group, _)| group)
     }
+
+    /// 时段改道解析（Cindy 智能路由 `hours` 例外的等价物）：
+    /// 命中 `time_slots` 时返回 `target_group` 指向的组，未命中或目标组
+    /// 不存在 / 被禁用时回落本组。时区与 `core::routing::clock_text` 同一
+    /// 本机口径（`chrono::Local`）。目标组被禁用视为「无有效目标」回落，不 500。
+    pub fn active_group(&self, group: &super::RoutingGroup) -> super::RoutingGroup {
+        if group.time_slots.is_empty() {
+            return group.clone();
+        }
+        use chrono::{Datelike, Timelike, TimeZone};
+        let now_ms = crate::server::logging::now_ms() as i64;
+        let Some(local) = chrono::Local.timestamp_opt(now_ms / 1000, (now_ms % 1000) as u32 * 1_000_000).single()
+        else {
+            // 时间戳非法：不猜时段，直接走本组。
+            return group.clone();
+        };
+        let hour = local.hour() as u8;
+        // Cindy 口径：0=日…6=六（number_from_monday: Mon=1…Sun=7 → 周日归 0）
+        let weekday = local.weekday().number_from_monday() as u8;
+        let weekday = if weekday == 7 { 0 } else { weekday };
+        for slot in &group.time_slots {
+            if slot.matches(hour, weekday) {
+                // 目标组在组表里即视为有效（被删除/禁用会经 save 校验挡下或从表里移除），
+                // 命中即整组切换；查不到才回落本组。
+                if let Some(target) = self.groups.get(&slot.target_group) {
+                    return target.clone();
+                }
+            }
+        }
+        group.clone()
+    }
     pub fn model_profile(&self, model: &str) -> Option<&RoutingProfile> {
         self.models.get(&model.trim().to_ascii_lowercase())
     }

@@ -1300,6 +1300,7 @@ mod tests {
                             excluded_accounts: Vec::new(),
                             account_order_mode: None,
                         }],
+                        time_slots: Vec::new(),
                     };
                     let grp_b = config::RoutingGroup {
                         id: "grp-beta".into(),
@@ -1321,6 +1322,7 @@ mod tests {
                             excluded_accounts: Vec::new(),
                             account_order_mode: None,
                         }],
+                        time_slots: Vec::new(),
                     };
                     let empty_rev = config::routing_groups::revision(None);
                     config::routing_groups::save(&grp_a.id, Some(grp_a.clone()), &empty_rev)

@@ -9,6 +9,41 @@ use super::{RoutingProfile, RoutingSettings};
 pub const MAX_GROUPS: usize = 500;
 pub const MAX_MEMBERS: usize = 256;
 pub const MAX_MODEL_MATCHERS: usize = 64;
+pub const MAX_TIME_SLOTS: usize = 8;
+
+/// 时段改道：命中本机整点区间 `[from, to)`（可跨午夜）且星期匹配时，
+/// 整个路由组改走 `target_group` 指向的另一条组。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TimeSlot {
+    /// 起始整点（含），0~23。与 `to` 不能相同。
+    pub from: u8,
+    /// 结束整点（不含），0~23。`from > to` 表示跨午夜（如 22→6）。
+    pub to: u8,
+    /// 生效的星期（0=日…6=六）；缺省 = 每天。
+    #[serde(default)]
+    pub days: Option<Vec<u8>>,
+    /// 该时段改走的另一条路由组 id（不能指向自身）。
+    pub target_group: String,
+}
+
+impl TimeSlot {
+    /// 小时/星期是否命中本时段（跨午夜区间：`from > to` 时为 `hour >= from || hour < to`）。
+    pub fn matches(&self, hour: u8, weekday: u8) -> bool {
+        let in_day = self.days.as_deref().is_none_or(|days| days.contains(&weekday));
+        if !in_day {
+            return false;
+        }
+        if self.from == self.to {
+            return false; // 配置校验已挡，防御性兜底
+        }
+        if self.from < self.to {
+            hour >= self.from && hour < self.to
+        } else {
+            hour >= self.from || hour < self.to
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +117,9 @@ pub struct RoutingGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
     pub members: Vec<RoutingMember>,
+    /// 时段改道规则（最多 8 条）；缺省 = 无时段改道，永远走本组。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_slots: Vec<TimeSlot>,
 }
 
 impl RoutingGroup {
@@ -175,7 +213,71 @@ pub fn validate(group: &RoutingGroup) -> Result<(), String> {
         count += member.accounts.len() + member.excluded_accounts.len();
     }
     if count > super::routing_profiles::MAX_ROUTING_ACCOUNTS { return Err("路由组的账号候选数量过多".into()); }
+    validate_time_slots(group)?;
     Ok(())
+}
+
+/// 时段改道校验：`from != to`、`days` 每项 0..=6、`target_group` 合法且 ≠ 自身、
+/// 同一组内时段不重叠（重叠即歧义，报错）。目标组是否存在由跨组校验
+/// `validate_time_slot_targets` 负责（需要全量组表，单组 `validate` 拿不到）。
+pub fn validate_time_slots(group: &RoutingGroup) -> Result<(), String> {
+    if group.time_slots.len() > MAX_TIME_SLOTS {
+        return Err(format!("一个路由组最多允许 {MAX_TIME_SLOTS} 条时段改道规则"));
+    }
+    for slot in &group.time_slots {
+        if slot.from == slot.to {
+            return Err("时段改道的起止整点不能相同".into());
+        }
+        if let Some(days) = &slot.days {
+            if days.iter().any(|day| *day > 6) {
+                return Err("时段改道的星期取值无效（应为 0=日…6=六）".into());
+            }
+        }
+        if slot.target_group.is_empty()
+            || slot.target_group.len() > 128
+            || !slot.target_group.bytes().all(|ch| ch.is_ascii_alphanumeric() || b"-_.".contains(&ch))
+        {
+            return Err("时段改道目标组标识无效".into());
+        }
+        if slot.target_group == group.id {
+            return Err("时段改道目标组不能指向自身".into());
+        }
+    }
+    // 同组时段两两不重叠（跨午夜区间按 0..24 循环展开成 [from, to) 后判交）
+    for (i, left) in group.time_slots.iter().enumerate() {
+        for right in group.time_slots.iter().skip(i + 1) {
+            if slot_overlap(left, right) {
+                return Err("同一路由组的时段改道区间重叠，请调整起止整点".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 跨组校验：每条时段改道的 `target_group` 必须真实存在于组表。
+/// 在 `save` / `validate_matcher_conflicts` 同一路径上调用（那里拿得到全量 `groups`）。
+pub fn validate_time_slot_targets(group: &RoutingGroup, groups: &BTreeMap<String, RoutingGroup>) -> Result<(), String> {
+    for slot in &group.time_slots {
+        if !groups.contains_key(&slot.target_group) {
+            return Err(format!("时段改道目标组 {} 不存在", slot.target_group));
+        }
+    }
+    Ok(())
+}
+
+/// 两个时段是否重叠：各自展开成「落在 [from, to) 内的小时集合」再判交。
+/// 缺省 days = 每天；days 不同的两时段即使整点区间相交也不算重叠
+/// （各自只在部分星期生效，语义上不冲突，保守放行）。
+fn slot_overlap(left: &TimeSlot, right: &TimeSlot) -> bool {
+    let days_conflict = match (left.days.as_deref(), right.days.as_deref()) {
+        (None, None) => true,
+        (Some(l), Some(r)) => l.iter().any(|d| r.contains(d)),
+        _ => false,
+    };
+    if !days_conflict {
+        return false;
+    }
+    (0..24u8).any(|hour| left.matches(hour, 0) && right.matches(hour, 0))
 }
 
 pub(crate) fn from_value(value: Option<&Value>) -> BTreeMap<String, RoutingGroup> {
@@ -212,6 +314,7 @@ pub fn save(id: &str, group: Option<RoutingGroup>, expected: &str) -> Result<(),
         if revision(old) != expected { return Err("路由配置已在其他位置修改，请刷新后重试；草稿未丢失".to_string()); }
         if let Some(group) = &group {
             validate_matcher_conflicts(group, &profiles.groups)?;
+            validate_time_slot_targets(group, &profiles.groups)?;
             if old.is_none() && profiles.groups.len() >= MAX_GROUPS { return Err("自定义路由组数量已达上限".into()); }
             if profiles.groups.values().any(|known| known.id != id && known.model.eq_ignore_ascii_case(&group.model))
                 || profiles.models.contains_key(&group.model)
@@ -353,5 +456,94 @@ mod model_match_tests {
         assert_eq!(legacy.members[0].account_scope(), MemberAccountScope::Selected);
         assert!(legacy.members[0].excluded_accounts.is_empty());
         assert!(validate(&legacy).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod time_slot_tests {
+    use super::*;
+
+    fn slot_group(id: &str, slots: Value) -> RoutingGroup {
+        let mut group: RoutingGroup = serde_json::from_value(json!({
+            "id": id, "name": id, "model": format!("{id}-auto"),
+            "strategy": "order", "sticky": "auto", "members": []
+        })).unwrap();
+        group.time_slots = serde_json::from_value(slots).unwrap();
+        group
+    }
+
+    fn in_slot(slot: &TimeSlot, hour: u8, weekday: u8) -> bool { slot.matches(hour, weekday) }
+
+    #[test]
+    fn time_slot_hits_and_misses() {
+        // 命中时段改道：00–08 工作日；06:00 周一命中 → 目标组；09:00 未命中 → 本组
+        let group = slot_group("a", json!([{ "from": 0, "to": 8, "days": [1, 2, 3, 4, 5], "targetGroup": "b" }]));
+        let slot = &group.time_slots[0];
+        assert!(in_slot(slot, 6, 1), "周一 06:00 应命中");
+        assert!(!in_slot(slot, 9, 1), "周一 09:00 未命中");
+        assert!(!in_slot(slot, 6, 0), "周日 06:00 未命中（days 不含 0）");
+    }
+
+    #[test]
+    fn time_slot_crosses_midnight() {
+        // 跨午夜：22→6；23:00 命中、07:00 未命中、周五(5)不在 days=[0,1,2,3,4] 未命中
+        let group = slot_group("a", json!([{ "from": 22, "to": 6, "days": [0, 1, 2, 3, 4], "targetGroup": "b" }]));
+        let slot = &group.time_slots[0];
+        assert!(in_slot(slot, 23, 0), "周日 23:00 命中");
+        assert!(in_slot(slot, 5, 0), "周日 05:00 命中（跨午夜尾部）");
+        assert!(!in_slot(slot, 7, 0), "周日 07:00 未命中（超出 to=6）");
+        assert!(!in_slot(slot, 23, 5), "周五 23:00 未命中（days 不含 5）");
+    }
+
+    #[test]
+    fn time_slot_days_default_is_everyday() {
+        // days 缺省 = 每天
+        let group = slot_group("a", json!([{ "from": 0, "to": 4, "targetGroup": "b" }]));
+        let slot = &group.time_slots[0];
+        assert!(in_slot(slot, 2, 5), "周五 02:00 命中");
+        assert!(in_slot(slot, 2, 0), "周日 02:00 命中");
+        assert!(!in_slot(slot, 4, 5), "周五 04:00 未命中（to=4 不含）");
+    }
+
+    #[test]
+    fn time_slot_validation_rules() {
+        // from == to 报错
+        let bad_eq = slot_group("a", json!([{ "from": 3, "to": 3, "targetGroup": "b" }]));
+        assert!(validate(&bad_eq).is_err());
+        // target 指向自身报错
+        let bad_self = slot_group("a", json!([{ "from": 0, "to": 4, "targetGroup": "a" }]));
+        assert!(validate(&bad_self).is_err());
+        // days 超出范围报错
+        let bad_day = slot_group("a", json!([{ "from": 0, "to": 4, "days": [7], "targetGroup": "b" }]));
+        assert!(validate(&bad_day).is_err());
+        // 时段重叠报错
+        let bad_overlap = slot_group("a", json!([
+            { "from": 0, "to": 8, "targetGroup": "b" },
+            { "from": 6, "to": 12, "targetGroup": "c" }
+        ]));
+        assert!(validate(&bad_overlap).is_err(), "0–8 与 6–12 重叠应报错");
+        // 合法配置通过
+        let ok = slot_group("a", json!([
+            { "from": 0, "to": 8, "targetGroup": "b" },
+            { "from": 12, "to": 14, "targetGroup": "c" }
+        ]));
+        assert!(validate(&ok).is_ok(), "不重叠时段应通过");
+    }
+
+    #[test]
+    fn time_slot_target_must_exist_cross_group() {
+        // target_group 指向不存在的组报错
+        let groups = BTreeMap::from([
+            ("a".to_string(), slot_group("a", json!([{ "from": 0, "to": 4, "targetGroup": "missing" }])))
+        ]);
+        let group = &groups["a"];
+        assert!(validate_time_slot_targets(group, &groups).is_err());
+        // 指向存在的组通过：a 的时段改道目标 = b，组表里有 b
+        let groups2 = BTreeMap::from([
+            ("a".to_string(), slot_group("a", json!([{ "from": 0, "to": 4, "targetGroup": "b" }]))),
+            ("b".to_string(), slot_group("b", json!([]))),
+        ]);
+        let group2 = &groups2["a"];
+        assert!(validate_time_slot_targets(group2, &groups2).is_ok());
     }
 }

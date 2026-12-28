@@ -771,6 +771,7 @@ mod tests {
                 sticky: "off".into(),
                 priority: None,
                 members: Vec::new(),
+                time_slots: Vec::new(),
             },
         );
         let item = json!({ "id": "glm-4.6/小浣熊", "object": "model" });

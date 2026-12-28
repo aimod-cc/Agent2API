@@ -612,6 +612,7 @@ mod tests {
                     account_order_mode: None,
                 },
             ],
+            time_slots: Vec::new(),
         };
         let mut groups = BTreeMap::new();
         groups.insert(group.id.clone(), group);
