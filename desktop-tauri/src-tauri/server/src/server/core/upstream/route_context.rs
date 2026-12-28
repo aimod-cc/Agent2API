@@ -144,7 +144,7 @@ impl RequestRouting {
             return self.group_projection.accounts.iter().filter_map(|candidate| {
                 let mut current = accounts.iter().find(|account| routing::account_id(account) == routing::account_id(candidate)
                     && routing::provider_of(account) == routing::provider_of(candidate))?.clone();
-                for key in ["routingCandidateId", "routingMemberId", "routingModel", "routingPriority", "routingEffort"] {
+                for key in ["routingCandidateId", "routingMemberId", "routingModel", "routingPriority", "routingEffort", "routingWeight"] {
                     if candidate.get(key).is_some() { current[key] = candidate[key].clone(); }
                 }
                 Some(current)

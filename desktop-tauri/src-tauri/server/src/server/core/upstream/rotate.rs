@@ -380,6 +380,13 @@ fn select_target_account_sync(
                 &routing::provider_sizes(&candidates),
             )),
         ),
+        // 加权轮转：与 Rotate 共用同一个全局游标（`rotate_take`），
+        // 游标值在 `weighted_order` 里按累计权重表映射到「该选哪个成员」，
+        // 推进口径与 Rotate 完全一致 —— 一次请求消耗一格游标。
+        config::RouteStrategy::Weighted => (
+            Some(service.route.rotate_take(keys.request_model())),
+            None,
+        ),
         config::RouteStrategy::Order => (None, None),
     };
     let (mut cursor, mut provider_cursors) = if wants_rotation && snap.sticky_hit.is_none() {
@@ -747,6 +754,12 @@ fn plan_parallel_candidates_sync(
                 keys.request_model(),
                 &routing::provider_sizes(&candidates_pool),
             )),
+        ),
+        // 加权轮转：与 Rotate 共用同一把全局游标（`rotate_take`），
+        // 游标值在 `core::routing::weighted_order` 里按累计权重表定位该选成员。
+        config::RouteStrategy::Weighted => (
+            Some(service.route.rotate_take(keys.request_model())),
+            None,
         ),
         config::RouteStrategy::Order => (None, None),
     };

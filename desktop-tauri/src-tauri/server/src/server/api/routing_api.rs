@@ -56,6 +56,7 @@ pub async fn put_routing(State(_state): State<ServerState>, body: Bytes) -> Resp
             config::ROUTING_STRATEGY_ORDER,
             config::ROUTING_STRATEGY_ROTATE,
             config::ROUTING_STRATEGY_PROVIDER,
+            config::ROUTING_STRATEGY_WEIGHTED,
         ];
         if !known.contains(&text) {
             return errors::management_error(

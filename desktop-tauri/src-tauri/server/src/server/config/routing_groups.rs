@@ -56,7 +56,14 @@ pub struct RoutingMember {
     /// 成员级推理强度覆盖：low/medium/high/xhigh/max/minimal；None=跟随模型默认。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// 加权轮转权重（`weighted` 策略用）：1~1000，缺省 1。
+    /// 权重 0 时该成员在 weighted 策略下被跳过。
+    #[serde(default = "default_member_weight", skip_serializing_if = "is_one")]
+    pub weight: u32,
 }
+
+fn default_member_weight() -> u32 { 1 }
+fn is_one(v: &u32) -> bool { *v == 1 }
 
 impl RoutingMember {
     pub fn account_scope(&self) -> MemberAccountScope {

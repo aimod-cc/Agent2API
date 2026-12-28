@@ -1167,6 +1167,13 @@ pub const ROUTING_STRATEGY_ROTATE: &str = "rotate";
 /// 与「负载均衡」的差别在**轮转的边界**：这里家的先后固定（由优先级定），
 /// 只有家内换人 —— 适合「想优先用某几家、又不愿把某一家的某个账号焊死」。
 pub const ROUTING_STRATEGY_PROVIDER: &str = "provider";
+/// 加权轮转（`weighted`）：按成员级权重加权轮转，权重 1~1000。
+///
+/// 与「负载均衡」的差别在**权重**：每个成员可设 1~1000 的整数权重，
+/// 请求命中时按权重占比摊开（权重 1:3 时 A 占 1/4、B 占 3/4）。
+/// 游标推进用「加权累计 + 游标取模」定位，O(n) 线性扫描权重表，
+/// 不展开成 O(total) 环（权重悬殊时环太大）。
+pub const ROUTING_STRATEGY_WEIGHTED: &str = "weighted";
 
 pub const STICKY_OFF: &str = "off";
 pub const STICKY_TURN: &str = "turn";
@@ -1188,8 +1195,8 @@ pub const ROUTING_BREAKER_MAX_SUCCESS: i64 = 10;
 
 /// 路由策略（`RouteStrategy` 的 Rust 形态；配置里存 `as_str`）
 ///
-/// 三档：顺序优先（队列第 1 位接走所有请求）、负载均衡（逐请求轮换）、
-/// 家内轮询（家之间按优先级、同一家内部轮流用各账号）。
+/// 四档：顺序优先（队列第 1 位接走所有请求）、负载均衡（逐请求轮换）、
+/// 家内轮询（家之间按优先级、同一家内部轮流用各账号）、加权轮转（按成员级权重摊开）。
 /// 「余额优先（usage）」已下线（2026-10，按用户要求移除）—— 见 `from_id` 的兜底说明。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteStrategy {
@@ -1197,6 +1204,8 @@ pub enum RouteStrategy {
     Rotate,
     /// 家内轮询（本仓新增，上游没有）：轮转的边界收在「家」里面
     Provider,
+    /// 加权轮转：按成员级 weight（1~1000）摊开请求，游标按权重表加权定位
+    Weighted,
 }
 
 impl RouteStrategy {
@@ -1205,6 +1214,7 @@ impl RouteStrategy {
             Self::Order => ROUTING_STRATEGY_ORDER,
             Self::Rotate => ROUTING_STRATEGY_ROTATE,
             Self::Provider => ROUTING_STRATEGY_PROVIDER,
+            Self::Weighted => ROUTING_STRATEGY_WEIGHTED,
         }
     }
 
@@ -1216,6 +1226,7 @@ impl RouteStrategy {
     pub fn from_id(value: &str) -> Self {
         match value {
             ROUTING_STRATEGY_PROVIDER => Self::Provider,
+            ROUTING_STRATEGY_WEIGHTED => Self::Weighted,
             ROUTING_STRATEGY_ROTATE | "usage" => Self::Rotate,
             _ => Self::Order,
         }

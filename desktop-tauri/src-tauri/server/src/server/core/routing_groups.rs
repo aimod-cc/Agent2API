@@ -143,6 +143,8 @@ pub fn attempt_key(account: &Value) -> String {
 pub fn candidate_model(account: &Value) -> Option<&str> { account.get("routingModel").and_then(Value::as_str) }
 /// 路由组成员级推理强度覆盖（`routingEffort`）：投影成员时随候选账号注入，None=跟随模型默认。
 pub fn candidate_effort(account: &Value) -> Option<&str> { account.get("routingEffort").and_then(Value::as_str) }
+/// 路由组成员级权重（`routingWeight`）：weighted 策略按它摊开；缺省 1，0=该成员跳过。
+pub fn candidate_weight(account: &Value) -> u32 { account.get("routingWeight").and_then(Value::as_u64).unwrap_or(1).min(u32::MAX as u64) as u32 }
 pub fn family_key(account: &Value) -> &str {
     account.get("routingMemberId").and_then(Value::as_str).unwrap_or_else(|| routing::provider_of(account))
 }
@@ -395,6 +397,7 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
             if let Some(effort) = &member.effort {
                 account["routingEffort"] = effort.clone().into();
             }
+            account["routingWeight"] = (member.weight as u64).into();
             account["routingPriority"] = result.accounts.len().into();
             result.accounts.push(account);
         }
@@ -570,6 +573,7 @@ mod tests {
             excluded_accounts: Vec::new(),
             account_order_mode: None,
             effort: None,
+            weight: 1,
         };
         assert_eq!(order_member_accounts(&follow, &sorting), vec!["a2", "a1", "missing"]);
 
@@ -615,6 +619,7 @@ mod tests {
             excluded_accounts: Vec::new(),
             account_order_mode: None,
             effort: None,
+            weight: 1,
         };
         let item = json!({ "id": "m-off" });
         let blocked = member_block_reason(&member, Some(&item), true, false, &RequestNeeds::default(), None, None, "", None);
@@ -638,6 +643,7 @@ mod tests {
             excluded_accounts: Vec::new(),
             account_order_mode: None,
             effort: None,
+            weight: 1,
         };
         let item = json!({ "id": "text-only", "supportsImages": false });
         let needs = RequestNeeds { images: true, ..Default::default() };
@@ -710,6 +716,7 @@ mod tests {
             excluded_accounts: vec!["a3".into()],
             account_order_mode: None,
             effort: None,
+            weight: 1,
         };
         assert_eq!(
             resolve_member_account_ids(&all_follow, &accounts, &sorting),
@@ -757,6 +764,7 @@ mod tests {
             excluded_accounts: Vec::new(),
             account_order_mode: None,
             effort: None,
+            weight: 1,
         };
         assert_eq!(legacy.account_scope(), config::MemberAccountScope::Selected);
         assert_eq!(resolve_member_account_ids(&legacy, &accounts, &sorting), vec!["a1"]);

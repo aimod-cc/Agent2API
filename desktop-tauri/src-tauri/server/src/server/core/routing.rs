@@ -582,7 +582,59 @@ fn base_order(candidates: &[Value], strategy: RouteStrategy, meta: &PlanMeta<'_>
                 .collect()
         }
         RouteStrategy::Provider => provider_order(sorted, meta),
+        RouteStrategy::Weighted => weighted_order(sorted, meta),
     }
+}
+
+/// 加权轮转的排序：按每个成员的权重（1~1000，缺省 1）摊开，权重 0 的成员被跳过。
+///
+/// 算法「加权累计 + 游标取模」：
+/// 1. 收集每个候选的权重（`routingWeight` 字段，缺省 1），权重 0 的候选剔除；
+/// 2. 计算累计权重表（prefix sum）；
+/// 3. 游标 `cursor`（单调计数）映射到「本请求该选第几个权重段」：
+///    在累计表里定位 `cumulative[i] > cursor % total_weight` 的第一个 i；
+/// 4. 返回「当前该选的候选 + 其后按优先级排序的其余候选」。
+///
+/// 不展开成 O(total) 环 —— 权重悬殊（如 1:1000）时总环 1001 太长，
+/// 改为 O(n) 线性扫描权重表定位当前段，与候选数成正比、与权重无关。
+fn weighted_order(sorted: Vec<Value>, meta: &PlanMeta<'_>) -> Vec<Value> {
+    use crate::server::core::routing_groups::candidate_weight;
+    // 收集每个候选的权重（保持候选顺序，0 保留在表里供后续剔除）
+    let weights: Vec<u32> = sorted.iter().map(|v| candidate_weight(v)).collect();
+    let eligible: Vec<Value> = sorted
+        .iter()
+        .zip(weights.iter())
+        .filter(|(_, &w)| w > 0)
+        .map(|(v, _)| v.clone())
+        .collect();
+    if eligible.is_empty() {
+        // 全部权重都是 0 → 回退到优先级顺序
+        return sorted;
+    }
+    // 累计权重表（只含权重 > 0 的候选）
+    let mut cumulative: Vec<u64> = Vec::with_capacity(eligible.len());
+    let mut running: u64 = 0;
+    for v in &eligible {
+        running += candidate_weight(v) as u64;
+        cumulative.push(running);
+    }
+    let total = *cumulative.last().unwrap();
+    if total == 0 {
+        return sorted;
+    }
+    // 游标映射到累计权重段
+    let cursor = meta.cursor.unwrap_or(0) as u64;
+    let segment = cursor % total;
+    // 在累计表里定位：找到第一个 cumulative[i] > segment 的 i（O(n) 线性）
+    let start_index = cumulative.iter().position(|&c| c > segment).unwrap_or(cumulative.len() - 1);
+    if eligible.len() <= 1 {
+        return eligible;
+    }
+    // 从 start_index 开始环绕
+    let len = eligible.len();
+    (0..len)
+        .map(|offset| eligible[(start_index + offset) % len].clone())
+        .collect()
 }
 
 /// 家内轮询的排序：候选先按**家**分段，段之间按「段内最优账号的优先级」升序
@@ -881,6 +933,13 @@ pub fn plan_route(
                             format!("排在第 {position} 位：同一家内轮流，轮到它才上")
                         } else {
                             format!("排在第 {position} 位：等优先级更高的家轮完或失败才到它")
+                        }
+                    }
+                    RouteStrategy::Weighted => {
+                        if position == 1 {
+                            "本轮轮到它：按权重摊开，当前轮到的位置".to_string()
+                        } else {
+                            format!("排在第 {position} 位：按权重比例轮到才上")
                         }
                     }
                 }
@@ -1521,6 +1580,167 @@ mod tests {
         assert_eq!(plan.blocked[0].id, "wb-bad");
         assert_eq!(plan.blocked[0].state, "no-credentials");
         assert!(plan.blocked[0].reason.contains("重新登录"));
+    }
+
+    // ── Weighted 策略单测 ──────────────────────────────────────────────
+
+    fn account_with_weight(id: &str, provider: &str, priority: i64, weight: u32) -> Value {
+        let mut acc = json!({ "id": id, "provider": provider, "priority": priority });
+        if weight != 1 {
+            acc["routingWeight"] = json!(weight);
+        }
+        acc
+    }
+
+    fn weighted_meta<'a>(
+        cursor: Option<usize>,
+        empty_numbers: &'a HashMap<String, i64>,
+        empty_ids: &'a std::collections::HashSet<String>,
+    ) -> PlanMeta<'a> {
+        PlanMeta {
+            strategy: RouteStrategy::Weighted,
+            sunk: empty_numbers,
+            resting: empty_numbers,
+            open: empty_ids,
+            limiter_blocked: empty_ids,
+            limiter_reasons: None,
+            limiter_deprioritized: None,
+            cursor,
+            provider_cursors: None,
+            sticky_account: None,
+            sticky_beats_order: true,
+            rpm_used: None,
+        }
+    }
+
+    fn weighted_ordering(
+        candidates: &[Value],
+        cursor: Option<usize>,
+        empty_numbers: &HashMap<String, i64>,
+        empty_ids: &std::collections::HashSet<String>,
+    ) -> Vec<String> {
+        let meta = weighted_meta(cursor, empty_numbers, empty_ids);
+        // 先按优先级排序（base_order 的输入形态），再走 weighted_order
+        let mut sorted: Vec<Value> = candidates.to_vec();
+        sorted.sort_by(compare_by_priority);
+        weighted_order(sorted, &meta)
+            .into_iter()
+            .map(|v| account_id(&v).unwrap_or("").to_string())
+            .collect()
+    }
+
+    #[test]
+    fn weighted_equal_weights_mimics_rotation() {
+        // 权重 1:1:1 —— 等价于 rotate，游标推进一次后起点后移
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let candidates = vec![
+            account_with_weight("a1", "A", 100, 1),
+            account_with_weight("a2", "A", 110, 1),
+            account_with_weight("a3", "A", 120, 1),
+        ];
+        assert_eq!(weighted_ordering(&candidates, Some(0), &empty_numbers, &empty_ids), vec!["a1", "a2", "a3"]);
+        assert_eq!(weighted_ordering(&candidates, Some(1), &empty_numbers, &empty_ids), vec!["a2", "a3", "a1"]);
+        assert_eq!(weighted_ordering(&candidates, Some(2), &empty_numbers, &empty_ids), vec!["a3", "a1", "a2"]);
+        // cursor 取模 total_weight=3 → 循环
+        assert_eq!(weighted_ordering(&candidates, Some(3), &empty_numbers, &empty_ids), vec!["a1", "a2", "a3"]);
+    }
+
+    #[test]
+    fn weighted_ratio_is_respected() {
+        // 权重 1:3 → 跑 400 次，a1 命中 ~1/4，a2 命中 ~3/4
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let candidates = vec![
+            account_with_weight("a1", "A", 100, 1),
+            account_with_weight("a2", "A", 110, 3),
+        ];
+        let total = 400u64;
+        let mut hits_a1 = 0u64;
+        let mut hits_a2 = 0u64;
+        for i in 0..total {
+            let meta = weighted_meta(Some(i as usize), &empty_numbers, &empty_ids);
+            let mut sorted = candidates.clone();
+            sorted.sort_by(compare_by_priority);
+            let order = weighted_order(sorted, &meta);
+            match order[0].get("id").and_then(Value::as_str).unwrap() {
+                "a1" => hits_a1 += 1,
+                "a2" => hits_a2 += 1,
+                _ => {},
+            }
+        }
+        // 权重 1:3 → a1 ≈ 100，a2 ≈ 300（允许 ±2 的边界误差）
+        assert!(hits_a1.abs_diff(100) <= 2, "a1 命中 {hits_a1}，期望 ~100");
+        assert!(hits_a2.abs_diff(300) <= 2, "a2 命中 {hits_a2}，期望 ~300");
+    }
+
+    #[test]
+    fn weighted_zero_weight_candidates_are_skipped() {
+        // 权重 0 的候选被剔除，不参与加权轮转
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let candidates = vec![
+            account_with_weight("a1", "A", 100, 5),
+            account_with_weight("a2", "A", 110, 0),
+            account_with_weight("a3", "A", 120, 5),
+        ];
+        let order = weighted_ordering(&candidates, Some(0), &empty_numbers, &empty_ids);
+        assert_eq!(order, vec!["a1", "a3"]);
+    }
+
+    #[test]
+    fn weighted_all_zero_falls_back_to_priority_order() {
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let candidates = vec![
+            account_with_weight("a1", "A", 100, 0),
+            account_with_weight("a2", "A", 110, 0),
+        ];
+        let order = weighted_ordering(&candidates, Some(0), &empty_numbers, &empty_ids);
+        // 全 0 → 回退到优先级顺序
+        assert_eq!(order, vec!["a1", "a2"]);
+    }
+
+    #[test]
+    fn weighted_single_candidate_returns_itself() {
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let candidates = vec![account_with_weight("a1", "A", 100, 7)];
+        let order = weighted_ordering(&candidates, Some(3), &empty_numbers, &empty_ids);
+        assert_eq!(order, vec!["a1"]);
+    }
+
+    #[test]
+    fn weighted_sticky_pinning_survives() {
+        // 粘性命中的账号即使权重小、优先级最低，仍被置顶到第 1 位
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let counts: HashMap<String, usize> = HashMap::new();
+        let keys = CooldownKeys::new("test-model");
+        let accounts = vec![
+            account_with_weight("a1", "A", 100, 1),
+            account_with_weight("a2", "A", 110, 1),
+            account_with_weight("a3", "A", 120, 1),
+        ];
+        // 粘性命中优先级最低的 a3（权重相同，游标 0 → 原本 a1 排第 1）
+        let meta = PlanMeta {
+            strategy: RouteStrategy::Weighted,
+            sunk: &empty_numbers,
+            resting: &empty_numbers,
+            open: &empty_ids,
+            limiter_blocked: &empty_ids,
+            limiter_reasons: None,
+            limiter_deprioritized: None,
+            cursor: Some(0),
+            provider_cursors: None,
+            sticky_account: Some("a3"),
+            sticky_beats_order: true,
+            rpm_used: None,
+        };
+        let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
+        let order: Vec<&str> = plan.ordered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(order, vec!["a3", "a1", "a2"], "粘性命中的 a3 必须置顶（加权策略下粘性仍优先）");
+        assert!(plan.sticky_hit);
     }
 }
 

@@ -591,6 +591,7 @@ mod tests {
                     excluded_accounts: Vec::new(),
                     account_order_mode: None,
                     effort: None,
+                    weight: 1,
                 },
                 RoutingMember {
                     id: "m2".to_string(),
@@ -602,6 +603,7 @@ mod tests {
                     excluded_accounts: Vec::new(),
                     account_order_mode: None,
                     effort: None,
+                    weight: 1,
                 },
                 RoutingMember {
                     id: "m3".to_string(),
@@ -613,6 +615,7 @@ mod tests {
                     excluded_accounts: Vec::new(),
                     account_order_mode: None,
                     effort: None,
+                    weight: 1,
                 },
             ],
         };
