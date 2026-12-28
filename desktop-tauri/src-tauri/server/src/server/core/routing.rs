@@ -582,6 +582,22 @@ fn base_order(candidates: &[Value], strategy: RouteStrategy, meta: &PlanMeta<'_>
                 .collect()
         }
         RouteStrategy::Provider => provider_order(sorted, meta),
+        // 余量优先：余量低（被限制器降顺位、`limiter_deprioritized` 里的）账号排到队尾，
+        // 其余账号保持优先级序。`sorted` 已按优先级升序，稳定排序把「余量低」推到末尾即可；
+        // 没有降顺位数据（`limiter_deprioritized` 为 None / 空表）时与 `Order` 等价，不会更差。
+        RouteStrategy::Remainder => {
+            if let Some(depr) = meta.limiter_deprioritized {
+                if !depr.is_empty() {
+                    sorted.sort_by_key(|account| {
+                        let key = super::routing_groups::attempt_key(account);
+                        // 余量低（在 deprioritized 表里）= 1 排后，有余量 = 0 排前；
+                        // 同档内按优先级（稳定排序保留原序）。
+                        (depr.contains_key(&key),)
+                    });
+                }
+            }
+            sorted
+        }
     }
 }
 
@@ -881,6 +897,13 @@ pub fn plan_route(
                             format!("排在第 {position} 位：同一家内轮流，轮到它才上")
                         } else {
                             format!("排在第 {position} 位：等优先级更高的家轮完或失败才到它")
+                        }
+                    }
+                    RouteStrategy::Remainder => {
+                        if position == 1 {
+                            "余量优先：余量充足的它排在队首接走请求；余量低（被限制器降顺位）的账号排在后面兜底".to_string()
+                        } else {
+                            format!("排在第 {position} 位：余量低或优先级靠后，余量充足的账号都接不住时才轮到它")
                         }
                     }
                 }
@@ -1476,6 +1499,63 @@ mod tests {
         assert_eq!(plan.blocked[0].state, "limiter");
         assert!(plan.blocked[0].reason.contains("限制时段"), "{}", plan.blocked[0].reason);
         assert_eq!(plan.blocked[0].reset_at, 1_700_003_600_000);
+    }
+
+    // 余量优先（Remainder）：余量低（被限制器降顺位、在 limiter_deprioritized 表里）的
+    // 账号排队尾，余量充足的按优先级排前。与 `Order` 的区别——Order 不读
+    // `limiter_deprioritized`，靠 plan_route 末尾的跨策略兜底排序才把降顺位的推后；
+    // Remainder 在 base_order 里就按余量分档，原因句写明「余量优先」。
+    #[test]
+    fn remainder_strategy_keeps_high_remainder_first_and_tails_low_remainder() {
+        let a1 = account("a1", "A", 100);
+        let a2 = account("a2", "A", 110);
+        let a3 = account("a3", "A", 120);
+        let accounts = vec![a1, a2, a3];
+        let keys = CooldownKeys::new("test-model");
+        let counts: HashMap<String, usize> = HashMap::new();
+        let empty_numbers: HashMap<String, i64> = HashMap::new();
+        let empty_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // a1 优先级最高（100）但余量低被降顺位 → Remainder 下应排在 a2 之后
+        let limiter_deprioritized: HashMap<String, (String, i64)> = HashMap::from([
+            ("a1".to_string(), ("当前处于限制时段（18:00 恢复）".to_string(), 1_700_007_200_000)),
+        ]);
+        let meta = PlanMeta {
+            strategy: RouteStrategy::Remainder,
+            sunk: &empty_numbers,
+            resting: &empty_numbers,
+            open: &empty_ids,
+            limiter_blocked: &empty_ids,
+            limiter_reasons: None,
+            limiter_deprioritized: Some(&limiter_deprioritized),
+            cursor: None,
+            provider_cursors: None,
+            sticky_account: None,
+            sticky_beats_order: true,
+            rpm_used: None,
+        };
+        let plan = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta);
+        let order: Vec<&str> = plan.ordered.iter().map(|entry| entry.id.as_str()).collect();
+        // 余量充足的 a2(110)、a3(120) 按优先级排前；余量低的 a1 兜底排后
+        assert_eq!(order, vec!["a2", "a3", "a1"], "余量优先：余量低排队尾");
+        assert_eq!(plan.ordered[0].state, "usable");
+        assert_eq!(plan.ordered[2].state, "usable");
+        // 队首（余量充足）的原因句写「余量优先」；被降顺位的 a1 走「排在第 N 位」分支，
+        // 追加「命中限制器降级…最低顺位兜底」字样。
+        assert!(plan.ordered[0].reason.contains("余量优先"), "{}", plan.ordered[0].reason);
+        assert!(plan.ordered[2].reason.contains("最低顺位"), "{}", plan.ordered[2].reason);
+        assert_eq!(plan.ordered[2].reset_at, 1_700_007_200_000);
+
+        // 对照：同输入下 `Order` 策略不读余量，结果一样（靠末尾跨策略兜底），
+        // 但原因句没有「余量优先」字样 —— 两者可凭原因句区分。
+        let meta_order = PlanMeta {
+            strategy: RouteStrategy::Order,
+            limiter_deprioritized: Some(&limiter_deprioritized),
+            ..meta
+        };
+        let plan_order = plan_route(&accounts, &keys, &counts, &[], 1_700_000_000_000, &meta_order);
+        let order_order: Vec<&str> = plan_order.ordered.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(order_order, vec!["a2", "a3", "a1"], "Order + 兜底排序的结果相同");
+        assert!(!plan_order.ordered[2].reason.contains("余量优先"), "Order 的原因句不写余量优先");
     }
 
     #[test]

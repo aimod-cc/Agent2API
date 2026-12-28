@@ -1167,6 +1167,10 @@ pub const ROUTING_STRATEGY_ROTATE: &str = "rotate";
 /// 与「负载均衡」的差别在**轮转的边界**：这里家的先后固定（由优先级定），
 /// 只有家内换人 —— 适合「想优先用某几家、又不愿把某一家的某个账号焊死」。
 pub const ROUTING_STRATEGY_PROVIDER: &str = "provider";
+/// 余量优先（`remainder`，本仓新增）：余量多（未被限制器降顺位）的账号排前，
+/// 余量低（被 limiter 降顺位）的排队尾；同档内仍按优先级。数据源现成 =
+/// `PlanMeta::limiter_deprioritized`（余额不足 / Token 周期用量到顶被降顺位的账号）。
+pub const ROUTING_STRATEGY_REMAINDER: &str = "remainder";
 
 pub const STICKY_OFF: &str = "off";
 pub const STICKY_TURN: &str = "turn";
@@ -1197,6 +1201,8 @@ pub enum RouteStrategy {
     Rotate,
     /// 家内轮询（本仓新增，上游没有）：轮转的边界收在「家」里面
     Provider,
+    /// 余量优先（本仓新增）：余量低（被 limiter 降顺位）的账号排队尾，同档内按优先级。
+    Remainder,
 }
 
 impl RouteStrategy {
@@ -1205,6 +1211,7 @@ impl RouteStrategy {
             Self::Order => ROUTING_STRATEGY_ORDER,
             Self::Rotate => ROUTING_STRATEGY_ROTATE,
             Self::Provider => ROUTING_STRATEGY_PROVIDER,
+            Self::Remainder => ROUTING_STRATEGY_REMAINDER,
         }
     }
 
@@ -1216,6 +1223,7 @@ impl RouteStrategy {
     pub fn from_id(value: &str) -> Self {
         match value {
             ROUTING_STRATEGY_PROVIDER => Self::Provider,
+            ROUTING_STRATEGY_REMAINDER => Self::Remainder,
             ROUTING_STRATEGY_ROTATE | "usage" => Self::Rotate,
             _ => Self::Order,
         }

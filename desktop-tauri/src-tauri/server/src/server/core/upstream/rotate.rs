@@ -380,7 +380,7 @@ fn select_target_account_sync(
                 &routing::provider_sizes(&candidates),
             )),
         ),
-        config::RouteStrategy::Order => (None, None),
+        config::RouteStrategy::Order | config::RouteStrategy::Remainder => (None, None),
     };
     let (mut cursor, mut provider_cursors) = if wants_rotation && snap.sticky_hit.is_none() {
         take_rotation()
@@ -748,7 +748,7 @@ fn plan_parallel_candidates_sync(
                 &routing::provider_sizes(&candidates_pool),
             )),
         ),
-        config::RouteStrategy::Order => (None, None),
+        config::RouteStrategy::Order | config::RouteStrategy::Remainder => (None, None),
     };
     let (mut cursor, mut provider_cursors) = if wants_rotation && snap.sticky_hit.is_none() {
         take_rotation()
