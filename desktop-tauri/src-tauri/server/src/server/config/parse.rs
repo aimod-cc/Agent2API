@@ -463,6 +463,20 @@ pub(super) fn queue_from(map: &Map<String, Value>) -> QueueSettings {
             QUEUE_MIN_WAIT_SECONDS,
             QUEUE_MAX_WAIT_SECONDS,
         ),
+        account_wait_seconds: bounded_int_field(
+            map,
+            KEY_ACCOUNT_QUEUE_WAIT_SECONDS,
+            defaults.account_wait_seconds,
+            ACCOUNT_QUEUE_MIN_WAIT_SECONDS,
+            ACCOUNT_QUEUE_MAX_WAIT_SECONDS,
+        ),
+        account_max_requests: bounded_int_field(
+            map,
+            KEY_ACCOUNT_QUEUE_MAX_REQUESTS,
+            defaults.account_max_requests,
+            ACCOUNT_QUEUE_MIN_MAX_REQUESTS,
+            ACCOUNT_QUEUE_MAX_MAX_REQUESTS,
+        ),
     }
 }
 

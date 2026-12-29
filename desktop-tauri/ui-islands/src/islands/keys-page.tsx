@@ -13,8 +13,6 @@ import {
   PopoverHeader,
   PopoverTitle,
   PopoverTrigger,
-  SearchInput,
-  SegmentedControl,
   Switch,
   Table,
   TableHeader,
@@ -29,7 +27,17 @@ import { t } from '../i18n'
 import { KeyModal } from './keys/keys-modal'
 import { KeyBatchModal } from './keys/keys-batch-modal'
 import { CcSwitchModal } from './keys/keys-cc-switch-modal'
+import { KeysFilterBar } from './keys/keys-filter-bar'
 import { ConcurrencyCell, UsageCell } from './keys/keys-usage-limit'
+import {
+  DEFAULT_KEY_LIST_FILTERS,
+  computeKeyFilterCounts,
+  hasActiveKeyFilters,
+  isKeyExpiringSoonAt,
+  isKeyUsageNearLimit,
+  matchesKeyFilters,
+  type KeyListFilters,
+} from '../../../ui-shared/keys-filter'
 import {
   CheckIcon,
   CopyIcon,
@@ -45,7 +53,6 @@ import {
   escapeHtml,
   formatKeyTimeShort,
   isKeyExpired,
-  isKeyRestricted,
   normalizeListMode,
   providerLabel,
   shared,
@@ -55,7 +62,6 @@ import {
   type ColumnDecl,
   type KeyEntry,
   type KeysPayload,
-  type KeyStatusFilter,
   type ProviderOption,
 } from './keys/keys-types'
 
@@ -252,7 +258,7 @@ function render(): void {
 
 function KeysPage() {
   const [data, setData] = React.useState<KeysPayload | null>(null)
-  const [filter, setFilter] = React.useState<KeyStatusFilter>('all')
+  const [filters, setFilters] = React.useState<KeyListFilters>(DEFAULT_KEY_LIST_FILTERS)
   const [query, setQuery] = React.useState('')
   const [revealed, setRevealed] = React.useState<ReadonlySet<string>>(() => new Set())
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
@@ -400,21 +406,15 @@ function KeysPage() {
   const routingGroupsList = routingGroupsOf(data)
   const enabledCount = data?.usableKeyCount ?? keys.filter(item => item.enabled !== false).length
   const activeCount = keys.filter(item => item.enabled !== false).length
-  const disabledCount = keys.length - activeCount
-  const limitedCount = keys.filter(isKeyRestricted).length
   const totalInFlight = keys.reduce(
     (sum, item) => sum + (item.enabled !== false ? Math.max(0, item.inFlight ?? 0) : 0),
     0,
   )
 
-  const filtered = React.useMemo(() => {
+  const queryMatched = React.useMemo(() => {
     const q = query.trim().toLowerCase()
+    if (!q) return keys
     return keys.filter(item => {
-      const enabled = item.enabled !== false
-      if (filter === 'enabled' && !enabled) return false
-      if (filter === 'disabled' && enabled) return false
-      if (filter === 'limited' && !isKeyRestricted(item)) return false
-      if (!q) return true
       const providers = Array.isArray(item.allowedProviders) ? item.allowedProviders.map(providerLabel) : []
       const accts = Array.isArray(item.allowedAccounts) ? item.allowedAccounts.map(id => accountDisplayLabel(id, accountsList)) : []
       const groups = Array.isArray(item.allowedRoutingGroups) ? item.allowedRoutingGroups.map(id => groupDisplayLabel(id, routingGroupsList)) : []
@@ -425,7 +425,18 @@ function KeysPage() {
         .toLowerCase()
       return hay.includes(q)
     })
-  }, [keys, accountsList, routingGroupsList, filter, query])
+  }, [keys, accountsList, routingGroupsList, query])
+
+  const filterNow = React.useMemo(() => Date.now(), [data, filters, query])
+  const filterCounts = React.useMemo(
+    () => computeKeyFilterCounts(queryMatched, filters, filterNow),
+    [queryMatched, filters, filterNow],
+  )
+  const filtered = React.useMemo(
+    () => queryMatched.filter(item => matchesKeyFilters(item, filters, filterNow)),
+    [queryMatched, filters, filterNow],
+  )
+  const hasFiltersOrQuery = hasActiveKeyFilters(filters) || Boolean(query.trim())
 
   React.useEffect(() => {
     setSelectedIds(prev => {
@@ -527,6 +538,8 @@ function KeysPage() {
   function cell(columnKey: string, k: KeyEntry, busyRow: boolean): React.ReactNode {
     const enabled = k.enabled !== false
     const expired = isKeyExpired(k)
+    const expiringSoon = !expired && isKeyExpiringSoonAt(k, filterNow)
+    const nearLimit = isKeyUsageNearLimit(k)
     switch (columnKey) {
       case 'name': {
         const hasScope = (k.allowedProviders?.length ?? 0) > 0
@@ -547,6 +560,15 @@ function KeysPage() {
               {expired ? (
                 <Badge shape='tag' variant='warning' className='px-1.5 text-[10px]'>
                   {t('已过期')}
+                </Badge>
+              ) : expiringSoon ? (
+                <Badge shape='tag' variant='warning' className='px-1.5 text-[10px]'>
+                  {t('即将到期')}
+                </Badge>
+              ) : null}
+              {nearLimit ? (
+                <Badge shape='tag' variant='warning' className='px-1.5 text-[10px]'>
+                  {t('即将超限')}
                 </Badge>
               ) : null}
             </div>
@@ -610,7 +632,7 @@ function KeysPage() {
               {formatKeyTimeShort(k.createdAt)}
             </span>
             {expiryText ? (
-              <span className={`keys-time-sub ${expired ? 'is-expired' : ''}`}>
+              <span className={`keys-time-sub ${expired ? 'is-expired' : expiringSoon ? 'is-expiring' : ''}`}>
                 {expired ? t('已过期 {time}', { time: expiryText }) : t('到期 {time}', { time: expiryText })}
               </span>
             ) : null}
@@ -707,32 +729,23 @@ function KeysPage() {
             </div>
           </div>
 
-          <div className='keys-toolbar'>
-            <SegmentedControl<KeyStatusFilter>
-              value={filter}
-              onValueChange={next => {
-                setFilter(next)
-                paging.goto(1)
-              }}
-              aria-label={t('筛选 Key 状态')}
-              options={[
-                { value: 'all', label: t('全部 {n}', { n: keys.length }) },
-                { value: 'enabled', label: t('启用中 {n}', { n: activeCount }) },
-                { value: 'disabled', label: t('已停用 {n}', { n: disabledCount }) },
-                { value: 'limited', label: t('设有限制 {n}', { n: limitedCount }) },
-              ]}
-            />
-
-            <SearchInput
-              className='keys-search w-[268px] max-w-full max-[560px]:w-full'
-              placeholder={t('搜索名称、Key 尾号、提供商或模型…')}
-              value={query}
-              onValueChange={next => {
-                setQuery(next)
-                paging.goto(1)
-              }}
-            />
-          </div>
+          <KeysFilterBar
+            filters={filters}
+            counts={filterCounts}
+            query={query}
+            onFiltersChange={next => {
+              setFilters(next)
+              paging.goto(1)
+            }}
+            onQueryChange={next => {
+              setQuery(next)
+              paging.goto(1)
+            }}
+            onReset={() => {
+              setFilters(DEFAULT_KEY_LIST_FILTERS)
+              paging.goto(1)
+            }}
+          />
 
           {selectedEntries.length > 0 ? (
             <div className='keys-batch-bar'>
@@ -853,7 +866,24 @@ function KeysPage() {
                       ? t('加载中…')
                       : keys.length === 0
                         ? t('没有可用的 API Key，请先在「网关 Key」页创建并启用')
-                        : t('没有符合当前筛选条件的 Key')}
+                        : (
+                          <div className='inline-flex flex-col items-center gap-2'>
+                            <span>{t('没有符合当前筛选条件的 Key')}</span>
+                            {hasFiltersOrQuery ? (
+                              <Button
+                                size='xs'
+                                variant='outline'
+                                onClick={() => {
+                                  setFilters(DEFAULT_KEY_LIST_FILTERS)
+                                  setQuery('')
+                                  paging.goto(1)
+                                }}
+                              >
+                                {t('重置筛选')}
+                              </Button>
+                            ) : null}
+                          </div>
+                        )}
                   </TableCell>
                 </TableRow>
               )}

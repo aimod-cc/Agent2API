@@ -4,6 +4,7 @@ export type ServerEntry = {
   id: string
   name: string
   base: string
+  entryPath?: string
 }
 
 const SERVERS_KEY = 'agent2api.servers'
@@ -35,6 +36,34 @@ export function nativePlatform(): NativePlatform {
   if (platform === 'android') return 'android'
   if (platform === 'ios') return 'ios'
   return 'web'
+}
+
+const SAFE_ENTRY_RE = /^[A-Za-z0-9_-]{6,64}$/
+
+export function normalizeEntryPath(raw?: string): string {
+  return (raw || '').trim().replace(/^\/+|\/+$/g, '').trim()
+}
+
+export function parseServerInput(
+  rawAddress: string,
+  rawEntry?: string,
+): { base: string; entryPath: string } | null {
+  const base = normalizeBase(rawAddress)
+  if (!base) return null
+  const explicit = normalizeEntryPath(rawEntry)
+  if (explicit) return { base, entryPath: explicit }
+  const trimmed = rawAddress.trim()
+  const candidate = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`
+  try {
+    const parsed = new URL(candidate)
+    const seg = parsed.pathname.replace(/^\/+|\/+$/g, '')
+    if (seg && !seg.includes('/') && SAFE_ENTRY_RE.test(seg)) {
+      return { base, entryPath: seg }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { base, entryPath: '' }
 }
 
 export function normalizeBase(raw: string): string {
@@ -105,29 +134,38 @@ export function apiBase(): string {
   return activeServer()?.base || ''
 }
 
+export function activeEntryPath(): string {
+  return normalizeEntryPath(activeServer()?.entryPath)
+}
+
 export function activeServerId(): string {
   return activeServer()?.id || ''
 }
 
 export function serverIdentity(): string {
   const server = activeServer()
-  return server ? `${server.id}:${server.base}` : ''
+  return server ? `${server.id}:${server.base}:${normalizeEntryPath(server.entryPath)}` : ''
 }
 
-export function saveServer(input: { id?: string; name?: string; base: string }): ServerEntry {
-  const base = normalizeBase(input.base)
-  if (!base) throw new Error('地址格式不合法，请输入 IP 或域名')
+export function saveServer(input: { id?: string; name?: string; base: string; entryPath?: string }): ServerEntry {
+  const parsed = parseServerInput(input.base, input.entryPath)
+  if (!parsed) throw new Error('地址格式不合法，请输入 IP 或域名')
+  const { base, entryPath } = parsed
   const list = readServers()
   const existing = input.id
     ? list.find(item => item.id === input.id)
     : list.find(item => item.base === base)
   if (existing) {
-    if (existing.base !== base) {
-      clearServerAuth(existing.id)
-      storeServerKey(existing.id, '')
+    const prevEntry = normalizeEntryPath(existing.entryPath)
+    if (existing.base !== base || prevEntry !== entryPath) {
+      if (existing.base !== base) {
+        clearServerAuth(existing.id)
+        storeServerKey(existing.id, '')
+      }
     }
     existing.base = base
     existing.name = (input.name || '').trim()
+    existing.entryPath = entryPath || undefined
     writeServers(list)
     if (existing.id === activeServerId()) notifyManagementSessionChanged()
     return existing
@@ -136,6 +174,7 @@ export function saveServer(input: { id?: string; name?: string; base: string }):
     id: `srv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     name: (input.name || '').trim(),
     base,
+    ...(entryPath ? { entryPath } : {}),
   }
   writeServers([...list, entry])
   return entry

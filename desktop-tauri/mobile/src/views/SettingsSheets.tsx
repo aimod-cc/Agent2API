@@ -32,7 +32,7 @@ import { formatCost, pricingSourceLabel, syncPricingDisplay, usePricingDisplay }
 import { t } from '../core/i18n'
 import { logContext, logSource, logSummary } from '../../../ui-shared/logs'
 import { describeRequestProtocol } from '../../../ui-shared/request-protocol'
-import { baseLabel, normalizeBase } from '../core/servers'
+import { baseLabel, normalizeEntryPath, parseServerInput } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
   BottomSheet,
@@ -56,18 +56,22 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
   const [editId, setEditId] = useState<string | undefined>(undefined)
   const [name, setName] = useState('')
   const [address, setAddress] = useState('')
+  const [entryPath, setEntryPath] = useState('')
   const [busy, setBusy] = useState(false)
 
   const handleSave = async () => {
-    const normalized = normalizeBase(address)
-    if (!normalized) {
+    const parsed = parseServerInput(address, entryPath)
+    if (!parsed) {
       store.toast('请输入合法的 IP 或域名地址', 'danger')
       return
     }
     setBusy(true)
     try {
-      const check = await probe(normalized)
-      store.upsertServer({ id: editId, name: name.trim(), base: normalized }, true)
+      const check = await probe(parsed.base)
+      store.upsertServer(
+        { id: editId, name: name.trim(), base: parsed.base, entryPath: parsed.entryPath || undefined },
+        true,
+      )
       if (check.ok) {
         store.toast(
           `已连接网关${check.version ? ` v${check.version}` : ''} (${check.latencyMs ?? 1} ms)`,
@@ -80,6 +84,7 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
       setEditId(undefined)
       setName('')
       setAddress('')
+      setEntryPath('')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
     } finally {
@@ -127,7 +132,7 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
                       className='fc-mono'
                       style={{ fontSize: 12, color: 'var(--fc-text-secondary)', marginTop: 2 }}
                     >
-                      {item.base}
+                      {item.entryPath ? `${item.base}/${normalizeEntryPath(item.entryPath)}` : item.base}
                     </div>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -140,6 +145,7 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
                         setEditId(item.id)
                         setName(item.name)
                         setAddress(item.base)
+                        setEntryPath(item.entryPath || '')
                       }}
                     >
                       编辑
@@ -183,6 +189,15 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
           onChange={e => setAddress(e.target.value)}
           placeholder='例如 192.168.1.10:3065 或 https://gw.example.com'
         />
+        <input
+          type='text'
+          className='fc-input fc-mono'
+          value={entryPath}
+          onChange={e => setEntryPath(e.target.value)}
+          placeholder='安全入口（选填，若服务器已启用则填写）'
+          autoCapitalize='off'
+          autoCorrect='off'
+        />
 
         <div style={{ display: 'flex', gap: 8 }}>
           {editId ? (
@@ -193,6 +208,7 @@ export function ServersSheet({ onClose }: { onClose: () => void }) {
                 setEditId(undefined)
                 setName('')
                 setAddress('')
+                setEntryPath('')
               }}
             >
               取消编辑

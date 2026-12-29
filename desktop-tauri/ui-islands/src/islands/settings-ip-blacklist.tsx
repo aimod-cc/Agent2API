@@ -304,7 +304,7 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
               <label htmlFor={`${prefix}-enabled`} className='block cursor-pointer'>
                 <ItemTitle>{t('连续登录失败自动封禁 IP')}</ItemTitle>
                 <ItemDescription>
-                  {t('类似 Fail2ban，账号或密码连续输错达到阈值后自动封禁来源 IP')}
+                  {t('类似 Fail2ban，账号或密码连续输错达到阈值后自动封禁未登录来源 IP（已登录管理员会话不会被自动反锁）')}
                 </ItemDescription>
               </label>
             </ItemContent>
@@ -434,7 +434,7 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
                 <label htmlFor={`${prefix}-gw-enabled`} className='block cursor-pointer'>
                   <ItemTitle>{t('网关 API 防爆破（401 自动封禁）')}</ItemTitle>
                   <ItemDescription>
-                    {t('仅统计缺少或无效 API Key 导致的 401 响应（不计入 403/429）；触发后即使拦截范围仅限管理面板也会拦截该 IP 的网关访问')}
+                    {t('仅统计缺少或无效 API Key 导致的 401 响应（不计入 403/429）；触发后仅拦截该 IP 的网关转发接口，不会连带封禁管理面板')}
                   </ItemDescription>
                 </label>
               </ItemContent>
@@ -579,7 +579,7 @@ export function IpBlacklistSettingsPanel({ disabled = false }: { disabled?: bool
                       </Badge>
                       {entry.blockGateway ? (
                         <Badge variant='outline' shape='tag'>
-                          {t('网关认证封禁')}
+                          {entry.blockPanel === false ? t('仅拦截网关') : t('网关认证封禁')}
                         </Badge>
                       ) : null}
                       {entry.strikes > 1 ? (

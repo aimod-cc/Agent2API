@@ -351,7 +351,7 @@ pub async fn panel_login(
             &ip_text,
             &message,
         );
-        return management_error(429, &message);
+        return crate::server::http::panel_ip_blocked_response(&blocked, &message);
     }
     if let Err(response) = check_captcha(&payload, state.local_panel).await {
         return response;
@@ -719,6 +719,40 @@ pub async fn panel_ip_whitelist_clear(
         Ok(cleared) => {
             logging::log("[Security]", &format!("✅ 已清空 IP 白名单规则（共 {cleared} 条）"));
             ok_json(access::ip_whitelist::snapshot(requester_ip))
+        }
+        Err(message) => management_error(400, &message),
+    }
+}
+
+/// `GET /api/panel/safe-entry` —— 读取管理面板登录安全入口配置。
+pub async fn panel_safe_entry_get() -> Response {
+    ok_json(access::safe_entry::snapshot())
+}
+
+/// `PUT /api/panel/safe-entry` —— 更新管理面板登录安全入口配置（响应自动下发新通行 Cookie 防自锁）。
+pub async fn panel_safe_entry_put(body: Bytes) -> Response {
+    let payload = match parse_body(&body) {
+        Ok(value) => value,
+        Err(error) => return management_error(400, &error.message),
+    };
+    match access::safe_entry::update(&payload) {
+        Ok((snapshot, set_cookie)) => {
+            let enabled = snapshot["effectiveEnabled"].as_bool().unwrap_or(false);
+            logging::log(
+                "[Security]",
+                if enabled {
+                    "✅ 已更新管理面板登录安全入口（旧入口通行凭证已失效）"
+                } else {
+                    "✅ 已关闭管理面板登录安全入口"
+                },
+            );
+            let mut response = ok_json(snapshot);
+            if let Some(cookie) = set_cookie {
+                if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
+                    response.headers_mut().append(SET_COOKIE, value);
+                }
+            }
+            response
         }
         Err(message) => management_error(400, &message),
     }

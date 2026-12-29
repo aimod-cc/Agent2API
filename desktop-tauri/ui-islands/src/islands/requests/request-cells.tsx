@@ -59,6 +59,8 @@ export type RequestEntry = {
   clientUserAgent?: string
   isTest?: boolean
   phase?: string; phaseElapsedMs?: number | null; phaseStartedAt?: number | null
+  queueKind?: string; queuePosition?: number | null; queueTotal?: number | null
+  queueWaitMs?: number | null; queueReason?: string
   client?: string
   clientIp?: string
   clientLabel?: string
@@ -648,8 +650,11 @@ export const RequestCell = React.memo(function RequestCell({
       const totalMs = Math.max(0, Number(entry.durationMs) || 0)
       const firstTone = !failed ? ttftTone(entry.firstResponseMs) : ''
       const showFirst = !failed && (streamState === 'stream' || Boolean(first))
+      const queueMs = Number(entry.queueWaitMs) || 0
+      const hasQueueWait = Number.isFinite(queueMs) && queueMs > 0
       const tipLines = [
         `${t('总耗时')}：${formatDurationExact(entry.durationMs)}`,
+        hasQueueWait ? `${t('本地排队')}：${formatDurationExact(queueMs)}` : '',
         first ? `${t('首字响应')}：${formatDurationExact(entry.firstResponseMs)}` : '',
       ].filter(Boolean)
       return (
@@ -660,6 +665,10 @@ export const RequestCell = React.memo(function RequestCell({
           {showFirst ? (
             <span className={`req-dur-sub${toneClass(firstTone)}`}>
               {first ? t('首字 {time}', { time: first }) : `${t('首字')} —`}
+            </span>
+          ) : hasQueueWait ? (
+            <span className='req-dur-sub is-tone-warn'>
+              {t('排队 {time}', { time: formatDurationCompact(queueMs) })}
             </span>
           ) : null}
         </span>

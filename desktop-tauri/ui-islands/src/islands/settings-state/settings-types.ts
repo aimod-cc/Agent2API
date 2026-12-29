@@ -1,4 +1,4 @@
-import { CATEGORIES, shared } from '../settings-model'
+import { CATEGORIES, shared, type DebugModeLevel } from '../settings-model'
 import { INITIAL_PRIVACY, type PrivacyState } from '../settings-privacy-model'
 import { INITIAL_SANITIZE, type SanitizeState } from '../settings-sanitize-model'
 import { type GatewayBlocks } from '../settings-model'
@@ -96,6 +96,8 @@ export type RoutingState = {
 
 export type DebugState = {
   status: LoadStatus
+  mode: DebugModeLevel
+  /** 兼容既有布尔判断：`mode !== 'off'` */
   on: boolean
   /** 已保存条数 / 上限；后端没给可用的数时为 null（文案里那一句整个不出现） */
   count: number | null
@@ -387,7 +389,7 @@ export const INITIAL: SettingsSnapshot = {
   imageCompress: { status: 'loading', enabled: true, values: null },
   captchaPool: { status: 'loading', values: null },
   routing: { status: 'loading', strategy: 'order', sticky: 'auto', failoverBackoff: true, sink: true, breakerEnabled: false },
-  debug: { status: 'loading', on: false, count: null, limit: null },
+  debug: { status: 'loading', mode: 'off', on: false, count: null, limit: null },
   sanitize: INITIAL_SANITIZE,
   privacy: INITIAL_PRIVACY,
   developerRoleCompat: { status: 'loading', on: false },

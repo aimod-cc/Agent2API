@@ -167,6 +167,9 @@ pub struct IpBlacklistEntry {
     /// 由网关 401 爆破触发的封禁置 `true`，即使全局 `scope == panel` 也会拦截网关面。
     #[serde(default)]
     pub block_gateway: bool,
+    /// 是否拦截管理面板路由（默认 `true`；仅网关 401 自动封禁时为 `false`，避免 API Key 报错连坐管理面板）。
+    #[serde(default = "default_true")]
+    pub block_panel: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -209,9 +212,51 @@ pub struct BlockedInfo {
     pub ip: IpAddr,
     pub source: IpBanSource,
     pub reason: String,
+    pub banned_at: i64,
     pub expires_at: Option<i64>,
     pub remaining_seconds: Option<u64>,
+    pub total_seconds: Option<u64>,
     pub strikes: u32,
+}
+
+/// 判断识别到的客户端 IP 是否属于内网/网桥/回环地址（用于前端提醒 Docker 反向代理透传真实 IP）。
+pub fn is_private_or_internal_ip(ip: IpAddr) -> bool {
+    match normalize_ip(ip) {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || is_cgnat
+        }
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            let is_ula = (first & 0xfe00) == 0xfc00;
+            let is_link_local = (first & 0xffc0) == 0xfe80;
+            v6.is_loopback() || is_ula || is_link_local
+        }
+    }
+}
+
+/// 构造给前端全屏封禁遮罩展示的结构化封禁详情。
+pub fn blocked_detail_json(info: &BlockedInfo) -> Value {
+    json!({
+        "ip": info.ip.to_string(),
+        "source": info.source,
+        "reason": info.reason,
+        "permanent": info.expires_at.is_none(),
+        "bannedAt": info.banned_at,
+        "expiresAt": info.expires_at,
+        "remainingSeconds": info.remaining_seconds,
+        "totalSeconds": info.total_seconds,
+        "strikes": info.strikes,
+        "isPrivateIp": is_private_or_internal_ip(info.ip),
+    })
+}
+
+fn merge_expires_at(existing: Option<i64>, next: Option<i64>) -> Option<i64> {
+    match (existing, next) {
+        (None, _) | (_, None) => None,
+        (Some(a), Some(b)) => Some(a.max(b)),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -422,18 +467,27 @@ pub fn check_blocked(source: IpAddr, is_gateway_route: bool) -> Option<BlockedIn
         persist(&runtime);
     }
     let entry = runtime.entries.get(&ip)?;
-    if is_gateway_route && runtime.settings.scope == IpBanScope::Panel && !entry.block_gateway {
+    if is_gateway_route {
+        if !entry.block_gateway && runtime.settings.scope == IpBanScope::Panel {
+            return None;
+        }
+    } else if !entry.block_panel {
         return None;
     }
     let remaining_seconds = entry
         .expires_at
         .map(|until| ((until - now).max(1) as u64).div_ceil(1000));
+    let total_seconds = entry
+        .expires_at
+        .map(|until| ((until - entry.banned_at).max(1) as u64).div_ceil(1000));
     Some(BlockedInfo {
         ip,
         source: entry.source,
         reason: entry.reason.clone(),
+        banned_at: entry.banned_at,
         expires_at: entry.expires_at,
         remaining_seconds,
+        total_seconds,
         strikes: entry.strikes,
     })
 }
@@ -492,16 +546,36 @@ pub fn record_login_failure(source: IpAddr) -> FailureOutcome {
                 last_banned_at: now,
             },
         );
+        let existing = runtime.entries.get(&ip).cloned();
+        let merged_source = match existing.as_ref().map(|e| e.source) {
+            Some(IpBanSource::Manual) => IpBanSource::Manual,
+            _ => IpBanSource::Auto,
+        };
+        let merged_expires_at = match &existing {
+            Some(prev) => merge_expires_at(prev.expires_at, Some(expires_at)),
+            None => Some(expires_at),
+        };
+        let merged_reason = match &existing {
+            Some(prev) if prev.source == IpBanSource::Manual => prev.reason.clone(),
+            _ => reason,
+        };
         runtime.entries.insert(
             ip,
             IpBlacklistEntry {
                 ip: ip.to_string(),
-                source: IpBanSource::Auto,
-                reason,
-                banned_at: now,
-                expires_at: Some(expires_at),
+                source: merged_source,
+                reason: merged_reason,
+                banned_at: existing.as_ref().map_or(now, |prev| {
+                    if prev.source == IpBanSource::Manual {
+                        prev.banned_at
+                    } else {
+                        now
+                    }
+                }),
+                expires_at: merged_expires_at,
                 strikes,
-                block_gateway: false,
+                block_gateway: existing.as_ref().is_some_and(|prev| prev.block_gateway),
+                block_panel: true,
             },
         );
         persist(&runtime);
@@ -578,9 +652,21 @@ pub fn record_gateway_auth_failure(source: IpAddr) -> FailureOutcome {
         runtime.gateway_failures.remove(&ip);
         let expires_at = now.saturating_add((ban_minutes as i64).saturating_mul(60_000));
         let reason = format!("{window_secs} 秒内网关认证失败 {threshold} 次");
-        runtime.entries.insert(
-            ip,
-            IpBlacklistEntry {
+        let existing = runtime.entries.get(&ip).cloned();
+        // 规则 1：仅网关 API Key 401 触发的自动封禁只拦截网关面（`block_panel: false`），
+        // 不连坐管理面板；若该 IP 本身已有未到期的面板封禁或手动封禁，则保留原有面板封禁并叠加网关封禁。
+        let next_entry = match existing {
+            Some(prev) if prev.block_panel => IpBlacklistEntry {
+                ip: ip.to_string(),
+                source: prev.source,
+                reason: prev.reason,
+                banned_at: prev.banned_at,
+                expires_at: merge_expires_at(prev.expires_at, Some(expires_at)),
+                strikes: prev.strikes,
+                block_gateway: true,
+                block_panel: true,
+            },
+            _ => IpBlacklistEntry {
                 ip: ip.to_string(),
                 source: IpBanSource::Auto,
                 reason,
@@ -588,8 +674,10 @@ pub fn record_gateway_auth_failure(source: IpAddr) -> FailureOutcome {
                 expires_at: Some(expires_at),
                 strikes: 1,
                 block_gateway: true,
+                block_panel: false,
             },
-        );
+        };
+        runtime.entries.insert(ip, next_entry);
         persist(&runtime);
         FailureOutcome::Banned {
             duration_minutes: ban_minutes,
@@ -646,6 +734,14 @@ pub fn ban_ip(
         .map(|text| text.chars().take(120).collect::<String>())
         .unwrap_or_else(|| "管理员手动封禁".to_string());
 
+    let mut runtime = match state().lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let keep_gateway_block = runtime
+        .entries
+        .get(&ip)
+        .is_some_and(|prev| prev.block_gateway && prev.expires_at.is_none_or(|until| until > now));
     let entry = IpBlacklistEntry {
         ip: ip.to_string(),
         source: IpBanSource::Manual,
@@ -653,12 +749,8 @@ pub fn ban_ip(
         banned_at: now,
         expires_at,
         strikes: 0,
-        block_gateway: false,
-    };
-
-    let mut runtime = match state().lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+        block_gateway: keep_gateway_block,
+        block_panel: true,
     };
     runtime.entries.insert(ip, entry.clone());
     runtime.failures.remove(&ip);
@@ -729,6 +821,7 @@ pub fn snapshot(client_ip: Option<IpAddr>) -> Value {
                 "remainingSeconds": remaining_seconds,
                 "strikes": entry.strikes,
                 "blockGateway": entry.block_gateway,
+                "blockPanel": entry.block_panel,
             })
         })
         .collect();
@@ -916,8 +1009,45 @@ mod tests {
             record_gateway_auth_failure(ip),
             FailureOutcome::Banned { duration_minutes: 10, strikes: 1 }
         );
-        // 即使 scope == panel，网关 401 爆破封禁也必须拦截网关面
+        // 规则 1：即使 scope == panel，网关 401 爆破封禁也拦截网关面，且不连坐管理面板
         assert!(check_blocked(ip, true).is_some());
-        assert!(check_blocked(ip, false).is_some());
+        assert!(check_blocked(ip, false).is_none());
+
+        // 即便全局 scope 切为 all，纯网关 401 自动封禁也不连坐管理面板
+        update_settings(&json!({ "scope": "all" })).unwrap();
+        assert!(check_blocked(ip, true).is_some());
+        assert!(check_blocked(ip, false).is_none());
+
+        // 若该 IP 同时触发面板登录爆破，则叠加面板拦截并保留网关拦截
+        update_settings(&json!({ "maxFailures": 1, "banMinutes": 5 })).unwrap();
+        assert!(matches!(
+            record_login_failure(ip),
+            FailureOutcome::Banned { .. }
+        ));
+        assert!(check_blocked(ip, true).is_some());
+        let panel_blocked = check_blocked(ip, false).unwrap();
+        assert_eq!(panel_blocked.source, IpBanSource::Auto);
+        assert!(panel_blocked.total_seconds.unwrap_or(0) >= 600);
+    }
+
+    #[test]
+    fn blocked_detail_json_flags_private_and_public_ips() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_state();
+        assert!(is_private_or_internal_ip(IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1))));
+        assert!(is_private_or_internal_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))));
+        assert!(is_private_or_internal_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))));
+        assert!(is_private_or_internal_ip(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))));
+        assert!(is_private_or_internal_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!is_private_or_internal_ip(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 42))));
+
+        ban_ip("172.17.0.1", Some(15), Some("测试反代网桥"), None).unwrap();
+        let blocked = check_blocked(IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1)), false).unwrap();
+        let detail = blocked_detail_json(&blocked);
+        assert_eq!(detail["ip"], "172.17.0.1");
+        assert_eq!(detail["source"], "manual");
+        assert_eq!(detail["permanent"], false);
+        assert_eq!(detail["isPrivateIp"], true);
+        assert!(detail["totalSeconds"].as_u64().unwrap_or(0) >= 899);
     }
 }

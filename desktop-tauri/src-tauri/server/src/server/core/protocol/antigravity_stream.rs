@@ -160,6 +160,13 @@ impl ChatFromAntigravityStream {
         self.finished
     }
 
+    /// 是否已收到完成信号（`finishReason` 或 `data: [DONE]`）。
+    /// Gemini 流默认不发 `[DONE]`，收到 `finishReason` 后暂不置 `finished` 以便吸收
+    /// 晚到的 `usageMetadata`；外层流壳据此武装短宽限期并豁免终态后的空闲超时。
+    pub fn saw_finish(&self) -> bool {
+        self.saw_finish
+    }
+
     /// 吃一段上游字节，吐出要下发的 chat SSE 帧
     pub fn push(&mut self, chunk: &[u8]) -> Vec<bytes::Bytes> {
         let mut out = Vec::new();

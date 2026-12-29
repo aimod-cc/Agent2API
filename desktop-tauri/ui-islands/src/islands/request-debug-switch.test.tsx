@@ -46,10 +46,10 @@ describe('RequestDebugSwitch 与 renderDebug 轻量响应', () => {
 
   it('轻量或保存响应缺少 count/limit 时保留既有缓存数值', () => {
     renderDebug({ debugMode: true, count: 42, limit: 500 })
-    expect(getSnapshot().debug).toEqual({ status: 'ready', on: true, count: 42, limit: 500 })
+    expect(getSnapshot().debug).toEqual({ status: 'ready', mode: 'all', on: true, count: 42, limit: 500 })
 
     renderDebug({ debugMode: false })
-    expect(getSnapshot().debug).toEqual({ status: 'ready', on: false, count: 42, limit: 500 })
+    expect(getSnapshot().debug).toEqual({ status: 'ready', mode: 'off', on: false, count: 42, limit: 500 })
   })
 
   it('已有 ready 状态时打开详情开关立即可交互且静默走 lightweight 校准', async () => {

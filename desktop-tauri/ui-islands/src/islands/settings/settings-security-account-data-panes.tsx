@@ -58,6 +58,7 @@ import {
 import { CaptchaSettingsPanel } from '../settings-captcha'
 import { IpBlacklistSettingsPanel } from '../settings-ip-blacklist'
 import { IpWhitelistSettingsPanel } from '../settings-ip-whitelist'
+import { SafeEntrySettingsPanel } from '../settings-safe-entry'
 import { CloudSyncPanel } from '../settings-cloud-sync'
 import { DatabaseBackupPanel } from '../settings-database-backup'
 import { OauthSettingsPanel } from '../settings-oauth'
@@ -175,6 +176,7 @@ export function SecurityPane({ snap }: { snap: SettingsSnapshot }) {
   return (
     <>
       <IpWhitelistSettingsPanel />
+      <SafeEntrySettingsPanel />
       <ApiKeyManagementCard />
       <PrivacyPanel snap={snap} />
       <SanitizePanel snap={snap} />

@@ -81,6 +81,9 @@ impl Drop for DisconnectGuard {
         // handoff 之后（armed = false）这里**什么都不做** —— 流的生命周期
         // 比 handler 长，注销与收尾都归 `RecordingStream`。
         if self.armed {
+            if let Some(capture) = self.telemetry.capture() {
+                capture.mark_cancelled();
+            }
             let mut snapshot = self.telemetry.snapshot();
             let error = snapshot.error.clone().unwrap_or_else(|| {
                 if self.telemetry.cancel_token().is_some_and(|token| token.is_cancelled()) {

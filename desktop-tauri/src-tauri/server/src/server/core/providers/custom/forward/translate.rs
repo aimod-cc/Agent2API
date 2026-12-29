@@ -1,15 +1,26 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::server::core::protocol::{anthropic_outbound, gemini, responses_outbound};
 use crate::server::core::upstream::usage::RequestTelemetry;
 
 use super::OutboundKind;
 
+/// 非 `[DONE]` 协议（Gemini）收到 `finishReason` 后等待晚到 `usageMetadata` 与 EOF 的短宽限期。
+const TERMINAL_GRACE_DEFAULT: Duration = Duration::from_secs(2);
+const MAX_TERMINAL_GRACE_DRAIN: usize = 16;
+
 pub(super) struct ProtocolTranslateStream {
     inner: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     machine: TranslateMachine,
     pending: std::collections::VecDeque<bytes::Bytes>,
     upstream_done: bool,
+    terminal_grace: Duration,
+    terminal_grace_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    terminal_grace_expired: bool,
+    terminal_grace_drained: usize,
     capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
 }
 
@@ -44,6 +55,14 @@ impl TranslateMachine {
             Self::Gemini(machine) => machine.is_finished(),
         }
     }
+
+    /// 非 `[DONE]` 协议（Gemini）是否已见到 `finishReason`（仍在等待可能的晚到 `usageMetadata`）。
+    fn saw_finish(&self) -> bool {
+        match self {
+            Self::Gemini(machine) => machine.saw_finish(),
+            Self::Responses(_) | Self::Anthropic(_) => false,
+        }
+    }
 }
 
 impl ProtocolTranslateStream {
@@ -66,12 +85,20 @@ impl ProtocolTranslateStream {
         });
         let guarded = crate::server::core::upstream::stall::idle_guard(
             Box::pin(described),
-            std::time::Duration::from_millis(
-                crate::server::config::timeout_settings().stream_idle_ms(),
-            ),
+            Duration::from_millis(crate::server::config::timeout_settings().stream_idle_ms()),
         );
+        Self::from_stream(kind, model, session, guarded, capture)
+    }
+
+    fn from_stream(
+        kind: OutboundKind,
+        model: &str,
+        session: &str,
+        inner: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+        capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
+    ) -> Self {
         Self {
-            inner: guarded,
+            inner,
             machine: match kind {
                 OutboundKind::Responses => TranslateMachine::Responses(
                     responses_outbound::ChatFromResponsesStream::new(model),
@@ -85,7 +112,37 @@ impl ProtocolTranslateStream {
             },
             pending: std::collections::VecDeque::new(),
             upstream_done: false,
+            terminal_grace: TERMINAL_GRACE_DEFAULT,
+            terminal_grace_sleep: None,
+            terminal_grace_expired: false,
+            terminal_grace_drained: 0,
             capture,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_terminal_grace(mut self, grace: Duration) -> Self {
+        self.terminal_grace = grace;
+        self
+    }
+
+    fn arm_terminal_grace(&mut self) {
+        if self.machine.saw_finish()
+            && !self.machine.is_finished()
+            && !self.terminal_grace_expired
+            && self.terminal_grace_sleep.is_none()
+        {
+            self.terminal_grace_sleep = Some(Box::pin(tokio::time::sleep(self.terminal_grace)));
+        }
+    }
+
+    fn finish_from_terminal(&mut self) {
+        use futures::StreamExt;
+        self.terminal_grace_sleep = None;
+        self.upstream_done = true;
+        self.inner = futures::stream::empty::<Result<bytes::Bytes, std::io::Error>>().boxed();
+        for frame in self.machine.finish() {
+            self.pending.push_back(frame);
         }
     }
 }
@@ -105,13 +162,31 @@ impl futures::Stream for ProtocolTranslateStream {
             if self.upstream_done {
                 return std::task::Poll::Ready(None);
             }
-            match self.inner.poll_next_unpin(cx) {
-                std::task::Poll::Pending => return std::task::Poll::Pending,
-                std::task::Poll::Ready(None) => {
-                    self.upstream_done = true;
-                    for frame in self.machine.finish() {
-                        self.pending.push_back(frame);
+            if !self.terminal_grace_expired {
+                if let Some(timer) = self.terminal_grace_sleep.as_mut() {
+                    if timer.as_mut().poll(cx).is_ready() {
+                        self.terminal_grace_sleep = None;
+                        self.terminal_grace_expired = true;
                     }
+                }
+            }
+            if self.terminal_grace_expired {
+                if self.terminal_grace_drained >= MAX_TERMINAL_GRACE_DRAIN {
+                    self.finish_from_terminal();
+                    continue;
+                }
+                self.terminal_grace_drained += 1;
+            }
+            match self.inner.poll_next_unpin(cx) {
+                std::task::Poll::Pending => {
+                    if self.terminal_grace_expired {
+                        self.finish_from_terminal();
+                        continue;
+                    }
+                    return std::task::Poll::Pending;
+                }
+                std::task::Poll::Ready(None) => {
+                    self.finish_from_terminal();
                 }
                 std::task::Poll::Ready(Some(Ok(bytes))) => {
                     // 采集上游原始字节，不把生成的 Chat 帧混入调试报文。
@@ -125,12 +200,26 @@ impl futures::Stream for ProtocolTranslateStream {
                     // 自己结束 —— 继续读只会让上游连接与请求槽位被占着，上游持续发送时
                     // 空闲守卫也不会触发。上游当场放掉，不等包装层被下游放掉（下游停读时
                     // 它会一直活着）；之后把 pending 吐完即返回 None。
-                    self.upstream_done = self.machine.is_finished();
-                    if self.upstream_done {
-                        self.inner = futures::stream::empty::<Result<bytes::Bytes, std::io::Error>>().boxed();
+                    if self.machine.is_finished() {
+                        self.terminal_grace_sleep = None;
+                        self.upstream_done = true;
+                        self.inner =
+                            futures::stream::empty::<Result<bytes::Bytes, std::io::Error>>()
+                                .boxed();
+                    } else {
+                        self.arm_terminal_grace();
                     }
                 }
                 std::task::Poll::Ready(Some(Err(error))) => {
+                    if self.machine.saw_finish()
+                        && error
+                            .to_string()
+                            .starts_with(crate::server::core::upstream::stall::IDLE_TIMEOUT_PREFIX)
+                    {
+                        self.finish_from_terminal();
+                        continue;
+                    }
+                    self.terminal_grace_sleep = None;
                     self.upstream_done = true;
                     return std::task::Poll::Ready(Some(Err(error)));
                 }
@@ -272,5 +361,97 @@ mod tests {
         assert_eq!(polls.load(Ordering::SeqCst), 1, "翻译器到了终态，上游只该被读这一次");
         assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等包装层被下游放掉");
         assert!(stream.machine.is_finished(), "上游是在翻译器的终态被放掉的");
+    }
+
+    /// 自定义提供商 Gemini 模式：收到 `finishReason` 后保留晚到的 `usageMetadata`，
+    /// 即使上游持续发 `: keepalive` 永不关流，短宽限期到期即正常收口并放掉上游。
+    #[tokio::test]
+    async fn gemini_translate_stream_finishes_cleanly_after_terminal_grace_with_trailing_usage() {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<bytes::Bytes, std::io::Error>>();
+        struct DropWatchRx {
+            rx: tokio::sync::mpsc::UnboundedReceiver<Result<bytes::Bytes, std::io::Error>>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl futures::Stream for DropWatchRx {
+            type Item = Result<bytes::Bytes, std::io::Error>;
+            fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                self.rx.poll_recv(cx)
+            }
+        }
+        impl Drop for DropWatchRx {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let sender = tokio::spawn(async move {
+            let _ = tx.send(Ok(bytes::Bytes::from_static(
+                b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"finishReason\":\"STOP\",\"index\":0}]}\n\n",
+            )));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = tx.send(Ok(bytes::Bytes::from_static(
+                b"data: {\"usageMetadata\":{\"promptTokenCount\":18,\"candidatesTokenCount\":7,\"totalTokenCount\":25}}\n\n",
+            )));
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                if tx.send(Ok(bytes::Bytes::from_static(b": keepalive\n\n"))).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let guarded = crate::server::core::upstream::stall::idle_guard(
+            Box::pin(DropWatchRx { rx, dropped: dropped.clone() }),
+            Duration::from_secs(60),
+        );
+        let mut stream = ProtocolTranslateStream::from_stream(
+            OutboundKind::Gemini,
+            "gemini-2.5-pro",
+            "",
+            guarded,
+            None,
+        )
+        .with_terminal_grace(Duration::from_millis(100));
+
+        let output = drain(&mut stream).await;
+        sender.abort();
+        assert!(output.contains("\"content\":\"hi\""), "正文应完整下发: {output}");
+        assert!(output.contains("\"finish_reason\":\"stop\""), "应补齐 finish_reason: {output}");
+        assert!(output.contains("\"prompt_tokens\":18") && output.contains("\"total_tokens\":25"), "应保留晚到的 usageMetadata: {output}");
+        assert!(output.ends_with("data: [DONE]\n\n"), "应以 [DONE] 收尾: {output}");
+        assert!(dropped.load(Ordering::SeqCst), "宽限期到期后应立即放掉上游连接");
+    }
+
+    /// 自定义提供商 Gemini 模式：当 `stream_idle` 短于 `terminal_grace` 且已收到 `finishReason` 时，
+    /// 豁免空闲超时并按正常终态补齐 finish + usage + `[DONE]`。
+    #[tokio::test]
+    async fn gemini_translate_stream_exempts_post_finish_reason_idle_timeout() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<bytes::Bytes, std::io::Error>>();
+        let _keep_open = tx.clone();
+        let _ = tx.send(Ok(bytes::Bytes::from_static(
+            b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":11,\"candidatesTokenCount\":9,\"totalTokenCount\":20}}\n\n",
+        )));
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let guarded = crate::server::core::upstream::stall::idle_guard(
+            Box::pin(upstream),
+            Duration::from_millis(30),
+        );
+        let mut stream = ProtocolTranslateStream::from_stream(
+            OutboundKind::Gemini,
+            "gemini-2.5-pro",
+            "",
+            guarded,
+            None,
+        )
+        .with_terminal_grace(Duration::from_secs(5));
+
+        let output = drain(&mut stream).await;
+        assert!(output.contains("\"content\":\"ok\""), "正文应保留: {output}");
+        assert!(output.contains("\"finish_reason\":\"stop\""), "应补齐 finish_reason: {output}");
+        assert!(output.contains("\"total_tokens\":20"), "应保留完整 Token: {output}");
+        assert!(output.ends_with("data: [DONE]\n\n"), "应正常以 [DONE] 收尾: {output}");
     }
 }

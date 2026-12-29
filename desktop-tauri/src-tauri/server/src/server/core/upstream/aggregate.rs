@@ -96,15 +96,22 @@ pub async fn aggregate_frame_stream(
     let budget = std::time::Duration::from_millis(
         crate::server::config::timeout_settings().body_ms(),
     );
-    match tokio::time::timeout(budget, aggregate_frame_stream_inner(stream, telemetry, policy))
-        .await
+    let result = match tokio::time::timeout(
+        budget,
+        aggregate_frame_stream_inner(stream, telemetry.clone(), policy),
+    )
+    .await
     {
         Ok(result) => result,
         Err(_elapsed) => Err(GatewayError::with_status(
             502,
             format!("非流式响应超时({}秒)", budget.as_secs()),
         )),
+    };
+    if let Err(error) = &result {
+        telemetry.note_error(&error.message);
     }
+    result
 }
 
 /// [`aggregate_frame_stream`] 的主体（总超时由外层套上，见那里的说明）。

@@ -24,7 +24,10 @@ use axum::response::Response;
 use serde_json::{json, Value};
 
 use crate::server::config::{
-    self, QueuePatch, QueueSettings, KEY_QUEUE_MAX_WAITS, KEY_QUEUE_WAIT_SECONDS,
+    self, QueuePatch, QueueSettings, ACCOUNT_QUEUE_MAX_MAX_REQUESTS,
+    ACCOUNT_QUEUE_MAX_WAIT_SECONDS, ACCOUNT_QUEUE_MIN_MAX_REQUESTS,
+    ACCOUNT_QUEUE_MIN_WAIT_SECONDS, KEY_ACCOUNT_QUEUE_MAX_REQUESTS,
+    KEY_ACCOUNT_QUEUE_WAIT_SECONDS, KEY_QUEUE_MAX_WAITS, KEY_QUEUE_WAIT_SECONDS,
     QUEUE_MAX_MAX_WAITS, QUEUE_MAX_WAIT_SECONDS, QUEUE_MIN_MAX_WAITS, QUEUE_MIN_WAIT_SECONDS,
 };
 use crate::server::errors;
@@ -37,7 +40,7 @@ pub async fn get_queue(State(_state): State<ServerState>) -> Response {
     ok_json(queue_json(config::queue_settings()))
 }
 
-/// PUT /api/queue —— body `{queueMaxWaits?, queueWaitSeconds?}`
+/// PUT /api/queue —— body `{queueMaxWaits?, queueWaitSeconds?, accountQueueWaitSeconds?, accountQueueMaxRequests?}`
 ///
 /// 允许部分字段（未出现的项保持原值，null 同义）。校验通过后：写配置库
 /// → 返回**生效后**的值（前端直接用响应刷新界面，不必再 GET 一次）。
@@ -50,8 +53,8 @@ pub async fn put_queue(State(_state): State<ServerState>, body: Bytes) -> Respon
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
 
-    // 校验与写盘分两步（与 put_timeouts 同一顺序）：两项里有一项非法时整体
-    // 不落盘，避免出现「次数改了、时长没改」的半套设置
+    // 校验与写盘分两步（与 put_timeouts 同一顺序）：任一项非法时整体
+    // 不落盘，避免出现半套设置
     let mut patch = QueuePatch::default();
     let mut updated = false;
     let targets = [
@@ -70,6 +73,22 @@ pub async fn put_queue(State(_state): State<ServerState>, body: Bytes) -> Respon
             QUEUE_MAX_WAIT_SECONDS,
             "排队等待秒数",
             &mut patch.wait_seconds,
+        ),
+        (
+            KEY_ACCOUNT_QUEUE_WAIT_SECONDS,
+            object.get(KEY_ACCOUNT_QUEUE_WAIT_SECONDS),
+            ACCOUNT_QUEUE_MIN_WAIT_SECONDS,
+            ACCOUNT_QUEUE_MAX_WAIT_SECONDS,
+            "并发排队等待上限",
+            &mut patch.account_wait_seconds,
+        ),
+        (
+            KEY_ACCOUNT_QUEUE_MAX_REQUESTS,
+            object.get(KEY_ACCOUNT_QUEUE_MAX_REQUESTS),
+            ACCOUNT_QUEUE_MIN_MAX_REQUESTS,
+            ACCOUNT_QUEUE_MAX_MAX_REQUESTS,
+            "最大排队请求数",
+            &mut patch.account_max_requests,
         ),
     ];
     for (key, value, min, max, label, slot) in targets {
@@ -102,20 +121,30 @@ pub async fn put_queue(State(_state): State<ServerState>, body: Bytes) -> Respon
         } else {
             "跟随上游建议".to_string()
         };
+        let account_wait = if settings.account_wait_seconds > 0 {
+            format!("{} 秒", settings.account_wait_seconds)
+        } else {
+            "不超时（持续排队）".to_string()
+        };
         logging::log(
             "[Config]",
-            &format!("排队等待已更新: 最多 {} 次 / 单次 {wait}", settings.max_waits),
+            &format!(
+                "排队等待已更新: 本地并发最多 {} 条 / 最长等待 {account_wait}；上游排队最多 {} 次 / 单次 {wait}",
+                settings.account_max_requests, settings.max_waits
+            ),
         );
     }
     ok_json(queue_json(settings))
 }
 
-/// 两项的响应体（GET 与 PUT 共用，键名用常量标识符而不是手写字符串 ——
+/// 四项的响应体（GET 与 PUT 共用，键名用常量标识符而不是手写字符串 ——
 /// 与 `timeouts_api::timeouts_json` 同一手法，键名对前端是契约）。
 fn queue_json(settings: QueueSettings) -> Value {
     json!({
         KEY_QUEUE_MAX_WAITS: settings.max_waits,
         KEY_QUEUE_WAIT_SECONDS: settings.wait_seconds,
+        KEY_ACCOUNT_QUEUE_WAIT_SECONDS: settings.account_wait_seconds,
+        KEY_ACCOUNT_QUEUE_MAX_REQUESTS: settings.account_max_requests,
     })
 }
 

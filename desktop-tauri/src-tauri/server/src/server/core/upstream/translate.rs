@@ -41,6 +41,7 @@
 //! release 是 `panic=abort`：本文件零 unwrap/expect/panic。
 
 use std::collections::VecDeque;
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -53,6 +54,10 @@ use crate::server::core::protocol::anthropic_outbound::ChatFromAnthropicStream;
 use crate::server::core::protocol::antigravity_stream::ChatFromAntigravityStream;
 use crate::server::core::protocol::chatglm_stream::ChatFromChatglmStream;
 use crate::server::core::protocol::ai_sdk_ndjson::ChatFromAiSdkNdjsonStream;
+
+/// 非 `[DONE]` 协议（如 Gemini）收到 `finishReason` 后等待晚到 `usageMetadata` 与 EOF 的短宽限期。
+const TERMINAL_GRACE_DEFAULT: Duration = Duration::from_secs(2);
+const MAX_TERMINAL_GRACE_DRAIN: usize = 16;
 
 /// 上游 Anthropic SSE → 标准 chat SSE 的字节流（`reqwest::Response` 直接进来）。
 ///
@@ -355,8 +360,19 @@ impl Stream for ChatglmToChatStream {
                     if let Some(capture) = &self.capture {
                         capture.push(&bytes);
                     }
+                    let mut emitted_done = false;
                     for frame in self.machine.push(&bytes[..]) {
+                        if frame.as_ref() == b"data: [DONE]\n\n" {
+                            emitted_done = true;
+                        }
                         self.pending.push_back(frame);
+                    }
+                    // 智谱清言状态机在顶层 `status: "finish"` 或业务错误时已吐出收尾帧与 `[DONE]`；
+                    // 立刻停读并放掉上游连接，避免上游不关连接时白等空闲超时。
+                    if emitted_done {
+                        self.upstream_done = true;
+                        self.inner =
+                            futures::stream::empty::<Result<Bytes, std::io::Error>>().boxed();
                     }
                 }
                 Poll::Ready(Some(Err(error))) => {
@@ -393,6 +409,12 @@ pub struct AntigravityToChatStream {
     pending: VecDeque<Bytes>,
     /// 上游已结束（不再 poll 上游，把 pending 与收尾帧吐完即 None）
     upstream_done: bool,
+    /// 收到 `finishReason` 后等待晚到 `usageMetadata` 与 EOF 的短宽限时长
+    terminal_grace: Duration,
+    /// 一次性武装的终态宽限定时器（武装后绝不被后续心跳或尾帧重置）
+    terminal_grace_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    terminal_grace_expired: bool,
+    terminal_grace_drained: usize,
     /// 调试模式的采集器（None = 未开启）
     capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
 }
@@ -421,12 +443,51 @@ impl AntigravityToChatStream {
             Box::pin(described),
             Duration::from_millis(crate::server::config::timeout_settings().stream_idle_ms()),
         );
+        Self::from_stream(guarded, model, session, telemetry)
+    }
+
+    fn from_stream(
+        inner: futures::stream::BoxStream<'static, Result<Bytes, std::io::Error>>,
+        model: &str,
+        session: &str,
+        telemetry: &Arc<super::usage::RequestTelemetry>,
+    ) -> Self {
         Self {
-            inner: guarded,
+            inner,
             machine: ChatFromAntigravityStream::new(model, session),
             pending: VecDeque::new(),
             upstream_done: false,
+            terminal_grace: TERMINAL_GRACE_DEFAULT,
+            terminal_grace_sleep: None,
+            terminal_grace_expired: false,
+            terminal_grace_drained: 0,
             capture: telemetry.capture(),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_terminal_grace(mut self, grace: Duration) -> Self {
+        self.terminal_grace = grace;
+        self
+    }
+
+    fn arm_terminal_grace(&mut self) {
+        if self.machine.saw_finish()
+            && !self.machine.is_finished()
+            && !self.terminal_grace_expired
+            && self.terminal_grace_sleep.is_none()
+        {
+            self.terminal_grace_sleep = Some(Box::pin(tokio::time::sleep(self.terminal_grace)));
+        }
+    }
+
+    fn finish_from_terminal(&mut self) {
+        use futures::StreamExt;
+        self.terminal_grace_sleep = None;
+        self.upstream_done = true;
+        self.inner = futures::stream::empty::<Result<Bytes, std::io::Error>>().boxed();
+        for frame in self.machine.finish() {
+            self.pending.push_back(frame);
         }
     }
 }
@@ -445,15 +506,33 @@ impl Stream for AntigravityToChatStream {
             if self.upstream_done {
                 return Poll::Ready(None);
             }
+            if !self.terminal_grace_expired {
+                if let Some(timer) = self.terminal_grace_sleep.as_mut() {
+                    if timer.as_mut().poll(cx).is_ready() {
+                        self.terminal_grace_sleep = None;
+                        self.terminal_grace_expired = true;
+                    }
+                }
+            }
+            if self.terminal_grace_expired {
+                if self.terminal_grace_drained >= MAX_TERMINAL_GRACE_DRAIN {
+                    self.finish_from_terminal();
+                    continue;
+                }
+                self.terminal_grace_drained += 1;
+            }
             match self.inner.poll_next_unpin(cx) {
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    if self.terminal_grace_expired {
+                        self.finish_from_terminal();
+                        continue;
+                    }
+                    return Poll::Pending;
+                }
                 Poll::Ready(None) => {
                     // 上游 EOF：转换器收尾（正常 finish 帧 / usage 帧 / [DONE]，
                     // 或「没有完成信号」的截断错误帧 —— 判定在那台状态机里）
-                    self.upstream_done = true;
-                    for frame in self.machine.finish() {
-                        self.pending.push_back(frame);
-                    }
+                    self.finish_from_terminal();
                 }
                 Poll::Ready(Some(Ok(bytes))) => {
                     if let Some(capture) = &self.capture {
@@ -462,8 +541,27 @@ impl Stream for AntigravityToChatStream {
                     for frame in self.machine.push(&bytes[..]) {
                         self.pending.push_back(frame);
                     }
+                    if self.machine.is_finished() {
+                        self.terminal_grace_sleep = None;
+                        self.upstream_done = true;
+                        self.inner =
+                            futures::stream::empty::<Result<Bytes, std::io::Error>>().boxed();
+                    } else {
+                        self.arm_terminal_grace();
+                    }
                 }
                 Poll::Ready(Some(Err(error))) => {
+                    // 已见到 `finishReason` 后触发空闲超时（如空闲超时短于宽限期）：
+                    // 按正常终态收尾，保留晚到的 usageMetadata 并补齐 finish + usage + [DONE]。
+                    if self.machine.saw_finish()
+                        && error
+                            .to_string()
+                            .starts_with(super::stall::IDLE_TIMEOUT_PREFIX)
+                    {
+                        self.finish_from_terminal();
+                        continue;
+                    }
+                    self.terminal_grace_sleep = None;
                     self.upstream_done = true;
                     // 文案已在构造时描述好（见 inner 字段说明）：原样上抛，
                     // 由下游的流 / 聚合器转成错误帧或 502
@@ -594,5 +692,157 @@ mod tests {
         // 壳还被持有（下游停读时它会一直活着）：上游也必须已经放掉
         assert!(dropped.load(Ordering::SeqCst), "翻译器到了终态就该放掉上游，不等壳被下游放掉");
         assert!(shell.machine.is_finished(), "上游是在翻译器的终态被放掉的");
+    }
+
+    /// 智谱清言壳：收到顶层 `status: "finish"` 后已吐出 `[DONE]`，必须立刻停读并放掉上游。
+    #[tokio::test]
+    async fn chatglm_shell_drops_upstream_immediately_after_finish_event() {
+        let (polls, dropped) = probes();
+        let first = Bytes::from_static(
+            b"data: {\"status\":\"init\",\"parts\":[{\"logic_id\":\"s\",\"status\":\"init\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}\n\n",
+        );
+        let second = Bytes::from_static(
+            b"data: {\"status\":\"finish\",\"parts\":[{\"logic_id\":\"s\",\"status\":\"finish\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}]}]}\n\n",
+        );
+        let mut shell = ChatglmToChatStream::new(
+            response(first, second, &polls, &dropped),
+            "glm-5",
+            &telemetry(),
+        );
+        let output = drain(&mut shell).await;
+        assert!(output.contains("\"content\":\"hello\""), "正文应完整下发: {output}");
+        assert!(output.contains("\"finish_reason\":\"stop\""), "应产出收尾帧: {output}");
+        assert!(output.ends_with("data: [DONE]\n\n"), "应以 [DONE] 收尾: {output}");
+        assert_eq!(polls.load(Ordering::SeqCst), 2, "见到 finish 终态后不得继续 poll 上游");
+        assert!(dropped.load(Ordering::SeqCst), "见到 finish 终态后应立刻放掉上游连接");
+    }
+
+    /// Antigravity Gemini 壳 + `ForwardStream`：收到 `finishReason` 后保留晚到的 `usageMetadata`，
+    /// 随后上游持续发 `: keepalive` 永不关流时，短宽限期到期即正常收口、不误错、不清零 Token。
+    #[tokio::test]
+    async fn antigravity_shell_finishes_cleanly_after_terminal_grace_preserving_trailing_usage() {
+        use crate::server::core::upstream::connections::{ConnectionGuard, Connections};
+        use crate::server::core::upstream::sse::FramePolicy;
+        use crate::server::core::upstream::ForwardStream;
+        use futures::StreamExt;
+
+        let tel = telemetry();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        struct DropWatchRx {
+            rx: tokio::sync::mpsc::UnboundedReceiver<Result<Bytes, std::io::Error>>,
+            dropped: Arc<AtomicBool>,
+        }
+        impl Stream for DropWatchRx {
+            type Item = Result<Bytes, std::io::Error>;
+            fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+                self.rx.poll_recv(cx)
+            }
+        }
+        impl Drop for DropWatchRx {
+            fn drop(&mut self) {
+                self.dropped.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let sender = tokio::spawn(async move {
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hi\"}]},\"index\":0}]}}\n\n",
+            )));
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\",\"index\":0}]}}\n\n",
+            )));
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"response\":{\"usageMetadata\":{\"promptTokenCount\":20,\"candidatesTokenCount\":7,\"thoughtsTokenCount\":3,\"totalTokenCount\":30}}}\n\n",
+            )));
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let upstream = DropWatchRx { rx, dropped: dropped.clone() };
+        let guarded = super::super::stall::idle_guard(Box::pin(upstream), Duration::from_secs(60));
+        let shell = AntigravityToChatStream::from_stream(guarded, "gemini-2.5-pro", "", &tel)
+            .with_terminal_grace(Duration::from_millis(100));
+        let mut forward = ForwardStream::from_translated(
+            Box::pin(shell),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            tel.clone(),
+            FramePolicy::default(),
+        );
+
+        let raw = tokio::time::timeout(Duration::from_millis(800), async {
+            let mut buf = Vec::new();
+            while let Some(frame) = forward.next().await {
+                buf.extend_from_slice(&frame.expect("终态宽限收口不应返回错误"));
+            }
+            buf
+        })
+        .await
+        .expect("终态宽限期到期后应立即正常收口");
+        sender.abort();
+
+        let output = String::from_utf8(raw).expect("UTF-8");
+        assert!(output.contains("\"content\":\"hi\"") && output.contains("\"content\":\"!\""), "正文应完整: {output}");
+        assert!(output.contains("\"finish_reason\":\"stop\""), "应补齐 finish_reason: {output}");
+        assert_eq!(output.matches("data: [DONE]\n\n").count(), 1, "应恰好有一个 [DONE]: {output}");
+        assert!(!output.contains("\"proxy_error\""), "不应下发错误帧: {output}");
+        assert!(dropped.load(Ordering::SeqCst), "宽限期到期后应立即释放上游连接");
+        let snap = tel.snapshot();
+        assert!(snap.error.is_none(), "不应写入错误: {:?}", snap.error);
+        assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (20, 10, 30));
+    }
+
+    /// Antigravity Gemini 壳：当 `stream_idle` 短于 `terminal_grace` 且已收到 `finishReason` 时，
+    /// 豁免空闲超时并按正常终态收口，完整保留 Token。
+    #[tokio::test]
+    async fn antigravity_shell_exempts_post_finish_reason_idle_timeout() {
+        use crate::server::core::upstream::connections::{ConnectionGuard, Connections};
+        use crate::server::core::upstream::sse::FramePolicy;
+        use crate::server::core::upstream::ForwardStream;
+        use futures::StreamExt;
+
+        let tel = telemetry();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let _keep_open = tx.clone();
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"response\":{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":6,\"totalTokenCount\":20}}}\n\n",
+        )));
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let guarded = super::super::stall::idle_guard(Box::pin(upstream), Duration::from_millis(30));
+        let shell = AntigravityToChatStream::from_stream(guarded, "gemini-2.5-pro", "", &tel)
+            .with_terminal_grace(Duration::from_secs(5));
+        let mut forward = ForwardStream::from_translated(
+            Box::pin(shell),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            tel.clone(),
+            FramePolicy::default(),
+        );
+
+        let raw = tokio::time::timeout(Duration::from_millis(600), async {
+            let mut buf = Vec::new();
+            while let Some(frame) = forward.next().await {
+                buf.extend_from_slice(&frame.expect("豁免终态后空闲超时不应返回错误"));
+            }
+            buf
+        })
+        .await
+        .expect("终态后触发空闲超时应立即正常收口");
+        let output = String::from_utf8(raw).expect("UTF-8");
+        assert!(output.contains("\"content\":\"done\""), "正文应完整: {output}");
+        assert!(output.contains("\"finish_reason\":\"stop\""), "应补齐 finish_reason: {output}");
+        assert_eq!(output.matches("data: [DONE]\n\n").count(), 1, "应恰好有一个 [DONE]: {output}");
+        assert!(!output.contains("流式响应空闲超时"), "终态后的空闲超时不得误报为错误: {output}");
+        let snap = tel.snapshot();
+        assert!(snap.error.is_none(), "不应写入 telemetry.error: {:?}", snap.error);
+        assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (14, 6, 20));
     }
 }

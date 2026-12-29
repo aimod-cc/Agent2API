@@ -704,6 +704,148 @@
   gap: 8px 12px;
   padding: 6px 16px 12px;
 }
+.keys-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.keys-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.keys-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--r-pill);
+  background: var(--control-bg);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color .14s ease, background-color .14s ease, color .14s ease, opacity .14s ease;
+}
+.keys-filter-pill:hover {
+  border-color: var(--control-border-hover);
+  background: var(--control-hover);
+  color: var(--text);
+}
+.keys-filter-pill.is-zero {
+  opacity: .68;
+}
+.keys-filter-pill.is-zero:hover {
+  opacity: 1;
+}
+.keys-filter-pill.is-active {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+  font-weight: 600;
+}
+.keys-filter-pill.is-active.is-danger {
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.keys-filter-pill.is-active.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+.keys-filter-pill-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: .76;
+}
+.keys-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--primary);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.keys-filter-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border: 1px solid var(--primary-bd);
+  border-radius: var(--r-pill);
+  background: var(--primary-soft);
+  color: var(--primary-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.keys-filter-active-chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.keys-filter-active-chip button:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.keys-filter-reset {
+  height: 26px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color .14s ease, background-color .14s ease;
+}
+.keys-filter-reset:hover {
+  color: var(--primary-fg);
+  background: var(--primary-soft);
+}
+.keys-filter-popover-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 14px;
+}
+.keys-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.keys-filter-section-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-3);
+}
+.keys-filter-section-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .keys-search { width: 268px; max-width: 100%; }
 .keys-table thead th { padding: 8px 12px; font-size: 11px; letter-spacing: 0; }
 .keys-table td { padding: 10px 12px; }
@@ -797,6 +939,7 @@
 .keys-time-cell { display: flex; flex-direction: column; gap: 2px; }
 .keys-time-sub { font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .keys-time-sub.is-expired { color: var(--danger); font-weight: 500; }
+.keys-time-sub.is-expiring { color: var(--warn); font-weight: 500; }
 .keys-sub-label { font-size: 12.5px; font-weight: 600; color: var(--text); }
 .keys-hint-line { margin: 0; font-size: 11.5px !important; line-height: 1.5 !important; color: var(--text-3) !important; }
 .keys-readonly-key { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 30px; padding: 0 6px 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }

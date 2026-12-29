@@ -154,6 +154,8 @@ Tanto o administrador quanto a chave de gateway podem ser predefinidos por vari�
 | `AGENT2API_TRUSTED_PROXIES` | Lista branca de IPs/CIDRs de proxies reversos confiáveis separados por vírgula (ex.: `127.0.0.1/32,10.0.0.0/8`). Vazia por padrão (cabeçalhos de encaminhamento são ignorados); quando o par direto corresponde, o IP do cliente é resolvido da direita para a esquerda em `X-Forwarded-For` |
 | `AGENT2API_IP_WHITELIST` | Regras somente leitura da lista branca global de IPs (IP/CIDR separados por vírgula, ex.: `10.0.0.0/8,203.0.113.5`). Mescladas às regras do banco e exibidas como somente leitura no painel |
 | `AGENT2API_IP_WHITELIST_DISABLE` | Defina como `1` / `true` / `on` para ignorar temporariamente a lista branca global de IPs (apenas para desbloqueio emergencial; remova e reinicie após corrigir as regras) |
+| `AGENT2API_PANEL_ENTRY` | Define um caminho de entrada segura para o login do painel (6–64 caracteres entre letras, dígitos, `-`, `_`, ex.: `my-panel-8a3f`). Acessos fora de `/<entrada>` recebem 404; exibido como somente leitura no painel |
+| `AGENT2API_PANEL_ENTRY_DISABLE` | Defina como `1` / `true` / `on` para ignorar temporariamente a entrada segura de login (recuperação emergencial caso esqueça o caminho; remova e reinicie depois) |
 | `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | Sobrescreve se chaves de API irrestritas podem acessar endpoints de gerenciamento comuns com o login de administrador ativo (`1`/`true`/`0`/`false`). Segue o painel (desativado por padrão) quando ausente; configurações críticas de segurança sempre exigem sessão de administrador |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Tamanho máximo do corpo de uma requisição de inferência em bytes (inteiro positivo, sem limite por padrão). Requisições maiores recebem HTTP 413. |
 | `AGENT2API_PANEL_PORT` | Separa o painel em outra porta: o plano de gerenciamento escuta nela e a porta principal serve apenas `/v1/*` |
@@ -216,6 +218,8 @@ Variáveis de ambiente (todas opcionais):
 | `AGENT2API_TRUSTED_PROXIES` | Lista branca de IPs/CIDRs de proxies reversos confiáveis separados por vírgula (ex.: bridge padrão do Docker `172.17.0.1/32` ou sub-rede interna `172.16.0.0/12`). Vazia por padrão (cabeçalhos de encaminhamento são ignorados); quando o par direto corresponde, o IP do cliente é resolvido da direita para a esquerda em `X-Forwarded-For`. Obrigatória atrás do Nginx ou outro proxy reverso para evitar que o bloqueio de força bruta bloqueie o IP da bridge |
 | `AGENT2API_IP_WHITELIST` | Regras somente leitura da lista branca global de IPs (IP/CIDR separados por vírgula, ex.: `10.0.0.0/8,203.0.113.5`). Mescladas às regras do banco e exibidas como somente leitura no painel |
 | `AGENT2API_IP_WHITELIST_DISABLE` | Defina como `1` / `true` / `on` para ignorar temporariamente a lista branca global de IPs (apenas para desbloqueio emergencial; remova e reinicie após corrigir as regras) |
+| `AGENT2API_PANEL_ENTRY` | Define um caminho de entrada segura para o login do painel (6–64 caracteres entre letras, dígitos, `-`, `_`, ex.: `my-panel-8a3f`). Acessos fora de `/<entrada>` recebem 404; exibido como somente leitura no painel |
+| `AGENT2API_PANEL_ENTRY_DISABLE` | Defina como `1` / `true` / `on` para ignorar temporariamente a entrada segura de login (recuperação emergencial caso esqueça o caminho; remova e reinicie depois) |
 | `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | Sobrescreve se chaves de API irrestritas podem acessar endpoints de gerenciamento comuns com o login de administrador ativo (`1`/`true`/`0`/`false`). Segue o painel (desativado por padrão) quando ausente; configurações críticas de segurança sempre exigem sessão de administrador |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | Tamanho máximo do corpo de uma requisição de inferência em bytes (inteiro positivo, sem limite por padrão). Requisições maiores recebem HTTP 413. |
 | `AGENT2API_ALLOW_NO_KEY` | `1` desativa o fail-closed (serve `/v1` mesmo sem chave configurada — só para redes internas) |
@@ -359,6 +363,11 @@ location = /api/panel/events {
 >
 > 1. **Recomendado (desvio temporário)**: defina `AGENT2API_IP_WHITELIST_DISABLE=1` no serviço ou contêiner e reinicie para ignorar temporariamente a lista branca. Entre no painel, ajuste ou desative as regras em Configurações → Segurança → Lista branca global de IPs, e depois remova a variável e reinicie novamente.
 > 2. **Limpeza pelo banco**: a lista branca fica salva na tabela `kv` de `agent2api.db` (chave `panelIpWhitelist`). Pare o serviço/contêiner, execute `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpWhitelist';"` e inicie novamente (contas, chaves do gateway e logs não são afetados).
+>
+> **Como recuperar se esquecer a entrada segura de login?**
+>
+> 1. **Recomendado (desvio temporário)**: defina `AGENT2API_PANEL_ENTRY_DISABLE=1` no serviço ou contêiner e reinicie para ignorar temporariamente a entrada segura. Entre no painel, consulte, altere ou desative em Configurações → Segurança → Entrada segura do painel, e depois remova a variável e reinicie novamente.
+> 2. **Limpeza pelo banco**: a entrada segura fica salva na tabela `kv` de `agent2api.db` (chave `panelSafeEntry`). Pare o serviço/contêiner, execute `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelSafeEntry';"` e inicie novamente (contas, chaves do gateway e logs não são afetados).
 
 ## Celular
 

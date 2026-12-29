@@ -142,6 +142,7 @@ async fn start_once(app: &AppHandle, start: &lifecycle::Startup) -> Result<(), S
     server::access::attach_db(state.db().cloned());
     server::access::load_ip_blacklist();
     server::access::load_ip_whitelist();
+    server::access::load_safe_entry();
 
     // 管理界面（Tauri 窗口）跑在本机：OAuth 回调可以占本机登记端口，
     // 判据与监听地址解耦 —— 开了局域网访问（0.0.0.0）后依然成立。

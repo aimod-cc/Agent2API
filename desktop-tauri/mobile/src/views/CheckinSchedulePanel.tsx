@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 import {
   checkinSummary,
   deleteCheckinSchedule,
-  fetchKeys,
   getUmid,
   installUmid,
   isCheckinTask,
@@ -22,6 +21,7 @@ import {
 } from '../core/api'
 import { formatDateTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
+import { loadCachedKeys } from '../core/page-cache'
 import { store } from '../core/store'
 import {
   BottomSheet,
@@ -90,16 +90,22 @@ export function CheckinSchedulePanel({
   }, [center.keepalive?.apiKeyId, center.keepalive?.models, center.travel?.enabled, center.travel?.times])
 
   useEffect(() => {
-    const ac = new AbortController()
-    void fetchKeys(ac.signal)
-      .then(res => setGatewayKeys(res.keys || []))
+    let alive = true
+    void loadCachedKeys()
+      .then(res => {
+        if (alive) setGatewayKeys(res.keys || [])
+      })
       .catch(() => {})
     if (hasUmid) {
       void getUmid()
-        .then(setUmid)
+        .then(res => {
+          if (alive) setUmid(res)
+        })
         .catch(() => {})
     }
-    return () => ac.abort()
+    return () => {
+      alive = false
+    }
   }, [hasUmid])
 
   const keyOptions: PickerOption[] = [

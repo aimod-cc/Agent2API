@@ -727,6 +727,7 @@ pub(super) async fn send_for_account<'a, 'b>(
                     target, &mut error, tried_ids, switches_left, switch_total, sticky) {
                     *last_error = Some(error); return Ok(None);
                 }
+                ctx.telemetry.record_capture_error(&error, budget.used().max(tried_ids.len()), true);
                 return Err(error);
 
             }

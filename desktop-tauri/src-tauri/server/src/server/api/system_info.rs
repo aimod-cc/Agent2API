@@ -174,6 +174,7 @@ pub async fn get_system_info(
         },
         "features": {
             "debugMode": snapshot.debug_mode(),
+            "debugModeLevel": snapshot.debug_mode_level().as_str(),
             "sanitizeFingerprints": snapshot.sanitize_fingerprints(),
             "privacyRedaction": snapshot.privacy_settings().settings.enabled,
             "cors": snapshot.cors_enabled(),

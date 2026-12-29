@@ -8,7 +8,6 @@ import {
   checkinStatusTone,
   checkinStoppedNote,
   checkinSummary,
-  getFullCheckinCenter,
   modesOf,
   rowCompleted,
   rowMessage,
@@ -21,8 +20,15 @@ import {
   type CheckinSection,
   type PlanEntry,
 } from '../core/api'
-import { formatDateTime, syncProviderLabels } from '../core/format'
+import { formatDateTime } from '../core/format'
 import { t } from '../core/i18n'
+import {
+  getCachedCheckinCenter,
+  isCheckinCenterFresh,
+  loadCachedCheckinCenter,
+  subscribePageCache,
+} from '../core/page-cache'
+import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
   CommonCard,
@@ -80,12 +86,12 @@ function persistCollapsedProviders(next: ReadonlySet<string>): void {
   }
 }
 
-export function CheckinView() {
-  const { navTabs } = useStore()
+export function CheckinView({ active = true }: { active?: boolean }) {
+  const { navTabs, server, refreshSeq } = useStore()
   const [mainTab, setMainTab] = useState<MainTab>('daily')
   const [section, setSection] = useState<CheckinSection>('daily')
-  const [center, setCenter] = useState<CheckinCenter | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [center, setCenter] = useState<CheckinCenter | null>(() => getCachedCheckinCenter())
+  const [loading, setLoading] = useState(() => !getCachedCheckinCenter() && Boolean(server?.base))
   const [busyKey, setBusyKey] = useState('')
   const [lastResult, setLastResult] = useState<CheckinResult | null>(null)
   const [modes, setModes] = useState<Record<string, string>>({})
@@ -107,31 +113,53 @@ export function CheckinView() {
 
   const onBack = navTabs.includes('checkin') ? undefined : () => store.returnFromSubPage()
 
-  const loadCenter = useCallback(async (signal?: AbortSignal) => {
+  useEffect(() => {
+    return subscribePageCache(() => {
+      const cached = getCachedCheckinCenter()
+      if (cached) setCenter(cached)
+    })
+  }, [])
+
+  const loadCenter = useCallback(async (force = false) => {
+    const id = serverIdentity()
+    if (!server?.base) {
+      setLoading(false)
+      return
+    }
+    const cached = getCachedCheckinCenter()
+    if (cached) setCenter(cached)
+    if (!force && isCheckinCenterFresh()) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
     try {
-      const next = await getFullCheckinCenter(signal)
-      syncProviderLabels(next.auto?.providerOptions)
-      syncProviderLabels(next.daily?.providers)
+      const next = await loadCachedCheckinCenter({ force })
+      if (serverIdentity() !== id) return
       setCenter(next)
     } catch (err) {
-      if (!signal?.aborted) {
+      if (serverIdentity() === id) {
         store.toast(err instanceof Error ? err.message : String(err), 'danger')
       }
     } finally {
-      if (!signal?.aborted) setLoading(false)
+      if (serverIdentity() === id) setLoading(false)
     }
-  }, [])
+  }, [server?.base])
 
   useEffect(() => {
-    const ac = new AbortController()
-    void loadCenter(ac.signal)
-    return () => ac.abort()
-  }, [loadCenter])
+    if (!active || !server?.base) return
+    void loadCenter(false)
+  }, [active, server?.base, refreshSeq, loadCenter])
+
+  const handleManualRefresh = async () => {
+    setVoucherNonce(n => n + 1)
+    await loadCenter(true)
+    if (mainTab === 'records') setRecordsNonce(n => n + 1)
+  }
 
   const refreshAll = async () => {
     setVoucherNonce(n => n + 1)
-    await loadCenter()
+    await loadCenter(true)
     if (mainTab === 'records') setRecordsNonce(n => n + 1)
     void store.refresh(true)
   }
@@ -297,7 +325,8 @@ export function CheckinView() {
           icon='refresh'
           title={t('刷新')}
           disabled={loading}
-          onClick={() => void refreshAll()}
+          spinning={loading}
+          onClick={() => void handleManualRefresh()}
         />
       }
     >
@@ -312,7 +341,7 @@ export function CheckinView() {
           icon='alert'
           title={t('无法读取签到中心')}
           action={
-            <button type='button' className='fc-btn is-primary is-sm' onClick={() => void loadCenter()}>
+            <button type='button' className='fc-btn is-primary is-sm' onClick={() => void loadCenter(true)}>
               {t('重试')}
             </button>
           }
@@ -325,7 +354,7 @@ export function CheckinView() {
             campaigns={center.extras.campaigns || []}
             growth={center.extras.growth}
             onOpenPlan={setActivePlan}
-            onReload={() => loadCenter()}
+            onReload={() => loadCenter(true)}
           />
         ) : (
           <>

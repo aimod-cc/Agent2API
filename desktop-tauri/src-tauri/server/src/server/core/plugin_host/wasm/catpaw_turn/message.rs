@@ -216,8 +216,51 @@ mod tests {
         protocol.push(sse.as_bytes()).expect("push sse");
         protocol.finish().expect("finish sse");
         assert!(protocol.complete());
+        assert!(!protocol.is_balance_notice());
         protocol
             .check_no_tools(&json!({"tool_choice": "auto"}))
             .expect("no-tool settlement check");
+    }
+
+    #[test]
+    fn protocol_identifies_official_balance_notice_and_ignores_normal_or_rich_replies() {
+        let conv = "eb63d730-7578-4ee9-b742-7b2875201bbe";
+        let notice = "当前余额不足以完成本次操作。[去购买更多](https://credit.catpaw.meituan.com/#/plan)，即可继续使用全部功能。";
+        let make_stream = |content: Value| {
+            let mut protocol = Protocol::new(conv);
+            let frame = json!({
+                "conversationId": conv,
+                "message": {
+                    "type": "assistant",
+                    "messageId": "m1",
+                    "finished": true,
+                    "content": content
+                }
+            });
+            let sse = format!("data:{frame}\n\ndata:[DONE]\n\n");
+            protocol.push(sse.as_bytes()).expect("push sse");
+            protocol.finish().expect("finish sse");
+            protocol
+        };
+
+        assert!(make_stream(json!([{"type": "text", "text": notice}])).is_balance_notice());
+        assert!(!make_stream(json!([{"type": "text", "text": "当前余额不足，请去充值。"}])).is_balance_notice());
+        assert!(!make_stream(json!([{"type": "text", "reasoningContent": "思考", "text": notice}])).is_balance_notice());
+        let long = format!("{notice}{}", "正常回答。".repeat(200));
+        assert!(!make_stream(json!([{"type": "text", "text": long}])).is_balance_notice());
+
+        // 未收尾前不可判为余额不足
+        let mut incomplete = Protocol::new(conv);
+        let frame = json!({
+            "conversationId": conv,
+            "message": {
+                "type": "assistant",
+                "messageId": "m2",
+                "finished": false,
+                "content": [{"type": "text", "text": notice}]
+            }
+        });
+        incomplete.push(format!("data:{frame}\n\n").as_bytes()).expect("push partial");
+        assert!(!incomplete.is_balance_notice());
     }
 }

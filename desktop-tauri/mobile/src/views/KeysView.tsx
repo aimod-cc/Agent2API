@@ -1,9 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { cloneKey, deleteKey, fetchKeys, updateKey, type GatewayKey } from '../core/api'
+import { cloneKey, deleteKey, updateKey, type GatewayKey } from '../core/api'
 import { copyText, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
+import { isKeysCacheFresh, loadCachedKeys } from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
+import {
+  DEFAULT_KEY_LIST_FILTERS,
+  computeKeyFilterCounts,
+  countExtraKeyFilters,
+  hasActiveKeyFilters,
+  isKeyActiveConcurrent,
+  isKeyExpiredAt,
+  isKeyExpiringSoonAt,
+  isKeyUsageExceeded,
+  isKeyUsageNearLimit,
+  matchesKeyFilters,
+  type KeyListFilters,
+} from '../../../ui-shared/keys-filter'
 import {
   BottomSheet,
   CommonCard,
@@ -17,61 +31,49 @@ import {
 } from '../ui/components'
 import { GlyphIcon } from '../ui/icons'
 import { PERIOD_KEYS, formatCompactNum, formatMetricShort, periodShort } from './KeyUsageLimitCard'
+import { KeysFilterSheet } from './KeysFilterSheet'
 
 type ConfirmAction = {
   kind: 'delete' | 'clone'
   item: GatewayKey
 }
 
-export function KeysView() {
-  const { server, revision, navTabs, keysData } = useStore()
+export function KeysView({ active = true }: { active?: boolean }) {
+  const { server, refreshSeq, navTabs, keysData } = useStore()
   const [loading, setLoading] = useState(() => !keysData && Boolean(server?.base))
   const [loadError, setLoadError] = useState('')
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({})
   const [keyword, setKeyword] = useState('')
+  const [filters, setFilters] = useState<KeyListFilters>(DEFAULT_KEY_LIST_FILTERS)
+  const [filterOpen, setFilterOpen] = useState(false)
   const [busyKeyId, setBusyKeyId] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<'toggle' | 'clone' | 'delete' | null>(null)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const loadSeqRef = useRef(0)
-  const loadAbortRef = useRef<AbortController | null>(null)
 
   const abortPendingLoad = (resetLoading = false) => {
     loadSeqRef.current += 1
-    loadAbortRef.current?.abort()
-    loadAbortRef.current = null
     if (resetLoading) setLoading(false)
   }
 
-  const loadKeys = async () => {
-    loadAbortRef.current?.abort()
-    const ac = new AbortController()
-    loadAbortRef.current = ac
+  const loadKeys = async (force = false) => {
     const seq = ++loadSeqRef.current
-    const mutationSeq = store.getKeysMutationSeq()
     const id = serverIdentity()
     if (!server?.base) {
-      loadAbortRef.current = null
       setLoading(false)
+      return
+    }
+    if (!force && isKeysCacheFresh()) {
+      setLoading(false)
+      setLoadError('')
       return
     }
     setLoading(true)
     setLoadError('')
     try {
-      const res = await fetchKeys(ac.signal)
-      if (
-        ac.signal.aborted
-        || seq !== loadSeqRef.current
-        || mutationSeq !== store.getKeysMutationSeq()
-        || serverIdentity() !== id
-      ) return
-      store.setKeysData(res, { expectedSeq: mutationSeq })
+      await loadCachedKeys({ force })
     } catch (err) {
-      if (
-        ac.signal.aborted
-        || seq !== loadSeqRef.current
-        || mutationSeq !== store.getKeysMutationSeq()
-        || serverIdentity() !== id
-      ) return
+      if (seq !== loadSeqRef.current || serverIdentity() !== id) return
       const msg = err instanceof Error ? err.message : t('加载 API Key 失败')
       setLoadError(msg)
       if (store.getState().keysData) {
@@ -79,28 +81,63 @@ export function KeysView() {
       }
     } finally {
       if (seq === loadSeqRef.current && serverIdentity() === id) {
-        if (loadAbortRef.current === ac) loadAbortRef.current = null
         setLoading(false)
       }
     }
   }
 
   useEffect(() => {
-    void loadKeys()
-    return () => abortPendingLoad(false)
+    if (!active || !server?.base) return
+    void loadKeys(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, server?.base])
+  }, [active, refreshSeq, server?.base])
 
   const allKeys = keysData?.keys || []
-  const filteredKeys = useMemo(() => {
+  const accountLabelMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const acc of keysData?.accounts || []) {
+      const prov = providerDisplayName(acc.provider, acc.providerLabel)
+      map.set(acc.id, `${prov} ${acc.name || acc.id}`)
+    }
+    return map
+  }, [keysData?.accounts])
+
+  const groupLabelMap = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const grp of keysData?.routingGroups || []) {
+      map.set(grp.id, `${grp.name} ${grp.model}`)
+    }
+    return map
+  }, [keysData?.routingGroups])
+
+  const queryMatched = useMemo(() => {
     const q = keyword.trim().toLowerCase()
     if (!q) return allKeys
     return allKeys.filter(k => {
-      const name = (k.name || '').toLowerCase()
-      const masked = (k.masked || k.key || '').toLowerCase()
-      return name.includes(q) || masked.includes(q)
+      const providers = (k.allowedProviders || []).map(p => `${p} ${providerDisplayName(p)}`)
+      const accounts = (k.allowedAccounts || []).map(id => accountLabelMap.get(id) || id)
+      const groups = (k.allowedRoutingGroups || []).map(id => groupLabelMap.get(id) || id)
+      const models = k.allowedModels || []
+      const hay = [k.name, k.masked, k.key, ...providers, ...accounts, ...groups, ...models]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return hay.includes(q)
     })
-  }, [allKeys, keyword])
+  }, [allKeys, keyword, accountLabelMap, groupLabelMap])
+
+  const filterNow = useMemo(() => Date.now(), [keysData, filters, keyword])
+  const filterCounts = useMemo(
+    () => computeKeyFilterCounts(queryMatched, filters, filterNow),
+    [queryMatched, filters, filterNow],
+  )
+  const filteredKeys = useMemo(
+    () => queryMatched.filter(k => matchesKeyFilters(k, filters, filterNow)),
+    [queryMatched, filters, filterNow],
+  )
+  const hasFilters = hasActiveKeyFilters(filters)
+  const extraFilterCount = countExtraKeyFilters(filters)
+  const hasFiltersOrQuery = hasFilters || Boolean(keyword.trim())
 
   const handleToggleKey = async (item: GatewayKey, next: boolean) => {
     if (!item.id || busyKeyId) return
@@ -162,12 +199,129 @@ export function KeysView() {
   }
 
   const stickyHeader =
-    allKeys.length > 4 ? (
-      <SearchField
-        value={keyword}
-        onChange={setKeyword}
-        placeholder={t('搜索 Key 名称或内容…')}
-      />
+    allKeys.length > 0 ? (
+      <>
+        <SearchField
+          value={keyword}
+          onChange={setKeyword}
+          placeholder={t('搜索名称、Key 尾号、提供商或模型…')}
+        />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div className='fc-filter-bar' style={{ flex: 1, minWidth: 0 }}>
+            <button
+              type='button'
+              className={`fc-filter-pill ${!hasFilters ? 'is-active' : ''}`}
+              onClick={() => setFilters(DEFAULT_KEY_LIST_FILTERS)}
+            >
+              <span>{t('全部')}</span>
+              <span style={{ opacity: 0.72 }}>{queryMatched.length}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.status === 'enabled' ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  status: prev.status === 'enabled' ? 'all' : 'enabled',
+                }))
+              }
+            >
+              <span>{t('启用中')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.status.enabled}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.status === 'disabled' ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  status: prev.status === 'disabled' ? 'all' : 'disabled',
+                }))
+              }
+            >
+              <span>{t('已停用')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.status.disabled}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.usage === 'exceeded' ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  usage: prev.usage === 'exceeded' ? 'all' : 'exceeded',
+                }))
+              }
+            >
+              <span>{t('已达上限')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.usage.exceeded}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.expiry === 'expired' ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  expiry: prev.expiry === 'expired' ? 'all' : 'expired',
+                }))
+              }
+            >
+              <span>{t('已到期')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.expiry.expired}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.expiry === 'expiring_soon' ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  expiry: prev.expiry === 'expiring_soon' ? 'all' : 'expiring_soon',
+                }))
+              }
+            >
+              <span>{t('即将到期')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.expiry.expiring_soon}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.concurrency === 'active' ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  concurrency: prev.concurrency === 'active' ? 'all' : 'active',
+                }))
+              }
+            >
+              <span>{t('正在并发')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.concurrency.active}</span>
+            </button>
+            <button
+              type='button'
+              className={`fc-filter-pill ${filters.restrictedOnly ? 'is-active' : ''}`}
+              onClick={() =>
+                setFilters(prev => ({
+                  ...prev,
+                  restrictedOnly: !prev.restrictedOnly,
+                }))
+              }
+            >
+              <span>{t('设有限制')}</span>
+              <span style={{ opacity: 0.72 }}>{filterCounts.restrictedOnly}</span>
+            </button>
+          </div>
+          <button
+            type='button'
+            className={`fc-filter-pill ${extraFilterCount > 0 ? 'is-active' : ''}`}
+            style={{ flex: 'none' }}
+            onClick={() => setFilterOpen(true)}
+          >
+            <GlyphIcon name='filter' size={14} />
+            <span>{t('筛选')}</span>
+            {extraFilterCount > 0 ? (
+              <span className='fc-filter-badge'>{extraFilterCount}</span>
+            ) : null}
+          </button>
+        </div>
+      </>
     ) : undefined
 
   const initialLoading = !keysData && loading
@@ -175,7 +329,15 @@ export function KeysView() {
   return (
     <CommonScaffold
       title={t('Key')}
-      badge={<TonalChip tone='primary'>{initialLoading ? '…' : allKeys.length}</TonalChip>}
+      badge={
+        <TonalChip tone='primary'>
+          {initialLoading
+            ? '…'
+            : hasFiltersOrQuery
+              ? `${filteredKeys.length}/${allKeys.length}`
+              : allKeys.length}
+        </TonalChip>
+      }
       onBack={navTabs.includes('keys') ? undefined : () => store.returnFromSubPage()}
       stickyHeader={stickyHeader}
       actions={
@@ -184,7 +346,8 @@ export function KeysView() {
             icon='refresh'
             title={t('刷新')}
             disabled={loading || Boolean(busyKeyId)}
-            onClick={() => void loadKeys()}
+            spinning={loading}
+            onClick={() => void loadKeys(true)}
           />
           <TonalIconButton
             icon='plus'
@@ -229,7 +392,7 @@ export function KeysView() {
             <button
               type='button'
               className='fc-btn is-primary is-pill'
-              onClick={() => void loadKeys()}
+              onClick={() => void loadKeys(true)}
             >
               <GlyphIcon name='refresh' size={16} />
               <span>{t('重试')}</span>
@@ -240,7 +403,11 @@ export function KeysView() {
         <EmptyBlock
           icon='key'
           title={allKeys.length === 0 ? t('还没有创建网关 API Key') : t('没有匹配的 Key')}
-          description={t('支持限制每把 Key 允许访问的提供商或模型范围')}
+          description={
+            allKeys.length === 0
+              ? t('支持限制每把 Key 允许访问的提供商或模型范围')
+              : t('可尝试调整筛选条件或清空关键词')
+          }
           action={
             allKeys.length === 0 ? (
               <button
@@ -250,6 +417,17 @@ export function KeysView() {
               >
                 <GlyphIcon name='plus' size={16} />
                 <span>{t('创建第一把 Key')}</span>
+              </button>
+            ) : hasFiltersOrQuery ? (
+              <button
+                type='button'
+                className='fc-btn is-tonal is-pill'
+                onClick={() => {
+                  setFilters(DEFAULT_KEY_LIST_FILTERS)
+                  setKeyword('')
+                }}
+              >
+                <span>{t('重置筛选')}</span>
               </button>
             ) : null
           }
@@ -266,6 +444,10 @@ export function KeysView() {
             ? secret
             : item.masked || (secret ? `${secret.slice(0, 6)}••••${secret.slice(-4)}` : '••••')
           const provList = item.allowedProviders || []
+          const expired = isKeyExpiredAt(item, filterNow)
+          const expiringSoon = !expired && isKeyExpiringSoonAt(item, filterNow)
+          const nearLimit = isKeyUsageNearLimit(item)
+          const activeConcurrent = isKeyActiveConcurrent(item)
 
           return (
             <RecordCard key={id}>
@@ -295,18 +477,27 @@ export function KeysView() {
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  {item.expired || (item.expiresAt && item.expiresAt <= Date.now()) ? (
+                  {expired ? (
                     <TonalChip tone='danger'>{t('已过期')}</TonalChip>
                   ) : item.expiresAt ? (
-                    <TonalChip tone='neutral'>
-                      {t('到期 {date}', {
-                        date: new Date(item.expiresAt).toLocaleString([], {
-                          month: '2-digit',
-                          day: '2-digit',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        }),
-                      })}
+                    <TonalChip tone={expiringSoon ? 'warning' : 'neutral'}>
+                      {expiringSoon
+                        ? t('即将到期 {date}', {
+                            date: new Date(item.expiresAt).toLocaleString([], {
+                              month: '2-digit',
+                              day: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            }),
+                          })
+                        : t('到期 {date}', {
+                            date: new Date(item.expiresAt).toLocaleString([], {
+                              month: '2-digit',
+                              day: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            }),
+                          })}
                     </TonalChip>
                   ) : null}
                   {provList.length > 0 ? (
@@ -344,7 +535,9 @@ export function KeysView() {
                       tone={
                         item.enabled !== false && (item.inFlight ?? 0) >= item.maxConcurrent
                           ? 'warning'
-                          : 'neutral'
+                          : activeConcurrent
+                            ? 'primary'
+                            : 'neutral'
                       }
                     >
                       {t('并发 {cur}/{max}', {
@@ -352,9 +545,15 @@ export function KeysView() {
                         max: item.maxConcurrent,
                       })}
                     </TonalChip>
+                  ) : activeConcurrent ? (
+                    <TonalChip tone='primary'>
+                      {t('运行中 {cur} 并发', { cur: Math.max(0, item.inFlight ?? 0) })}
+                    </TonalChip>
                   ) : null}
-                  {item.usage?.exceeded ? (
+                  {isKeyUsageExceeded(item) ? (
                     <TonalChip tone='danger'>{t('已达上限')}</TonalChip>
+                  ) : nearLimit ? (
+                    <TonalChip tone='warning'>{t('即将超限')}</TonalChip>
                   ) : null}
                   {item.usageLimit ? (
                     PERIOD_KEYS.filter(period => Boolean(item.usageLimit?.[period])).map(period => {
@@ -464,6 +663,15 @@ export function KeysView() {
           )
         })
       )}
+
+      <KeysFilterSheet
+        open={filterOpen}
+        filters={filters}
+        counts={filterCounts}
+        onChange={setFilters}
+        onReset={() => setFilters(DEFAULT_KEY_LIST_FILTERS)}
+        onClose={() => setFilterOpen(false)}
+      />
 
       <BottomSheet
         open={Boolean(confirmAction)}

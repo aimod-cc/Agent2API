@@ -151,10 +151,10 @@ fn store() -> Option<&'static LogStore> {
     STORE.get()
 }
 
-/// 是否开启 verbose（默认关闭，与 Node 版一致）
+/// 是否开启 verbose（默认关闭，与 Node 版一致；仅「全部」调试模式联动开启，避免「仅错误」模式刷屏）
 pub fn is_verbose() -> bool {
     *VERBOSE.get().unwrap_or(&false)
-        || crate::server::config::debug_mode_enabled()
+        || crate::server::config::debug_mode_level().is_all()
 }
 
 /// 当前毫秒 Unix 时间戳（对应 Node 版 `Date.now()`）。

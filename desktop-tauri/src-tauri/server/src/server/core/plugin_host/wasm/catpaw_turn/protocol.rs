@@ -102,6 +102,36 @@ impl Protocol {
         if !self.complete() || self.state.unknown_message || self.state.tools.tools_seen() || !matches!(constraints["tool_choice"].as_str(), Some("auto" | "none")) { return Err(super::settlement::invalid_evidence()); }
         no_tool_message(self.message().ok_or_else(super::settlement::invalid_evidence)?)
     }
+
+    /// 宿主基于真实上游 SSE 原流独立判定：仅当整轮完整结束、无思考内容、无工具调用、
+    /// 且纯文本严格命中 CatPaw 官方余额不足购点提示时返回 true。
+    pub(super) fn is_balance_notice(&self) -> bool {
+        if !self.complete() || self.state.unknown_message || self.state.tools.tools_seen() {
+            return false;
+        }
+        let Some(message) = self.message() else {
+            return false;
+        };
+        if no_tool_message(message).is_err() {
+            return false;
+        }
+        let Some(blocks) = message["content"].as_array() else {
+            return false;
+        };
+        let mut text = String::new();
+        for block in blocks {
+            let Ok((part_text, part_reasoning)) = super::message::text_block(block) else {
+                return false;
+            };
+            if part_reasoning.is_some_and(|value| !value.trim().is_empty()) {
+                return false;
+            }
+            if let Some(value) = part_text {
+                text.push_str(value);
+            }
+        }
+        is_balance_notice_text(&text)
+    }
 }
 
 impl State {
@@ -187,4 +217,26 @@ fn inspect(value: &Value, conversation: &str, depth: usize) -> Result<(), proto:
 
 fn has_conversation(value: &Value) -> bool {
     value.get("conversationId").is_some() || ["data", "result"].iter().any(|name| value.get(*name).is_some_and(has_conversation))
+}
+
+fn is_balance_notice_text(text: &str) -> bool {
+    const MAX_NOTICE_CHARS: usize = 512;
+    const CATPAW_BILLING_DOMAIN: &str = "credit.catpaw.meituan.com";
+    const BALANCE_PHRASES: &[&str] = &[
+        "余额不足",
+        "积分不足",
+        "insufficient balance",
+        "insufficient credit",
+    ];
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_NOTICE_CHARS {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let has_balance = BALANCE_PHRASES.iter().any(|phrase| lower.contains(phrase));
+    let has_domain = lower.contains(CATPAW_BILLING_DOMAIN);
+    let has_official_sentence = trimmed.contains("当前余额不足以完成本次操作")
+        && trimmed.contains("去购买更多")
+        && trimmed.contains("即可继续使用全部功能");
+    (has_balance && has_domain) || has_official_sentence
 }

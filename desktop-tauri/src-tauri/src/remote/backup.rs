@@ -14,7 +14,7 @@ async fn transfer(connection: &str, path: &str) -> Result<RequestBuilder, String
     store::check(Some(connection))?;
     Ok(transport::client()?
         .post(transport::endpoint(&server.base, path)?)
-        .headers(transport::headers(&credential)?)
+        .headers(transport::headers_with_entry(&credential, &server.entry_path)?)
         .timeout(Duration::from_millis(
             crate::commands::BACKUP_TRANSFER_TIMEOUT_MS,
         )))

@@ -31,6 +31,9 @@ use super::{cancellation, stall, InFlightGuard};
 
 pub type ResponseStream = Box<dyn Stream<Item = Result<Bytes, io::Error>> + Send + Unpin>;
 const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024;
+/// 协议已进入终态但仍等待尾帧（如 Gemini `finishReason` 后的 `usageMetadata`）时的短宽限期。
+const TERMINAL_GRACE_DEFAULT: Duration = Duration::from_secs(2);
+const MAX_TERMINAL_GRACE_DRAIN: usize = 16;
 
 pub struct NativeResponse {
     pub protocol: WireProtocol,
@@ -124,24 +127,15 @@ pub(crate) async fn receive_checked(
 ) -> Result<NativeResponse, GatewayError> {
     let capture = telemetry.capture();
     if stream {
-        let body = NativeBody::Stream(Box::new(NativeStream {
-            source: checked.source,
+        let body = NativeBody::Stream(Box::new(NativeStream::new(
+            checked.source,
             protocol,
-            requested: requested.to_string(),
+            requested,
             telemetry,
             capture,
-            observer: Observer::default(),
-            buffer: Vec::new(),
-            scan_from: 0,
-            line_start: 0,
-            pending: VecDeque::new(),
-            ended: false,
-            terminal: false,
-            sequence: 0,
-            saw_message: false,
-            _slot: slot.take(),
-            _connection: connections.handoff(),
-        }));
+            slot.take(),
+            connections.handoff(),
+        )));
         return Ok(NativeResponse {
             protocol,
             status: checked.status,
@@ -319,24 +313,15 @@ pub(crate) async fn receive(
             let budget = Duration::from_millis(timeouts.headers_ms());
             (responses_start::check(source, status, reset_at, budget).await?, None)
         } else { (source, capture) };
-        let body = NativeBody::Stream(Box::new(NativeStream {
+        let body = NativeBody::Stream(Box::new(NativeStream::new(
             source,
             protocol,
-            requested: requested.to_string(),
+            requested,
             telemetry,
             capture,
-            observer: Observer::default(),
-            buffer: Vec::new(),
-            scan_from: 0,
-            line_start: 0,
-            pending: VecDeque::new(),
-            ended: false,
-            terminal: false,
-            sequence: 0,
-            saw_message: false,
-            _slot: slot.take(),
-            _connection: connections.handoff(),
-        }));
+            slot.take(),
+            connections.handoff(),
+        )));
         return Ok(NativeResponse {
             protocol,
             status,
@@ -613,7 +598,7 @@ impl Observer {
 }
 
 struct NativeStream {
-    source: futures::stream::BoxStream<'static, Result<Bytes, io::Error>>,
+    source: Option<futures::stream::BoxStream<'static, Result<Bytes, io::Error>>>,
     protocol: WireProtocol,
     requested: String,
     telemetry: Arc<RequestTelemetry>,
@@ -625,6 +610,10 @@ struct NativeStream {
     pending: VecDeque<Bytes>,
     ended: bool,
     terminal: bool,
+    terminal_grace: Duration,
+    terminal_grace_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    terminal_grace_expired: bool,
+    terminal_grace_drained: usize,
     sequence: i64,
     saw_message: bool,
     _slot: Option<InFlightGuard>,
@@ -632,6 +621,63 @@ struct NativeStream {
 }
 
 impl NativeStream {
+    pub(super) fn new(
+        source: futures::stream::BoxStream<'static, Result<Bytes, io::Error>>,
+        protocol: WireProtocol,
+        requested: &str,
+        telemetry: Arc<RequestTelemetry>,
+        capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
+        slot: Option<InFlightGuard>,
+        connection: ConnectionGuard,
+    ) -> Self {
+        Self {
+            source: Some(source),
+            protocol,
+            requested: requested.to_string(),
+            telemetry,
+            capture,
+            observer: Observer::default(),
+            buffer: Vec::new(),
+            scan_from: 0,
+            line_start: 0,
+            pending: VecDeque::new(),
+            ended: false,
+            terminal: false,
+            terminal_grace: TERMINAL_GRACE_DEFAULT,
+            terminal_grace_sleep: None,
+            terminal_grace_expired: false,
+            terminal_grace_drained: 0,
+            sequence: 0,
+            saw_message: false,
+            _slot: slot,
+            _connection: connection,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_terminal_grace(mut self, grace: Duration) -> Self {
+        self.terminal_grace = grace;
+        self
+    }
+
+    /// 一次性武装终态短宽限计时器（后续尾帧或心跳注释均不得重置）。
+    fn arm_terminal_grace(&mut self) {
+        if self.terminal
+            && !self.ended
+            && !self.terminal_grace_expired
+            && self.terminal_grace_sleep.is_none()
+        {
+            self.terminal_grace_sleep = Some(Box::pin(tokio::time::sleep(self.terminal_grace)));
+        }
+    }
+
+    /// 终态后按正常完成收口：立即释放上游连接，不记错误、不补错误帧、完整保留已收 Token。
+    fn finish_terminal_grace(&mut self) {
+        drop(self.source.take());
+        self.terminal_grace_sleep = None;
+        self.ended = true;
+        self.buffer.clear();
+    }
     fn frame(&mut self, bytes: Vec<u8>) {
         if self.ended {
             return;
@@ -702,12 +748,18 @@ impl NativeStream {
         }
         self.terminal |= terminal;
         // Gemini 的 usageMetadata 可能在带 finishReason 的帧之后的尾帧到达：
-        // 不在 finishReason 处提前 ended，继续读至 EOF 以保留完整用量。
+        // 不在 finishReason 处提前 ended，武装短宽限期继续读至 EOF 或宽限到期以保留完整用量。
         self.ended |= match self.protocol {
             WireProtocol::Gemini => has_gemini_error,
             WireProtocol::Responses => terminal && kind != "error",
             WireProtocol::Anthropic | WireProtocol::Chat => terminal,
         };
+        if self.ended {
+            self.terminal_grace_sleep = None;
+            drop(self.source.take());
+        } else {
+            self.arm_terminal_grace();
+        }
         self.observer
             .observe(self.protocol, &event, &self.telemetry);
         if let Some(tier) = event
@@ -785,6 +837,8 @@ impl NativeStream {
     }
 
     fn fail(&mut self, error: io::Error) {
+        drop(self.source.take());
+        self.terminal_grace_sleep = None;
         self.ended = true;
         self.buffer.clear();
         let message = error.to_string();
@@ -803,10 +857,37 @@ impl Stream for NativeStream {
                 return Poll::Ready(Some(Ok(bytes)));
             }
             if self.ended {
+                drop(self.source.take());
+                self.terminal_grace_sleep = None;
                 return Poll::Ready(None);
             }
-            match self.source.poll_next_unpin(cx) {
-                Poll::Pending => return Poll::Pending,
+            if !self.terminal_grace_expired {
+                if let Some(timer) = self.terminal_grace_sleep.as_mut() {
+                    if std::future::Future::poll(timer.as_mut(), cx).is_ready() {
+                        self.terminal_grace_sleep = None;
+                        self.terminal_grace_expired = true;
+                    }
+                }
+            }
+            if self.terminal_grace_expired {
+                if self.terminal_grace_drained >= MAX_TERMINAL_GRACE_DRAIN {
+                    self.finish_terminal_grace();
+                    continue;
+                }
+                self.terminal_grace_drained += 1;
+            }
+            let next = match self.source.as_mut() {
+                Some(source) => source.poll_next_unpin(cx),
+                None => Poll::Ready(None),
+            };
+            match next {
+                Poll::Pending => {
+                    if self.terminal_grace_expired {
+                        self.finish_terminal_grace();
+                        continue;
+                    }
+                    return Poll::Pending;
+                }
                 Poll::Ready(Some(Ok(bytes))) => {
                     if let Some(capture) = &self.capture {
                         capture.push(&bytes);
@@ -818,8 +899,20 @@ impl Stream for NativeStream {
                         self.fail(error);
                     }
                 }
-                Poll::Ready(Some(Err(error))) => self.fail(error),
+                Poll::Ready(Some(Err(error))) => {
+                    // 已进入终态（如 Gemini 已发完 finishReason）后若内层触发空闲超时，
+                    // 按正常完成收口，不追加错误帧、不记错、不清零已收 Token。
+                    if self.terminal
+                        && error.to_string().starts_with(stall::IDLE_TIMEOUT_PREFIX)
+                    {
+                        self.finish_terminal_grace();
+                        continue;
+                    }
+                    self.fail(error);
+                }
                 Poll::Ready(None) => {
+                    drop(self.source.take());
+                    self.terminal_grace_sleep = None;
                     self.ended = true;
                     let had_trailing = !self.buffer.is_empty();
                     if had_trailing {

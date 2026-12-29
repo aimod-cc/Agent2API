@@ -1,4 +1,12 @@
-import { errorMessage, shared, toast, type ClineHeadersData, type ModelsDevState } from '../settings-model'
+import {
+  errorMessage,
+  normalizeDebugMode,
+  shared,
+  toast,
+  type ClineHeadersData,
+  type DebugModeLevel,
+  type ModelsDevState,
+} from '../settings-model'
 import { privacyStateFrom, type PrivacyPatch, type PrivacyPreviewResult } from '../settings-privacy-model'
 import { sanitizeStateFrom, type SanitizePatch } from '../settings-sanitize-model'
 import { t } from '../../i18n'
@@ -14,7 +22,10 @@ export function renderDebug(data?: unknown): void {
   if (data === undefined) return
   const record = data && typeof data === 'object' && !Array.isArray(data)
     ? data as Record<string, unknown> : null
-  if (!record || typeof record.debugMode !== 'boolean') {
+  const mode = record
+    ? (normalizeDebugMode(record.mode) ?? normalizeDebugMode(record.debugMode))
+    : null
+  if (!record || mode === null) {
     publish({ debug: { ...getSnapshot().debug, status: 'unavailable' } })
     return
   }
@@ -26,7 +37,8 @@ export function renderDebug(data?: unknown): void {
   publish({
     debug: {
       status: 'ready',
-      on: record.debugMode,
+      mode,
+      on: mode !== 'off',
       count: hasCount ? (Number.isInteger(count) ? count : null) : previous.count,
       limit: hasLimit ? (Number.isInteger(limit) ? limit : null) : previous.limit,
     },
@@ -56,22 +68,30 @@ export async function loadDebug(options?: { lightweight?: boolean }): Promise<vo
   if (getBusyScope() !== 'debug') await readDebug(true, options?.lightweight === true)
 }
 
-export async function saveDebug(next: boolean): Promise<void> {
+export async function saveDebug(next: DebugModeLevel | boolean): Promise<void> {
   if (getBusyScope() || getSnapshot().debug.status !== 'ready') { repaint(); return }
+  const nextMode: DebugModeLevel = typeof next === 'boolean' ? (next ? 'all' : 'off') : next
   // 保存开始后，先前的读取结果不能覆盖新状态。
   const previous = getSnapshot().debug
+  if (previous.mode === nextMode) return
   debugRevision += 1
   beginBusy('debug')
-  publish({ debug: { ...previous, on: next } })
+  publish({ debug: { ...previous, mode: nextMode, on: nextMode !== 'off' } })
   try {
     const bridge = shared().workbuddyDesktop
     if (!bridge?.saveDebug) throw new Error(t('主进程桥不可用'))
-    const saved = await bridge.saveDebug(next)
+    const saved = await bridge.saveDebug(nextMode)
     renderDebug(saved ?? null)
-    if (getSnapshot().debug.status !== 'ready' || getSnapshot().debug.on !== next) {
+    if (getSnapshot().debug.status !== 'ready' || getSnapshot().debug.mode !== nextMode) {
       throw new Error(t('未能读取调试模式设置，请稍后重试'))
     }
-    toast(next ? t('✅ 调试模式已开启') : t('✅ 调试模式已关闭'))
+    toast(
+      nextMode === 'all'
+        ? t('✅ 调试模式已设为「全部」')
+        : nextMode === 'errors_only'
+          ? t('✅ 调试模式已设为「仅错误」')
+          : t('✅ 调试模式已关闭'),
+    )
   } catch (error) {
     toast(t('保存失败：{message}', { message: errorMessage(error) }), 'err')
     publish({ debug: previous })

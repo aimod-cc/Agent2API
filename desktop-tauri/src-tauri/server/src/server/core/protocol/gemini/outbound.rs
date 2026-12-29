@@ -442,4 +442,8 @@ impl ChatFromGeminiStream {
     pub fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
+
+    pub fn saw_finish(&self) -> bool {
+        self.inner.saw_finish()
+    }
 }

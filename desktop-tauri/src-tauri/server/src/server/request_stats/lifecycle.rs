@@ -13,21 +13,30 @@ pub(super) fn add_to_daily(conn: &Connection, entry: &RequestEntry) -> rusqlite:
 }
 
 /// 收尾与日报在同一个事务里完成；重复收尾不能把同一请求再累计一次。
+/// 仍在本进程取消注册表中的活跃请求（如开启持续排队超过 1 小时的在途请求）予以豁免，避免误杀为 408。
 pub(super) fn finish_stale(conn: &Connection, cutoff: i64, now: i64) -> rusqlite::Result<Vec<RequestEntry>> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM requests WHERE status = 0 AND ts < ?1)", params![cutoff], |row| row.get(0),
     )?;
     if !exists { return Ok(Vec::new()); }
     super::source_backfill::backfill_sources(conn)?;
-    let mut entries = {
+    let stale_rows: Vec<(i64, RequestEntry)> = {
         let mut stmt = conn.prepare(&format!(
-            "SELECT {} FROM requests WHERE status = 0 AND ts < ?1", sql::REQUEST_COLUMNS,
+            "SELECT {}, row_id FROM requests WHERE status = 0 AND ts < ?1", sql::REQUEST_COLUMNS,
         ))?;
-        let rows = stmt.query_map(params![cutoff], sql::decode_request)?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let rows = stmt
+            .query_map(params![cutoff], |row| Ok((row.get::<_, i64>(46)?, sql::decode_request(row)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
-    sql::finish_stale_running(conn, cutoff, now)?;
-    for entry in &mut entries {
+    let mut entries = Vec::new();
+    for (row_id, mut entry) in stale_rows {
+        if crate::server::core::upstream::cancellation::is_active(&entry.id) {
+            continue;
+        }
+        if sql::finish_stale_running_row(conn, row_id, now)? == 0 {
+            continue;
+        }
         entry.status = 408;
         entry.error = Some("网关重启或流中断，请求未能完成".to_string());
         entry.total_tokens = 0;
@@ -38,7 +47,8 @@ pub(super) fn finish_stale(conn: &Connection, cutoff: i64, now: i64) -> rusqlite
         entry.cache_creation_1h_tokens = 0;
         entry.credit = None;
         entry.cost_usd = None;
-        add_to_daily(conn, entry)?;
+        add_to_daily(conn, &entry)?;
+        entries.push(entry);
     }
     Ok(entries)
 }

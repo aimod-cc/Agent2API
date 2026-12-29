@@ -76,6 +76,28 @@ impl TelemetrySnapshot {
     }
 
     pub fn finish_trace(&mut self, finished_at: i64, error: Option<&str>) {
+        // 若请求仍在本地排队中被客户端断开或手动终止，收尾前补全已排队耗时到 route 快照。
+        if let Some(started) = self.local_queue_started_at.take() {
+            let waited_ms = (finished_at - started).max(0) as u64;
+            let outcome = if error.is_some_and(|text| text.contains("手动终止")) {
+                "cancelled"
+            } else {
+                "disconnected"
+            };
+            let mut route = self.route.take().unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = route.as_object_mut() {
+                let prev = obj.get("localQueueWaitMs").and_then(Value::as_u64).unwrap_or(0);
+                let total = prev.saturating_add(waited_ms);
+                if total > 0 {
+                    obj.insert("localQueueWaitMs".into(), Value::from(total));
+                }
+                if let Some(reason) = self.local_queue_reason.as_deref().filter(|s| !s.is_empty()) {
+                    obj.insert("localQueueReason".into(), Value::String(reason.to_string()));
+                }
+                obj.insert("localQueueOutcome".into(), Value::String(outcome.to_string()));
+            }
+            self.route = Some(route);
+        }
         let Some(last) = self.current_attempt_mut() else { return };
         if last.finished_at.is_none() {
             last.finished_at = Some(finished_at.max(last.started_at.unwrap_or(finished_at)));
@@ -95,7 +117,10 @@ impl RequestTelemetry {
     /// 与特殊请求路由的改写记录（`compactRoute` / `titleRoute`）。它们在选路
     /// 之前就已确定，而选路会在每轮重试时整份覆盖 —— 不在这里搬过去，
     /// 回放页就只剩最后一次的选路结果，看不到「这条请求被改写过模型」。
-    const PRESERVED: &'static [&'static str] = &["visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig", "parallel", "serviceTier"];
+    const PRESERVED: &'static [&'static str] = &[
+        "visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig",
+        "parallel", "serviceTier", "localQueueWaitMs", "localQueueReason", "localQueueOutcome",
+    ];
 
     pub fn set_route_decision(&self, mut decision: Value) {
         let mut guard = self.lock();
@@ -104,7 +129,14 @@ impl RequestTelemetry {
             .collect();
         if !carried.is_empty() {
             if let Some(object) = decision.as_object_mut() {
-                for (key, value) in carried { object.insert(key.into(), value); }
+                for (key, value) in carried {
+                    if matches!(key, "localQueueWaitMs" | "localQueueReason" | "localQueueOutcome")
+                        && object.contains_key(key)
+                    {
+                        continue;
+                    }
+                    object.insert(key.into(), value);
+                }
             }
         }
         if guard.route.as_ref() == Some(&decision) { return; }

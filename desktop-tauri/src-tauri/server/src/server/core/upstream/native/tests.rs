@@ -36,24 +36,16 @@ fn stream_with(
     requested: &str,
     telemetry: Arc<RequestTelemetry>,
 ) -> NativeStream {
-    NativeStream {
+    let capture = telemetry.capture();
+    NativeStream::new(
         source,
         protocol,
-        requested: requested.into(),
-        capture: telemetry.capture(),
+        requested,
         telemetry,
-        observer: Observer::default(),
-        buffer: Vec::new(),
-        scan_from: 0,
-        line_start: 0,
-        pending: VecDeque::new(),
-        ended: false,
-        terminal: false,
-        sequence: 0,
-        saw_message: false,
-        _slot: None,
-        _connection: ConnectionGuard::new(Connections::new()),
-    }
+        capture,
+        None,
+        ConnectionGuard::new(Connections::new()),
+    )
 }
 
 async fn drain(mut stream: NativeStream) -> Vec<u8> {
@@ -747,4 +739,136 @@ async fn gemini_native_stream_preserves_trailing_usage_and_emits_no_event_line()
     assert_eq!(snap.total_tokens, 40);
     assert_eq!(snap.cache_read_tokens, 8);
     assert!(snap.error.is_none(), "{:?}", snap.error);
+}
+
+#[tokio::test]
+async fn gemini_native_stream_finishes_cleanly_after_terminal_grace_with_trailing_usage_and_keepalives() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let telemetry = Arc::new(RequestTelemetry::new());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, io::Error>>();
+    struct DropWatch {
+        rx: tokio::sync::mpsc::UnboundedReceiver<Result<Bytes, io::Error>>,
+        dropped: Arc<AtomicBool>,
+    }
+    impl Stream for DropWatch {
+        type Item = Result<Bytes, io::Error>;
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.rx.poll_recv(cx)
+        }
+    }
+    impl Drop for DropWatch {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+
+    let sender = tokio::spawn(async move {
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hi\"}]},\"index\":0}],\"modelVersion\":\"gemini-2.5-pro\"}\n\n",
+        )));
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"!\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"modelVersion\":\"gemini-2.5-pro\"}\n\n",
+        )));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"usageMetadata\":{\"promptTokenCount\":25,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":5,\"totalTokenCount\":40,\"cachedContentTokenCount\":8}}\n\n",
+        )));
+        // 发完 finishReason + 晚到 usageMetadata 后持续心跳永不关流
+        for _ in 0..40 {
+            tokio::time::sleep(Duration::from_millis(12)).await;
+            if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).is_err() {
+                break;
+            }
+        }
+    });
+
+    let guarded = stall::idle_guard(
+        Box::pin(DropWatch { rx, dropped: dropped.clone() }),
+        Duration::from_secs(60),
+    );
+    let stream = stream_with(guarded, WireProtocol::Gemini, "my-gemini-alias", telemetry.clone())
+        .with_terminal_grace(Duration::from_millis(100));
+
+    let output = String::from_utf8(
+        tokio::time::timeout(Duration::from_millis(800), drain(stream))
+            .await
+            .expect("终态宽限期到期后应立即正常收口"),
+    )
+    .unwrap();
+    sender.abort();
+
+    assert!(output.contains("\"modelVersion\":\"my-gemini-alias\""), "模型别名应回写: {output}");
+    assert!(output.contains("\"totalTokenCount\":40"), "应保留宽限期内晚到的 usageMetadata: {output}");
+    assert!(!output.contains(": keepalive"), "不应透传心跳注释: {output}");
+    assert!(!output.contains("\"error\""), "不应追加错误帧: {output}");
+    assert!(dropped.load(Ordering::SeqCst), "宽限期到期后应立刻释放上游流");
+    let snap = telemetry.snapshot();
+    assert!(snap.error.is_none(), "不应写入 telemetry.error: {:?}", snap.error);
+    assert_eq!(
+        (snap.prompt_tokens, snap.completion_tokens, snap.total_tokens, snap.cache_read_tokens),
+        (25, 15, 40, 8)
+    );
+}
+
+#[tokio::test]
+async fn gemini_native_stream_exempts_post_terminal_idle_timeout() {
+    let telemetry = Arc::new(RequestTelemetry::new());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, io::Error>>();
+    let _keep_open = tx.clone();
+    let _ = tx.send(Ok(Bytes::from_static(
+        b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":8,\"totalTokenCount\":20}}\n\n",
+    )));
+    let upstream = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    // 空闲超时短于终态宽限期：收到 IDLE_TIMEOUT_PREFIX 时应豁免并按正常收口
+    let guarded = stall::idle_guard(Box::pin(upstream), Duration::from_millis(30));
+    let stream = stream_with(guarded, WireProtocol::Gemini, "gemini", telemetry.clone())
+        .with_terminal_grace(Duration::from_secs(5));
+
+    let output = String::from_utf8(
+        tokio::time::timeout(Duration::from_millis(600), drain(stream))
+            .await
+            .expect("终态后触发空闲超时应立即按正常收口"),
+    )
+    .unwrap();
+    assert!(output.contains("\"finishReason\":\"STOP\""), "正常内容应保留: {output}");
+    assert!(!output.contains(stall::IDLE_TIMEOUT_PREFIX), "终态后的空闲超时不得追加错误帧: {output}");
+    let snap = telemetry.snapshot();
+    assert!(snap.error.is_none(), "不应写入错误: {:?}", snap.error);
+    assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (12, 8, 20));
+}
+
+#[tokio::test]
+async fn gemini_native_stream_still_fails_on_pre_terminal_idle_timeout() {
+    let telemetry = Arc::new(RequestTelemetry::new());
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, io::Error>>();
+    let _keep_open = tx.clone();
+    let _ = tx.send(Ok(Bytes::from_static(
+        b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"half\"}]},\"index\":0}]}\n\n",
+    )));
+    let upstream = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    });
+    let guarded = stall::idle_guard(Box::pin(upstream), Duration::from_millis(30));
+    let stream = stream_with(guarded, WireProtocol::Gemini, "gemini", telemetry.clone())
+        .with_terminal_grace(Duration::from_millis(100));
+
+    let output = String::from_utf8(
+        tokio::time::timeout(Duration::from_millis(600), drain(stream))
+            .await
+            .expect("未到终态的静默超时应在设定窗口内结束"),
+    )
+    .unwrap();
+    assert!(output.contains(stall::IDLE_TIMEOUT_PREFIX), "未到终态的静默超时必须正常报错: {output}");
+    assert!(
+        telemetry
+            .snapshot()
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.starts_with(stall::IDLE_TIMEOUT_PREFIX)),
+        "未到终态的空闲超时应记入 telemetry.error"
+    );
 }

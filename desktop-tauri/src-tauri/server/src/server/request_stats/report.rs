@@ -660,6 +660,29 @@ fn resolve_display_protocols<'a>(
     (client_protocol, upstream_protocol)
 }
 
+fn insert_queue_fields(
+    object: &mut serde_json::Map<String, Value>,
+    status: i64,
+    phase: &str,
+    id: &str,
+    stored_wait_ms: Option<i64>,
+) {
+    if status == 0 && phase == "queued" {
+        if let Some(live) = crate::server::core::upstream::account_queue::live_queue_state(id) {
+            object.insert("queueKind".into(), Value::String("local".to_string()));
+            object.insert("queuePosition".into(), json!(live.position));
+            object.insert("queueTotal".into(), json!(live.total));
+            object.insert("queueWaitMs".into(), json!(live.waited_ms));
+            object.insert("queueReason".into(), Value::String(live.reason.to_string()));
+            return;
+        }
+        object.insert("queueKind".into(), Value::String("upstream".to_string()));
+    }
+    if let Some(ms) = stored_wait_ms.filter(|&v| v > 0) {
+        object.insert("queueWaitMs".into(), json!(ms));
+    }
+}
+
 pub(super) fn entry_json(
     entry: &RequestEntry,
     pricing: &crate::server::core::model_pricing::ModelPricingSettings,
@@ -742,6 +765,12 @@ pub(super) fn entry_json(
         if effective_tier != "default" {
             object.insert("effectiveServiceTier".into(), json!(effective_tier));
         }
+        let stored_queue_wait = entry
+            .route
+            .get("localQueueWaitMs")
+            .and_then(Value::as_i64)
+            .filter(|&v| v > 0);
+        insert_queue_fields(object, entry.status, &entry.phase, &entry.id, stored_queue_wait);
     }
     value
 }
@@ -837,6 +866,7 @@ pub(super) fn list_entry_json(
     object.insert("phase".into(), json!(row.phase));
     object.insert("phaseStartedAt".into(), json!(row.phase_started_at));
     object.insert("phaseElapsedMs".into(), json!(phase_elapsed));
+    insert_queue_fields(&mut object, row.status, &row.phase, &row.id, row.local_queue_wait_ms);
     object.insert("isTest".into(), json!(row.is_test));
     object.insert("client".into(), json!(row.client));
     object.insert("clientLabel".into(), json!(crate::server::core::client::display_name(&row.client, &row.recorded_client_name)));

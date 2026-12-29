@@ -46,6 +46,7 @@ pub mod ip_blacklist;
 pub mod ip_whitelist;
 pub mod local_session;
 pub(crate) mod login_source;
+pub mod safe_entry;
 
 /// 会话 cookie 名：**一枚装两段**（`agent2api-panel=<access>.<refresh>`）。
 ///
@@ -114,6 +115,11 @@ pub fn load_ip_whitelist() {
     ip_whitelist::load();
 }
 
+/// 启动或整库恢复时载入管理面板登录安全入口配置。
+pub fn load_safe_entry() {
+    safe_entry::load();
+}
+
 const KV_ADMIN_KEY: &str = "panelAdmin";
 const KV_TOKENS_KEY: &str = "panelTokens";
 /// access 会话表（只存 sha256，见 `AccessRecord`）。⚠️ 新增键必须同时登记进
@@ -142,7 +148,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn sha256_hex(value: &str) -> String {
+pub(crate) fn sha256_hex(value: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(value.as_bytes());

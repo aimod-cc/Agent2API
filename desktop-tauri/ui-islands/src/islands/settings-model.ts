@@ -57,6 +57,7 @@ export type IpBlacklistEntry = {
   remainingSeconds: number | null
   strikes: number
   blockGateway?: boolean
+  blockPanel?: boolean
 }
 
 export type IpBlacklistSnapshot = {
@@ -86,6 +87,19 @@ export type IpWhitelistSnapshot = {
   envEntries: string[]
   envDisabled: boolean
   clientIp: string | null
+}
+
+export type SafeEntrySettings = {
+  enabled: boolean
+  path: string
+}
+
+export type SafeEntrySnapshot = {
+  settings: SafeEntrySettings
+  effectiveEnabled: boolean
+  effectivePath: string
+  envOverride: string | null
+  envDisabled: boolean
 }
 
 export type ApiKeyManagementState = {
@@ -287,6 +301,7 @@ export type SystemInfo = {
   }
   features?: {
     debugMode?: boolean | null
+    debugModeLevel?: DebugModeLevel | string | null
     sanitizeFingerprints?: boolean | null
     privacyRedaction?: boolean | null
     cors?: boolean | null
@@ -420,7 +435,7 @@ export type SettingsBridge = {
   getSafeguards?(): Promise<unknown>
   saveSafeguards?(patch: Record<string, unknown>): Promise<unknown>
   getDebug(options?: { lightweight?: boolean }): Promise<unknown>
-  saveDebug(enabled: boolean): Promise<unknown>
+  saveDebug(mode: DebugModeLevel | boolean): Promise<unknown>
   getSanitize(): Promise<unknown>
   saveSanitize(patch: boolean | SanitizePatch): Promise<unknown>
   getPrivacy?(): Promise<unknown>
@@ -461,6 +476,9 @@ export type SettingsBridge = {
   addIpWhitelistEntry?(payload: { cidr: string; note?: string }): Promise<IpWhitelistSnapshot | null | undefined>
   removeIpWhitelistEntry?(cidr: string): Promise<IpWhitelistSnapshot | null | undefined>
   clearIpWhitelist?(): Promise<IpWhitelistSnapshot | null | undefined>
+  /** 管理面板登录安全入口 */
+  getSafeEntry?(): Promise<SafeEntrySnapshot | null | undefined>
+  saveSafeEntry?(payload: Partial<SafeEntrySettings>): Promise<SafeEntrySnapshot | null | undefined>
   /** 管理接口 API Key 访问控制 */
   getApiKeyManagement?(): Promise<ApiKeyManagementState | null | undefined>
   saveApiKeyManagement?(allow: boolean): Promise<ApiKeyManagementState | null | undefined>
@@ -806,12 +824,34 @@ export const TIMEOUT_FIELDS: NumberField[] = [
   },
 ]
 
-/** 排队等待字段：键名与 config.rs 的 KEY_QUEUE_* 指向的 JSON 键逐字一致 */
-export const QUEUE_FIELDS: NumberField[] = [
+/** 本地账号并发排队字段：键名与 config.rs 的 KEY_ACCOUNT_QUEUE_* 指向的 JSON 键逐字一致 */
+export const ACCOUNT_QUEUE_FIELDS: NumberField[] = [
+  {
+    key: 'accountQueueWaitSeconds',
+    id: 'settings-account-queue-wait-seconds',
+    label: t('并发排队最长等待'),
+    unit: t('秒'),
+    min: 0,
+    max: 3600,
+    hint: t('账号并发满时按到达顺序（FIFO）排队的等待上限。默认 60 秒，可填 0–3600；填 0 表示持续排队不超时（仍受客户端与前置反代超时限制）。'),
+  },
+  {
+    key: 'accountQueueMaxRequests',
+    id: 'settings-account-queue-max-requests',
+    label: t('最大排队请求数'),
+    unit: t('条'),
+    min: 0,
+    max: 2048,
+    hint: t('同时允许等待账号并发槽位的请求上限。默认 64 条，可填 0–2048；填 0 表示关闭并发排队，并发满时直接返回 503。'),
+  },
+]
+
+/** 上游排队制字段：键名与 config.rs 的 KEY_QUEUE_* 指向的 JSON 键逐字一致 */
+export const UPSTREAM_QUEUE_FIELDS: NumberField[] = [
   {
     key: 'queueMaxWaits',
     id: 'settings-queue-max-waits',
-    label: t('排队等待次数'),
+    label: t('上游排队等待次数'),
     unit: t('次'),
     min: 0,
     max: 10,
@@ -820,12 +860,18 @@ export const QUEUE_FIELDS: NumberField[] = [
   {
     key: 'queueWaitSeconds',
     id: 'settings-queue-wait-seconds',
-    label: t('排队等待秒数'),
+    label: t('上游单次等待秒数'),
     unit: t('秒'),
     min: 0,
     max: 120,
     hint: t('每次等待的时长，默认 0 = 跟随上游建议（实测 9~30 秒，上游没给建议时用 15 秒）。可填 0–120 秒强制一个固定时长。'),
   },
+]
+
+/** 排队等待全量字段（/api/queue 的四项数字契约） */
+export const QUEUE_FIELDS: NumberField[] = [
+  ...ACCOUNT_QUEUE_FIELDS,
+  ...UPSTREAM_QUEUE_FIELDS,
 ]
 
 /** 会话图片压缩的开关键名（与后端 KEY_IMAGE_COMPRESS_ENABLED 逐字一致） */
@@ -881,6 +927,22 @@ export const PROMPT_MODES: PromptModeOption[] = [
   { value: 'custom', optionLabel: t('替换为网关提示词'), toastLabel: t('替换为网关提示词') },
   { value: 'append', optionLabel: t('追加网关提示词'), toastLabel: t('追加网关提示词') },
 ]
+
+export type DebugModeLevel = 'off' | 'errors_only' | 'all'
+
+export const DEBUG_MODE_OPTIONS: ReadonlyArray<{ value: DebugModeLevel; label: string; title: string }> = [
+  { value: 'off', label: t('关闭'), title: t('不保存任何原始报文') },
+  { value: 'errors_only', label: t('仅错误'), title: t('仅记录真实错误尝试，正常成功请求不保存原文') },
+  { value: 'all', label: t('全部'), title: t('记录全部请求的上游原始报文与下游正文') },
+]
+
+export function normalizeDebugMode(raw: unknown): DebugModeLevel | null {
+  if (typeof raw === 'boolean') return raw ? 'all' : 'off'
+  if (typeof raw !== 'string') return null
+  const text = raw.trim().toLowerCase()
+  if (text === 'off' || text === 'errors_only' || text === 'all') return text
+  return null
+}
 
 /* ─── 校验与归一化 ─────────────────────────── */
 
@@ -984,7 +1046,7 @@ export const TIPS = {
   lightweight: t('开启后，关闭窗口会销毁界面并释放 WebView 进程，网关转发、定时签到、余额查询仍在后台继续。ZCode 模型请求免验证时不受影响；上游要求人机验证时，需要重新打开界面，在账号的「套餐明细」中主动完成验证。此开关只在「关闭窗口时最小化到托盘」开启时有意义。'),
   networkAccess: t('默认仅本机可访问（127.0.0.1）。开启后监听所有 IPv4 网卡（0.0.0.0），访问范围由网络与防火墙决定，不限于局域网，也不会自动开放到公网。开启前必须注册面板管理员；管理接口需要管理员会话或网关 Key，API 调用需要启用的网关 Key，没有时会自动创建一把「默认」Key。「同时开放网页管理面板」默认关闭，开启后可从其他设备的浏览器登录管理；关闭它不影响 API 转发和本机桌面管理。修改任一开关都需要重启应用。'),
   units: t('控制 Token 读数与费用展示的全局口径：Token 单位开启后按中文量级显示（1.2亿 / 8400万），关闭则用 k / M / B 缩写；计价货币可切换为美元 ($) 或人民币 (¥)，在模型管理、统计报表与请求日志中统一生效，均只影响显示口径。'),
-  queue: t('只对「排队制」的上游生效：模型繁忙时上游不报错，只回一句「建议 N 秒后再来」，网关按建议时长等一会儿再发同一请求，等满次数仍排不上才把「排队中」作为错误返回（HTTP 503，文案会说明这不是登录态或额度问题）。等待发生在首个字节之前，吃的是「等待响应超时」那份预算 —— 两项设置一起决定一次请求最多卡多久；排队不会标记账号限额、也不会换账号（换谁都一样在排队）。保存后对下一个请求立即生效，不用重启。'),
+  queue: t('管理两类排队等待：①「本地账号并发排队」在账号并发上限占满时按到达顺序（FIFO）排队，客户端断开自动移出队列；等待上限填 0 表示持续排队不超时（仍受客户端与前置反代超时影响），超出最大排队数或超时返回 HTTP 503（带 Retry-After）。②「上游排队制等待」仅对 Qoder 等上游排队模型生效。保存后对下一个请求立即生效，不用重启。'),
   captchaPool: t('模型请求是否需要验证码由 ZCode 上游配置决定，领取验证与模型请求免验证分别处理。后台只检查配置和库存，不自动运行验证码或弹出拼图；需要验证时，在账号的「套餐明细」中点击「开始验证」。验证令牌一次性使用，短时间内过期，失败或取消后不会自动重试。'),
   captchaSides: t('两组设置分别用于桌面端托管的网页管理面板与网页端（Docker / 服务端）的浏览器面板。是否可被其他设备访问取决于网络访问与防火墙设置，不限于局域网。两端默认都开启人机验证，建议保持开启。'),
   timeouts: t('上游请求四个阶段各自的等待上限（秒，1~3600）：①「连接中超时」= 建立 TCP/TLS 连接或代理隧道的最大等待，默认 30 秒；②「等待响应超时」= 请求发出后等上游响应头的最大时间，默认 300 秒 —— 网关请求上游恒带 stream，响应头在 SSE 建立时就到达，与模型思考多久无关；③「流式响应空闲超时」= 流式响应相邻两块数据之间允许的最大空闲，收到新数据即重新计时，默认 300 秒 —— 上游长时间不吐数据即判定连接僵死并断开；④「非流式响应超时」= 读完整份非流式响应体的总预算（一次性计时、不重置），默认 300 秒。四项都是「等待上限」，只要数据还在来，正常的流式回答就一直往下传。保存后对下一个请求立即生效，不用重启。'),
@@ -999,7 +1061,7 @@ export const TIPS = {
   cors: t('网关面（/v1/*）默认不应答浏览器跨源请求：页面直连会被预检拦下，只报「无法连接 API」。注意来源是 * —— 未配「网关 Key」时任何网页都能借本机网关打上游，故默认关闭；只给自己用的话，让页面与网关同源（本地反代 /v1）更稳妥。面板接口（/api/*）不受影响。'),
   quotaApi: t('开启后，持有有效网关 API Key 的外部客户端（如模型选择器插件）可调用 GET /v1/quota 读取网关已采集的提供商级剩余额度汇总。仅读本地缓存、绝不触发上游查询，按 Key 的提供商和账号权限过滤，且不返回账号 ID 或凭据。'),
   prompt: t('客户端（Claude Code / Codex 等 CLI）会在 system 提示词里注入几十句固定模板，上游按逐字匹配审核，命中就整单拦截（HTTP 400）。关键词替换能改写实测命中过的那几句，但换一个客户端版本就可能冒出新的。这里可以把 system 整段换成网关自己那份：①「透传」= 不动客户端 system（默认，行为与之前完全一致）；②「替换」= 删掉客户端所有 system / developer 消息，换成网关的提示词（客户端项目规范随之消失）；③「追加」= 在开头连续 system 块之后插入一条网关提示词，既有消息逐字不动（客户端规范与网关提示词并用）。那份提示词有两个来源：提示词文件（留空用内置默认），或直接在界面上编辑正文 —— 编辑过就以那份正文为准（优先于文件），清空则回到文件 / 内置默认。另外，透传 / 追加模式下撞了内容拦截（多半是关键词误报）时，网关会自动换一段最小中性提示词重试一次，并把「降级期」开到次日 00:00 —— 期间所有请求直接带中性提示词出门，不再先撞一次 400；这里能看见并提前解除它。上面几项是**默认值**：想给某个提供商单独配，用下面的「按提供商」加一行（带「网关自带」的家默认就列在那里）—— 不同的上游对这些内容的接受程度不一样。'),
-  debug: t('开启后，网关会把每次转发**发给上游的请求**（请求头 + 请求体）与**上游返回的响应**（状态码 + 响应头 + 响应体）完整保存到本地，供请求日志页的「详情」查看。请求头里的 Authorization、Cookie、API Key 等凭据字段一律替换成 [redacted]，不会明文落盘；请求体与响应体按原样保存（可能包含你的对话内容）。报文只保留最近 500 条，超出后丢弃最旧的。这是排障用的临时开关，不需要时建议关闭。'),
+  debug: t('支持三档切换：①「关闭」不保存任何原始报文；②「仅错误」只在单次尝试出现真实错误时保留脱敏后的上游请求与响应原文（忽略 429 限流、超时断网、499 取消与临时 5xx 抖动；即使后续重试/换号成功也会保留前面失败尝试，同类错误自动去重计数），正常成功请求不产生调试原文；③「全部」沿用完整调试模式，保存全部上下游原文。请求头中的凭据字段始终替换为 [redacted]，最多保留最近 500 条。'),
   io: t('导出会把全部账号与自定义提供商定义写入一个 JSON 文件，可以拷到另一台机器上导入后继续使用。导入采用合并策略：同提供商下按业务身份（UID / userId / apiKey 等）去重 —— 已存在的账号只更新凭证，保留本机原有的优先级顺序；新账号追加到转发顺序末尾，不会抢占当前正在使用的账号；自定义提供商定义按 id 合并，本机缺失时自动补建。'),
   backup: t('将数据库和恢复凭证所需的密钥一起保存为密码加密的 .a2ab 备份，可在 Windows、macOS 或 Linux 上恢复，无需手工复制密钥。恢复时整体替换账号、配置、日志与桌面设置，并使用目标机器的密钥重新加密凭证，不覆盖本机已有钥匙。可取消包含日志以减小文件；旧 .sql 备份仍可导入。恢复前自动保留安全备份，完成后需要重新登录管理面板。'),
   retention: t('日志与请求日志同时受保留天数和数量上限限制。日志默认 30 天、10000 条，各级别按比例保留；调试详情最多保留 3 天。请求日志默认 99999 天、1000000 条（100 万），超出后从最旧的记录开始清理，并同步删除对应原始正文。若处于老旧 NAS、小容量硬盘或极高并发场景，可关闭「记录请求日志明细」停止写入逐条请求和正文，按天聚合报表、限流与 Key 用量仍保留，已有历史记录不会被删除。按天聚合默认 99999 天，只按天数保留，不受请求日志数量清理影响。天数可填 1–99999，数量可填 1–100000000。调小任一设置并确认后立即清理，且不可恢复。'),
@@ -1010,7 +1072,8 @@ export const TIPS = {
 /** 面板底注（`.hint.retention-note`）与各面板内的说明行 */
 export const NOTES = {
   timeouts: t('保存后立即生效，不用重启；超时按上游失败处理（计入请求日志的「错误」列，并按「请求重试」的设置决定是否重试）。'),
-  queue: t('等待期间请求日志的状态列会显示「排队中」阶段，详情弹窗的「内部重试」里能逐次看到等待时长；等待用尽后返回 HTTP 503（不是 401/429：既不会刷新凭证，也不会把账号标成限额）。'),
+  accountQueue: t('账号并发满时按到达顺序放行；客户端取消或断开会自动移出队列。请求日志会实时显示当前排位与排队耗时；等待上限设为 0 时网关不主动超时，但仍受客户端与反向代理自身超时约束。'),
+  queue: t('仅对排队制上游（如 Qoder 免费模型）生效：等待期间请求日志显示「排队中」，等待用尽返回 HTTP 503（不会刷新凭证，也不会标记账号限额）。'),
   captchaPool: t('保存后状态读取立即生效。后台不会自动生成令牌；需要人机验证时，在账号的「套餐明细」中主动开始验证。模型请求免验证时无需保持界面打开。'),
   retry: t('保存后立即生效，不用重启；次数用尽仍失败时，错误原样返回给客户端。'),
   routing: t('保存后立即生效，不用重启：策略与粘性作用于**下一次**转发的选路，进行中的请求不受影响。'),
@@ -1022,7 +1085,7 @@ export const NOTES = {
   clineHeaders: t('值与默认值相同的行不占覆盖（存的是「改过的键」，不是全量配置）；值留空保存表示这个头不发送，删除改过的行表示回落默认值。改完立即生效，不用重启。'),
   cors: t('默认关闭。改动立即生效，不用重启；关闭期间的跨源请求会被预检拦下。'),
   quotaApi: t('默认关闭。改动立即生效，不用重启；需要浏览器跨域调用时仍需单独开启上方的网关跨域访问。'),
-  debug: t('开启后，新发生的请求会保存上游调试报文与下游正文，历史请求无法补录。上游调试报文只保留最近 500 条；两侧条数可在「数据 → 数据存储」查看。关闭开关不会删除已保存的报文，可在请求日志中选择「仅清空报文原文」一起清理。'),
+  debug: t('「仅错误」适合长期挂着排查插件和偶发故障，正常请求零原文落盘；「全部」保存全部上下游原文（最多保留最近 500 条）。切换或关闭不会删除已保存的报文，可在请求日志中「仅清空报文原文」一并清理。'),
   promptMode: t('替换 = 客户端 system / developer 消息全部删掉，换成网关的提示词；追加 = 保留客户端内容，只在开头 system 块之后多插一条。两者都只改发给上游的副本，客户端看到的响应不变。'),
   promptFile: t('UTF-8 文本文件路径，留空用内置默认提示词（通用编码助手提示词，不含任何会被上游拦截的模板句）。只在「替换 / 追加」模式下生效，透传模式不读它。'),
   promptText: t('在这里直接编辑提示词正文：保存后以这份文本为准（优先于上面的提示词文件），清空则回到文件 / 内置默认。改一个字不必再去编辑器里开文件。'),
@@ -1051,7 +1114,8 @@ export const STATES = {
   unitsOn: t('当前显示为「1.2亿 / 8400万」这类中文量级。'),
   unitsOff: t('当前显示为「1.20M / 8.4k / 1.2B」这类英文缩写。'),
   debugUnavailable: t('未能读取调试模式设置，请稍后重试'),
-  debugOn: t('正在保存上游原始报文：'),
+  debugOn: t('正在保存全部上游原始报文与下游正文：'),
+  debugErrorsOnly: t('仅记录真实错误尝试（正常成功请求不保存原文）：'),
   debugOff: t('未开启，转发时不保存任何原始报文。'),
   sanitizeUnavailable: t('未能读取关键词替换设置，请稍后重试'),
   sanitizeOn: t('正在按词表处理出站请求：替换或删除指定的文本与表头。'),

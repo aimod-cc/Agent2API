@@ -68,7 +68,7 @@ const CORS_METHODS: &str = "GET, POST, PUT, PATCH, OPTIONS, DELETE";
 /// `require_api_key` 判；且 `Allow-Origin: *` 下浏览器不会替跨源请求带 cookie，
 /// 凭证只能显式放进请求头 —— 这正是手机端要的形态。
 const CORS_HEADERS: &str =
-    "Content-Type, Authorization, x-api-key, x-goog-api-key, x-panel-token, x-panel-refresh, x-panel-auth-mode, x-agent2api-client, x-title, x-client-type, x-cerebras-3rd-party-integration";
+    "Content-Type, Authorization, x-api-key, x-goog-api-key, x-panel-token, x-panel-refresh, x-panel-auth-mode, x-panel-entry, x-agent2api-client, x-title, x-client-type, x-cerebras-3rd-party-integration";
 
 /// 组装完整路由（面板 + 网关**同端口**：默认形态与桌面壳）。
 ///
@@ -453,6 +453,10 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         .route(
             "/api/panel/ip-whitelist/clear",
             post(api::panel::panel_ip_whitelist_clear),
+        )
+        .route(
+            "/api/panel/safe-entry",
+            get(api::panel::panel_safe_entry_get).put(api::panel::panel_safe_entry_put),
         )
         // ── 整库备份 / 恢复（密码加密完整包，兼容旧 SQL 导入）──
         // 挂 protected：导出把全部凭证写进指定路径，导入整体替换数据库，
@@ -1231,6 +1235,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 不压会让远程打开面板等上几十秒（见 compression 模块头）。只挂管理面 ——
         // 网关面的 /v1/* 是 SSE 流，不能在这里压。
         .layer(middleware::from_fn(enforce_panel_ip_blacklist))
+        .layer(middleware::from_fn(enforce_panel_safe_entry))
         .layer(middleware::from_fn(enforce_panel_ip_whitelist))
         .layer(middleware::from_fn(super::compression::gzip))
         .layer(middleware::from_fn_with_state(state.clone(), panel_drain_guard))
@@ -1664,6 +1669,7 @@ pub(crate) fn is_high_risk_management_path(path: &str) -> bool {
             | "/api/panel/oauth/bind-url"
             | "/api/panel/ip-whitelist"
             | "/api/panel/ip-blacklist"
+            | "/api/panel/safe-entry"
     ) || path.starts_with("/api/panel/ip-whitelist/")
         || path.starts_with("/api/panel/ip-blacklist/")
 }
@@ -1976,6 +1982,130 @@ async fn enforce_gateway_ip_whitelist(request: Request, next: Next) -> Response 
     next.run(request).await
 }
 
+fn is_safe_entry_callback_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/health"
+            | "/api/panel/oauth/callback"
+            | "/api/session/login/wasm-callback"
+            | "/api/session/login/remote-callback"
+            | "/api/session/login/kuku/complete"
+            | "/api/session/login/orcaterm/complete"
+            | "/auth/callback"
+            | "/auth/callback-accio"
+            | "/oauth-callback"
+    ) || path.starts_with("/api/session/login/wasm-callback/")
+}
+
+fn safe_entry_not_found() -> Response {
+    let mut response = (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        "404 Not Found",
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    response
+}
+
+/// 面板路由的登录安全入口门禁（位于 IP 白名单之后、IP 黑名单与路由处理之前）。
+/// 启用后未通过安全入口且未持有有效会话/通行凭证的请求一律返回中性 404，不触发登录校验与日志刷屏。
+async fn enforce_panel_safe_entry(request: Request, next: Next) -> Response {
+    use crate::server::access::{self, safe_entry};
+
+    if !safe_entry::is_active() {
+        return next.run(request).await;
+    }
+
+    let path = request.uri().path();
+    let method = request.method();
+
+    if matches!(*method, Method::GET | Method::HEAD) {
+        if let Some((nav, set_cookie)) = safe_entry::match_entry_request(path) {
+            let logged_in = access::session_valid(request.headers());
+            let query = request.uri().query().unwrap_or("");
+            let query_next = query_param(query, "next");
+            let query_view = query_param(query, "view");
+            let wants_mobile = nav == safe_entry::EntryNavigation::Mobile
+                || query_next.as_deref() == Some("/m")
+                || query_view.as_deref() == Some("mobile");
+            let wants_desktop = query_next.as_deref() == Some("/")
+                || query_view.as_deref() == Some("desktop");
+            let location = if wants_mobile {
+                if logged_in { "/m" } else { "/login?next=%2Fm" }
+            } else if nav == safe_entry::EntryNavigation::Login {
+                if wants_desktop { "/login?next=%2F" } else { "/login" }
+            } else if logged_in {
+                "/"
+            } else if wants_desktop {
+                "/login?next=%2F"
+            } else {
+                "/login"
+            };
+            let mut response = (StatusCode::FOUND, [(header::LOCATION, location)]).into_response();
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+            );
+            if let Ok(cookie_val) = HeaderValue::from_str(&set_cookie) {
+                response.headers_mut().append(header::SET_COOKIE, cookie_val);
+            }
+            return response;
+        }
+    }
+
+    if is_safe_entry_callback_path(path)
+        || access::local_session_valid(request.headers())
+        || access::session_valid(request.headers())
+    {
+        return next.run(request).await;
+    }
+
+    if matches!(path, "/api/panel/refresh" | "/api/panel/logout")
+        && access::has_live_refresh(request.headers())
+    {
+        return next.run(request).await;
+    }
+
+    if !path.starts_with("/api/panel/")
+        && is_management_path(path)
+        && (!access::panel_auth_enabled() || crate::server::config::allow_api_key_management())
+        && api::model_access::authenticate(request.headers(), "").is_ok()
+    {
+        return next.run(request).await;
+    }
+
+    if safe_entry::has_valid_pass(
+        request.headers(),
+        request.uri().query(),
+        path == "/api/panel/turnstile",
+    ) {
+        return next.run(request).await;
+    }
+
+    safe_entry_not_found()
+}
+
+/// 面板路由的 IP 黑名单结构化 429 响应：供前端全屏封禁遮罩展示倒计时、原因与来源 IP。
+pub(crate) fn panel_ip_blocked_response(
+    blocked: &crate::server::access::ip_blacklist::BlockedInfo,
+    message: &str,
+) -> Response {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({
+            "success": false,
+            "code": "ip_blacklisted",
+            "error": message,
+            "blocked": crate::server::access::ip_blacklist::blocked_detail_json(blocked),
+        })),
+    )
+        .into_response()
+}
+
 /// 面板路由的 IP 黑名单拦截：仅作用于 `/api/*` 与 `/auth/login`、`/auth/logout`（不拦 `/auth/callback*`、
 /// 本机桌面壳会话、登录页探活/品牌与自带拦截通知的 `/api/panel/login`）。
 async fn enforce_panel_ip_blacklist(request: Request, next: Next) -> Response {
@@ -1995,9 +2125,22 @@ async fn enforce_panel_ip_blacklist(request: Request, next: Next) -> Response {
             let client_ip =
                 crate::server::trusted_proxies::resolve_client_ip(*addr, request.headers());
             if let Some(blocked) = crate::server::access::ip_blacklist::check_blocked(client_ip, false) {
-                let message = crate::server::access::ip_blacklist::format_blocked_message(&blocked);
-                logging::log("[Security]", &format!("🚫 已拦截黑名单 IP 访问管理接口：{client_ip} {path}"));
-                return errors::management_error(429, &message);
+                // 规则 2：自动防爆破触发的封禁不反锁已正常登录的管理员会话（含持有有效续期凭证的刷新/退出）；
+                // 未登录访客与管理员手动封禁的 IP 仍立即拦截。
+                let exempt_authenticated_admin =
+                    blocked.source == crate::server::access::ip_blacklist::IpBanSource::Auto
+                        && (crate::server::access::session_valid(request.headers())
+                            || (matches!(path, "/api/panel/refresh" | "/api/panel/logout")
+                                && crate::server::access::has_live_refresh(request.headers())));
+                if !exempt_authenticated_admin {
+                    let message =
+                        crate::server::access::ip_blacklist::format_blocked_message(&blocked);
+                    logging::log(
+                        "[Security]",
+                        &format!("🚫 已拦截黑名单 IP 访问管理接口：{client_ip} {path}"),
+                    );
+                    return panel_ip_blocked_response(&blocked, &message);
+                }
             }
         }
     }
@@ -3217,6 +3360,363 @@ mod body_limit_tests {
                     lo_req.extensions_mut()
                         .insert(ConnectInfo("127.0.0.1:50007".parse::<SocketAddr>().unwrap()));
                     assert_eq!(gateway.oneshot(lo_req).await.unwrap().status(), StatusCode::OK);
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn ip_blacklist_middleware_respects_gateway_isolation_and_authenticated_admin_exemption() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::ip_blacklist_middleware_respects_gateway_isolation_and_authenticated_admin_exemption"
+            ),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    use axum::extract::ConnectInfo;
+                    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+                    let (state, _dir) = test_state();
+                    let (db, _db_guard) =
+                        crate::server::db::test_temp::TempDb::open("ip-blacklist-middleware");
+                    crate::server::config::init(Some(db.clone()));
+                    crate::server::access::attach_db(Some(db));
+                    let panel = panel_router(state.clone());
+                    let gateway = gateway_router(state);
+
+                    let hash = bcrypt::hash("StrongPass!2026", 4).unwrap();
+                    crate::server::access::setup_admin("admin", &hash).unwrap();
+                    let session = crate::server::access::IssuedSession::new_session();
+
+                    crate::server::access::ip_blacklist::clear_all();
+                    crate::server::access::ip_blacklist::update_settings(&json!({
+                        "enabled": true,
+                        "maxFailures": 1,
+                        "banMinutes": 5,
+                        "progressive": false,
+                        "scope": "all",
+                        "exemptLoopback": true,
+                        "gatewayAuthEnabled": true,
+                        "gatewayMaxFailures": 3,
+                        "gatewayWindowSeconds": 120,
+                        "gatewayBanMinutes": 15
+                    }))
+                    .unwrap();
+
+                    // 规则 1：网关 401 爆破触发自动封禁 -> 仅拦截网关面，不连坐管理面板
+                    let gw_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 61));
+                    let gw_peer: SocketAddr = SocketAddr::new(gw_ip, 51001);
+                    for _ in 0..3 {
+                        crate::server::access::ip_blacklist::record_gateway_auth_failure(gw_ip);
+                    }
+
+                    let mut gw_blocked_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/v1/models")
+                        .body(Body::empty())
+                        .unwrap();
+                    gw_blocked_req.extensions_mut().insert(ConnectInfo(gw_peer));
+                    let gw_blocked_resp = gateway.clone().oneshot(gw_blocked_req).await.unwrap();
+                    assert_eq!(gw_blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+                    let mut panel_allowed_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/config")
+                        .header("x-panel-token", &session.access_token)
+                        .body(Body::empty())
+                        .unwrap();
+                    panel_allowed_req.extensions_mut().insert(ConnectInfo(gw_peer));
+                    assert_eq!(
+                        panel.clone().oneshot(panel_allowed_req).await.unwrap().status(),
+                        StatusCode::OK
+                    );
+
+                    // 规则 2：面板登录自动封禁 -> 拦截未登录访客（含结构化 blocked 详情），但不反锁已登录管理员
+                    let bridge_ip = IpAddr::V4(Ipv4Addr::new(172, 17, 0, 1));
+                    let bridge_peer: SocketAddr = SocketAddr::new(bridge_ip, 51002);
+                    crate::server::access::ip_blacklist::record_login_failure(bridge_ip);
+
+                    let mut anon_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/session")
+                        .body(Body::empty())
+                        .unwrap();
+                    anon_req.extensions_mut().insert(ConnectInfo(bridge_peer));
+                    let anon_resp = panel.clone().oneshot(anon_req).await.unwrap();
+                    assert_eq!(anon_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+                    let anon_body = json_body(anon_resp).await;
+                    assert_eq!(anon_body["code"], "ip_blacklisted");
+                    assert_eq!(anon_body["blocked"]["ip"], "172.17.0.1");
+                    assert_eq!(anon_body["blocked"]["source"], "auto");
+                    assert_eq!(anon_body["blocked"]["permanent"], false);
+                    assert_eq!(anon_body["blocked"]["isPrivateIp"], true);
+
+                    let mut authed_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/config")
+                        .header("x-panel-token", &session.access_token)
+                        .body(Body::empty())
+                        .unwrap();
+                    authed_req.extensions_mut().insert(ConnectInfo(bridge_peer));
+                    assert_eq!(
+                        panel.clone().oneshot(authed_req).await.unwrap().status(),
+                        StatusCode::OK
+                    );
+
+                    // 已登录管理员访问 /api/panel/refresh（仅持有效 refresh 令牌）也放行
+                    let mut refresh_req = Request::builder()
+                        .method(Method::POST)
+                        .uri("/api/panel/refresh?auth-mode=body")
+                        .header("x-panel-refresh", &session.refresh_token)
+                        .body(Body::empty())
+                        .unwrap();
+                    refresh_req.extensions_mut().insert(ConnectInfo(bridge_peer));
+                    assert_eq!(
+                        panel.clone().oneshot(refresh_req).await.unwrap().status(),
+                        StatusCode::OK
+                    );
+
+                    // 手动封禁：即便持有已登录管理员会话，也必须立即拦截并返回结构化 429
+                    let manual_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77));
+                    let manual_peer: SocketAddr = SocketAddr::new(manual_ip, 51003);
+                    crate::server::access::ip_blacklist::ban_ip(
+                        "198.51.100.77",
+                        None,
+                        Some("手动拉黑测试"),
+                        None,
+                    )
+                    .unwrap();
+
+                    let session2 = crate::server::access::IssuedSession::new_session();
+                    let mut manual_req = Request::builder()
+                        .method(Method::GET)
+                        .uri("/api/config")
+                        .header("x-panel-token", &session2.access_token)
+                        .body(Body::empty())
+                        .unwrap();
+                    manual_req.extensions_mut().insert(ConnectInfo(manual_peer));
+                    let manual_resp = panel.oneshot(manual_req).await.unwrap();
+                    assert_eq!(manual_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+                    let manual_body = json_body(manual_resp).await;
+                    assert_eq!(manual_body["code"], "ip_blacklisted");
+                    assert_eq!(manual_body["blocked"]["source"], "manual");
+                    assert_eq!(manual_body["blocked"]["permanent"], true);
+                    assert_eq!(manual_body["blocked"]["reason"], "手动拉黑测试");
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn safe_entry_middleware_gates_panel_and_preserves_gateway_and_pass_flows() {
+        crate::test_support::isolated(
+            concat!(module_path!(), "::safe_entry_middleware_gates_panel_and_preserves_gateway_and_pass_flows"),
+            || {
+                crate::test_support::runtime().block_on(async {
+                    let (mut state, directory) = test_state();
+                    std::fs::write(directory.path().join("index.html"), "<html>panel</html>").unwrap();
+                    std::fs::write(directory.path().join("login.html"), "<html>login</html>").unwrap();
+                    std::fs::write(directory.path().join("m.html"), "<html>mobile</html>").unwrap();
+                    state.set_ui_dir(directory.path().to_path_buf());
+                    let combined = router(state.clone());
+
+                    crate::server::access::safe_entry::reset_for_tests(None, false);
+                    crate::server::access::safe_entry::update(&json!({
+                        "enabled": true,
+                        "path": "secret-gate-99"
+                    }))
+                    .unwrap();
+
+                    // 1. 网关 API（/v1/models）与 /health 不受安全入口影响
+                    let health_resp = combined
+                        .clone()
+                        .oneshot(Request::builder().method(Method::GET).uri("/health").body(Body::empty()).unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(health_resp.status(), StatusCode::OK);
+
+                    let models_resp = combined
+                        .clone()
+                        .oneshot(Request::builder().method(Method::GET).uri("/v1/models").body(Body::empty()).unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(models_resp.status(), StatusCode::OK);
+
+                    // 2. 无安全入口凭证直接访问管理页面与登录边界接口 -> 中性 404
+                    for (method, uri) in [
+                        (Method::GET, "/"),
+                        (Method::GET, "/login"),
+                        (Method::GET, "/m"),
+                        (Method::GET, "/api/panel/status"),
+                        (Method::POST, "/api/panel/login"),
+                        (Method::GET, "/api/panel/captcha"),
+                        (Method::GET, "/api/panel/turnstile"),
+                        (Method::GET, "/api/panel/oauth/start?provider=github"),
+                    ] {
+                        let resp = combined
+                            .clone()
+                            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+                            .await
+                            .unwrap();
+                        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri} 应返回 404");
+                        let text = String::from_utf8(
+                            axum::body::to_bytes(resp.into_body(), 4096).await.unwrap().to_vec(),
+                        )
+                        .unwrap();
+                        assert_eq!(text, "404 Not Found");
+                    }
+
+                    // 3. 访问正确安全入口 -> 302 到 /login 并下发 HttpOnly 通行 Cookie
+                    let entry_resp = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/secret-gate-99")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(entry_resp.status(), StatusCode::FOUND);
+                    assert_eq!(
+                        entry_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                        Some("/login")
+                    );
+                    let set_cookie = entry_resp
+                        .headers()
+                        .get(header::SET_COOKIE)
+                        .and_then(|v| v.to_str().ok())
+                        .expect("应下发安全入口通行 Cookie")
+                        .to_string();
+                    let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
+
+                    // 访问 /<entry>/m -> 302 到 /login?next=%2Fm
+                    let mobile_entry_resp = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/secret-gate-99/m")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(mobile_entry_resp.status(), StatusCode::FOUND);
+                    assert_eq!(
+                        mobile_entry_resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()),
+                        Some("/login?next=%2Fm")
+                    );
+
+                    // 4. 携带通行 Cookie 可正常访问登录页与 /api/panel/status
+                    let login_ok = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/login")
+                                .header("cookie", &cookie_pair)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(login_ok.status(), StatusCode::OK);
+
+                    let status_ok = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/status")
+                                .header("cookie", &cookie_pair)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(status_ok.status(), StatusCode::OK);
+
+                    // 5. 携带 x-panel-entry 请求头（桌面远端/手机端）可访问 /api/panel/status
+                    let header_ok = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/status")
+                                .header("x-panel-entry", "secret-gate-99")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(header_ok.status(), StatusCode::OK);
+
+                    // 6. Turnstile iframe 携带 ?entry= 放行（普通接口不接受 ?entry=）
+                    let turnstile_ok = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/turnstile?entry=secret-gate-99")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_ne!(turnstile_ok.status(), StatusCode::NOT_FOUND);
+
+                    let status_query_denied = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/status?entry=secret-gate-99")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(status_query_denied.status(), StatusCode::NOT_FOUND);
+
+                    // 7. OAuth 回调路径放行（自身受一次性 state 保护）
+                    let oauth_cb = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/oauth/callback")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_ne!(oauth_cb.status(), StatusCode::NOT_FOUND);
+
+                    // 8. 更换安全入口后，旧 Cookie 立刻失效
+                    crate::server::access::safe_entry::update(&json!({
+                        "enabled": true,
+                        "path": "rotated-gate-88"
+                    }))
+                    .unwrap();
+                    let stale_cookie_resp = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/panel/status")
+                                .header("cookie", &cookie_pair)
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(stale_cookie_resp.status(), StatusCode::NOT_FOUND);
+
+                    // 清理全局静态状态
+                    crate::server::access::safe_entry::reset_for_tests(None, false);
                 });
             },
         );

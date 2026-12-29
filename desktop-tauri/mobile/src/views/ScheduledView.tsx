@@ -4,8 +4,6 @@ import {
   createTaskJob,
   deleteTaskJob,
   fetchTaskJobRuns,
-  fetchTaskJobs,
-  fetchTaskPlugins,
   patchTaskJob,
   runTaskJobNow,
   stopTaskJob,
@@ -15,6 +13,12 @@ import {
   updateTaskPluginNotifyPermission,
 } from '../core/api-task-plugins'
 import { locale, t } from '../core/i18n'
+import {
+  getCachedScheduled,
+  isScheduledCacheFresh,
+  loadCachedScheduled,
+  subscribePageCache,
+} from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
@@ -111,12 +115,12 @@ function makeDraftFromJob(job: TaskJob, plugin?: TaskPlugin): MobileJobDraft {
   }
 }
 
-export function ScheduledView() {
-  const { server, revision, navTabs } = useStore()
-  const [plugins, setPlugins] = useState<TaskPlugin[]>([])
-  const [jobs, setJobs] = useState<TaskJob[]>([])
-  const [proxies, setProxies] = useState<TaskProxyOption[]>([])
-  const [loading, setLoading] = useState(true)
+export function ScheduledView({ active = true }: { active?: boolean }) {
+  const { server, refreshSeq, navTabs } = useStore()
+  const [plugins, setPlugins] = useState<TaskPlugin[]>(() => getCachedScheduled()?.plugins ?? [])
+  const [jobs, setJobs] = useState<TaskJob[]>(() => getCachedScheduled()?.jobs ?? [])
+  const [proxies, setProxies] = useState<TaskProxyOption[]>(() => getCachedScheduled()?.proxies ?? [])
+  const [loading, setLoading] = useState(() => !getCachedScheduled() && Boolean(server?.base))
   const [keyword, setKeyword] = useState('')
   const [busyJobId, setBusyJobId] = useState('')
 
@@ -133,41 +137,62 @@ export function ScheduledView() {
   // 选择器
   const [pickerKind, setPickerKind] = useState<'plugin' | 'cron' | 'timezone' | 'proxy' | null>(null)
 
-  const loadData = useCallback(async (signal?: AbortSignal) => {
+  useEffect(() => {
+    return subscribePageCache(() => {
+      const cached = getCachedScheduled()
+      if (cached) {
+        setPlugins(cached.plugins)
+        setJobs(cached.jobs)
+        setProxies(cached.proxies)
+      }
+    })
+  }, [])
+
+  const loadData = useCallback(async (force = false) => {
     const id = serverIdentity()
-    if (!server?.base) return
+    if (!server?.base) {
+      setLoading(false)
+      return
+    }
+    const cached = getCachedScheduled()
+    if (cached) {
+      setPlugins(cached.plugins)
+      setJobs(cached.jobs)
+      setProxies(cached.proxies)
+    }
+    if (!force && isScheduledCacheFresh()) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     try {
-      const [pluginsRes, jobsRes] = await Promise.all([
-        fetchTaskPlugins(signal),
-        fetchTaskJobs(signal),
-      ])
+      const bundle = await loadCachedScheduled({ force })
       if (serverIdentity() !== id) return
-      setPlugins(pluginsRes.plugins || [])
-      setJobs(jobsRes.jobs || [])
-      setProxies(jobsRes.proxies || [])
+      setPlugins(bundle.plugins)
+      setJobs(bundle.jobs)
+      setProxies(bundle.proxies)
     } catch (err) {
-      if (!signal?.aborted) {
+      if (serverIdentity() === id) {
         store.toast(err instanceof Error ? err.message : t('加载定时任务失败'), 'danger')
       }
     } finally {
-      if (!signal?.aborted) setLoading(false)
+      if (serverIdentity() === id) setLoading(false)
     }
   }, [server?.base])
 
   useEffect(() => {
-    const ac = new AbortController()
-    void loadData(ac.signal)
-    return () => ac.abort()
-  }, [loadData, revision])
+    if (!active || !server?.base) return
+    void loadData(false)
+  }, [active, loadData, refreshSeq, server?.base])
 
   const hasRunning = jobs.some(job => job.lastStatus === 'running')
   useEffect(() => {
-    if (!hasRunning) return
+    if (!active || !hasRunning) return
     const timer = window.setInterval(() => {
-      if (!document.hidden) void loadData()
+      if (!document.hidden) void loadData(true)
     }, 2000)
     return () => window.clearInterval(timer)
-  }, [hasRunning, loadData])
+  }, [active, hasRunning, loadData])
 
   const pluginMap = useMemo(() => new Map(plugins.map(item => [item.id, item])), [plugins])
   const enabledPlugins = useMemo(() => plugins.filter(item => item.enabled), [plugins])
@@ -239,7 +264,7 @@ export function ScheduledView() {
       await persistDraft(draft)
       store.toast(draft.id ? t('任务配置已保存') : t('已创建定时任务'), 'success')
       setDraft(null)
-      await loadData()
+      await loadData(true)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('保存失败'), 'danger')
     } finally {
@@ -257,7 +282,7 @@ export function ScheduledView() {
         const created = await persistDraft(current)
         current = makeDraftFromJob(created, pluginMap.get(created.pluginId))
         setDraft(current)
-        void loadData()
+        void loadData(true)
       }
       const res = await triggerTaskJobAction(current.id!, action.id, current.values)
       setActionOutcome(res.outcome)
@@ -271,7 +296,7 @@ export function ScheduledView() {
           savedSecrets: res.job?.savedSecrets ?? prev.savedSecrets,
         }
       })
-      void loadData()
+      void loadData(true)
       void loadRuns(current.id!)
     } catch (err) {
       setActionOutcome({
@@ -289,7 +314,7 @@ export function ScheduledView() {
     setBusyJobId(job.id)
     try {
       await patchTaskJob(job.id, { enabled: next })
-      await loadData()
+      await loadData(true)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('切换状态失败'), 'danger')
     } finally {
@@ -310,10 +335,10 @@ export function ScheduledView() {
           res.outcome.success ? 'success' : 'danger',
         )
       }
-      await loadData()
+      await loadData(true)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('操作失败'), 'danger')
-      await loadData()
+      await loadData(true)
     } finally {
       setBusyJobId('')
     }
@@ -326,7 +351,7 @@ export function ScheduledView() {
       await deleteTaskJob(draft.id)
       store.toast(t('已删除定时任务'), 'success')
       setDraft(null)
-      await loadData()
+      await loadData(true)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('删除失败'), 'danger')
     } finally {
@@ -337,7 +362,7 @@ export function ScheduledView() {
   const handleToggleNotify = async (plugin: TaskPlugin, allowed: boolean) => {
     try {
       await updateTaskPluginNotifyPermission(plugin.id, allowed)
-      await loadData()
+      await loadData(true)
       store.toast(allowed ? t('已允许该插件发送系统通知') : t('已禁止该插件发送系统通知'), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('更新权限失败'), 'danger')
@@ -347,7 +372,7 @@ export function ScheduledView() {
   const handleToggleCaptcha = async (plugin: TaskPlugin, allowed: boolean) => {
     try {
       await updateTaskPluginCaptchaPermission(plugin.id, allowed)
-      await loadData()
+      await loadData(true)
       store.toast(allowed ? t('已开启人机验证权限') : t('已关闭人机验证权限'), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('更新权限失败'), 'danger')
@@ -394,7 +419,13 @@ export function ScheduledView() {
       onBack={isSubPage ? () => store.returnFromSubPage() : undefined}
       actions={
         <>
-          <TonalIconButton icon='refresh' title={t('刷新')} onClick={() => void loadData()} />
+          <TonalIconButton
+            icon='refresh'
+            title={t('刷新')}
+            disabled={loading}
+            spinning={loading}
+            onClick={() => void loadData(true)}
+          />
           <TonalIconButton icon='plus' primary label={t('新建')} onClick={openCreate} />
         </>
       }
@@ -404,7 +435,7 @@ export function ScheduledView() {
         ) : undefined
       }
     >
-      {loading ? (
+      {loading && jobs.length === 0 && plugins.length === 0 ? (
         <CommonCard>
           <div style={{ textAlign: 'center', padding: '18px 0', fontSize: 13, color: 'var(--fc-text-secondary)' }}>
             {t('正在加载定时任务…')}

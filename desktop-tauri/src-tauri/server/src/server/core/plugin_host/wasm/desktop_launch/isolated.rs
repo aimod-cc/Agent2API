@@ -122,15 +122,19 @@ pub fn profile_for(provider: &str, client: &str, account: &str) -> Result<Isolat
 
 /// 从进程命令行中提取 `--user-data-dir` 指向的路径。
 pub fn extract_user_data_dir(cmd: &[OsString]) -> Option<PathBuf> {
+    const PREFIX: &str = "--user-data-dir=";
     let mut iter = cmd.iter().skip(1);
     while let Some(raw) = iter.next() {
         let arg = raw.to_string_lossy();
-        let value = if let Some(rest) = arg.strip_prefix("--user-data-dir=") {
+        let value = if let Some(rest) = arg.strip_prefix(PREFIX) {
             Some(rest.to_string())
         } else if arg.eq_ignore_ascii_case("--user-data-dir") {
             iter.next().map(|next| next.to_string_lossy().into_owned())
-        } else if arg.len() > 16 && arg[..16].eq_ignore_ascii_case("--user-data-dir=") {
-            Some(arg[16..].to_string())
+        } else if arg
+            .get(..PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+        {
+            arg.get(PREFIX.len()..).map(str::to_string)
         } else {
             None
         };
@@ -573,6 +577,35 @@ mod tests {
 
         let none = vec![OsString::from("Antigravity.exe"), OsString::from("--foo")];
         assert_eq!(extract_user_data_dir(&none), None);
+
+        // 回归用例（#1160）：参数第 16 字节落在中文多字节字符内部时不得 panic，
+        // 且混合大小写前缀与中文路径应正常解析。
+        let cn_at_15_18 = r"D:\工作目录池\app.exe";
+        assert!(!cn_at_15_18.is_char_boundary(16));
+        let cn_at_14_17 = r"C:\a\工作目池\demo";
+        assert!(!cn_at_14_17.is_char_boundary(16));
+        let multibyte_at_16 = vec![
+            OsString::from("other.exe"),
+            OsString::from(cn_at_15_18),
+            OsString::from(cn_at_14_17),
+        ];
+        assert_eq!(extract_user_data_dir(&multibyte_at_16), None);
+
+        let mixed_case_cn = vec![
+            OsString::from("Antigravity.exe"),
+            OsString::from(cn_at_15_18),
+            OsString::from(r#"--User-Data-Dir="C:\用户数据\池\user-data""#),
+        ];
+        assert_eq!(
+            extract_user_data_dir(&mixed_case_cn),
+            Some(PathBuf::from(r"C:\用户数据\池\user-data"))
+        );
+
+        let empty_value = vec![
+            OsString::from("Antigravity.exe"),
+            OsString::from("--USER-DATA-DIR="),
+        ];
+        assert_eq!(extract_user_data_dir(&empty_value), None);
     }
 
     #[test]

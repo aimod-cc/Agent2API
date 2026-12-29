@@ -80,12 +80,8 @@ pub struct RuntimeConfig {
     pub(super) request_stats_dir: Option<String>,
     /// 调试模式原始报文的保存目录（原始配置值；None = 未设置）
     pub(super) debug_dir: Option<String>,
-    /// 调试模式开关（设置页「通用 → 调试模式」）。
-    ///
-    /// 与保留期同一理由：转发层**每次发送前**都要判一次（改完开关下一个请求
-    /// 就生效，不重启进程），从 `Value` 里翻一次要处理类型判定，解析一次存下来
-    /// 最省事 —— 这条判定在转发热路径上。
-    pub(super) debug_mode: bool,
+    /// 调试模式档位（关闭 / 仅错误 / 全部）。
+    pub(super) debug_mode: DebugMode,
     /// 规则在配置读取 / 保存时编译，请求间共享，同一次转发使用完整快照。
     pub(super) sanitize: SanitizeSettings,
     pub(super) privacy: privacy_config::PrivacyConfigSnapshot,
@@ -221,8 +217,13 @@ impl RuntimeConfig {
         self.last_request_model.as_deref()
     }
 
-    /// 调试模式是否开启（转发层每次发送前判一次，见字段说明）
+    /// 调试模式是否开启（`errors_only` 或 `all` 均返回 true，兼容旧布尔口径）
     pub fn debug_mode(&self) -> bool {
+        self.debug_mode.is_enabled()
+    }
+
+    /// 当前调试模式三档（关闭 / 仅错误 / 全部）
+    pub fn debug_mode_level(&self) -> DebugMode {
         self.debug_mode
     }
 

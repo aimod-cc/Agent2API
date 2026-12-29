@@ -42,7 +42,7 @@ pub(super) async fn bootstrap_snapshot() -> Value {
         .unwrap_or_else(|_| debug_switch_json())
 }
 
-/// PUT /api/debug —— body `{debugMode: true|false}`
+/// PUT /api/debug —— body `{mode: "off"|"errors_only"|"all"}` 或 `{debugMode: true|false|"off"|"errors_only"|"all"}`
 ///
 /// 只持久化单个 `debugMode` 键并切到阻塞线程池执行；切换开关不再顺带扫调试报文表。
 pub async fn put_debug(State(_state): State<ServerState>, body: Bytes) -> Response {
@@ -53,25 +53,26 @@ pub async fn put_debug(State(_state): State<ServerState>, body: Bytes) -> Respon
     let Some(object) = payload.as_object() else {
         return errors::management_error(400, "请求体必须是 JSON 对象");
     };
-    let Some(value) = object.get(config::KEY_DEBUG_MODE) else {
-        return errors::management_error(400, format!("缺少 {}", config::KEY_DEBUG_MODE));
+    let raw_mode = object.get("mode").or_else(|| object.get(config::KEY_DEBUG_MODE));
+    let Some(value) = raw_mode else {
+        return errors::management_error(400, format!("缺少 mode 或 {}", config::KEY_DEBUG_MODE));
     };
-    let Some(enabled) = value.as_bool() else {
+    let Some(mode) = config::DebugMode::from_json(value) else {
         return errors::management_error(
             400,
-            format!("{} 必须是 true 或 false", config::KEY_DEBUG_MODE),
+            format!("mode / {} 必须是 off、errors_only、all 或布尔值", config::KEY_DEBUG_MODE),
         );
     };
     let payload = tokio::task::spawn_blocking(move || {
-        if !config::set_debug_mode(enabled) {
+        if !config::set_debug_mode_level(mode) {
             logging::log("[Config]", "⚠️  调试模式设置写入失败，本次运行内仍生效");
         }
         logging::log(
             "[Config]",
-            if enabled {
-                "调试模式已开启：转发时会把上游原始报文（凭据类头已脱敏）保存到本地"
-            } else {
-                "调试模式已关闭"
+            match mode {
+                config::DebugMode::All => "调试模式已设为「全部」：转发时会把上游原始报文（凭据类头已脱敏）与下游正文保存到本地",
+                config::DebugMode::ErrorsOnly => "调试模式已设为「仅错误」：正常请求不保存原文，仅在出现真实错误尝试时保留脱敏后的原始请求与响应",
+                config::DebugMode::Off => "调试模式已关闭",
             },
         );
         debug_switch_json()
@@ -83,8 +84,8 @@ pub async fn put_debug(State(_state): State<ServerState>, body: Bytes) -> Respon
 
 /// GET /api/debug/traffic?id=... —— 一条请求的原始报文
 ///
-/// 找不到（开关没开过 / 已超出保留条数 / id 为空）时给 404：前端据此显示
-/// 「该请求没有保存原始报文」而不是空面板。
+/// 找不到（开关没开过 / 仅错误模式下未触发真实错误 / 已超出保留条数 / id 为空）时给 404：
+/// 前端据此显示对应说明而不是空面板。
 pub async fn get_traffic(State(_state): State<ServerState>, Query(params): Query<Params>) -> Response {
     let id = params.id.trim();
     if id.is_empty() {
@@ -94,7 +95,7 @@ pub async fn get_traffic(State(_state): State<ServerState>, Query(params): Query
         Some(entry) => ok_json(debug_traffic::detail_payload(&entry)),
         None => errors::management_error(
             404,
-            "该请求没有保存原始报文（调试模式当时未开启，或记录已超出保留条数）",
+            "该请求没有保存原始报文（调试模式未开启、仅错误模式下未触发真实错误，或记录已超出保留条数）",
         ),
     }
 }
@@ -112,15 +113,19 @@ pub struct Params {
 }
 
 fn debug_switch_json() -> Value {
+    let mode = config::debug_mode_level();
     json!({
-        config::KEY_DEBUG_MODE: config::current().debug_mode(),
+        config::KEY_DEBUG_MODE: mode.is_enabled(),
+        "mode": mode.as_str(),
     })
 }
 
 /// 开关状态 + 存储概况（仅全量 GET 与设置首屏快照使用）
 fn debug_json() -> Value {
+    let mode = config::debug_mode_level();
     json!({
-        config::KEY_DEBUG_MODE: config::current().debug_mode(),
+        config::KEY_DEBUG_MODE: mode.is_enabled(),
+        "mode": mode.as_str(),
         "count": debug_traffic::count(),
         "limit": debug_traffic::MAX_ENTRIES,
     })

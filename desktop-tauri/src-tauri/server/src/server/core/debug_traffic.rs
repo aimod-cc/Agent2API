@@ -53,16 +53,23 @@
 //! 里用的就是它，这条纪律现在更要紧：库是共享的，而死锁会带走整个进程）。
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::server::config::DebugMode;
 use crate::server::db::Db;
 use crate::server::logging;
 
+pub mod classify;
 mod sql;
 mod redact;
+
+#[cfg(test)]
+mod tests;
+
+pub use classify::{AttemptErrorInput, ErrorAttemptEntry, ErrorCaptureCategory};
 
 /// 表里保留的最大条数。超过后**精确删到上限**（每次只删超出那几条）。
 ///
@@ -259,6 +266,16 @@ pub struct TrafficEntry {
     /// 历史记录的截断标记；新采集的正文不截断。
     #[serde(default)]
     pub truncated: bool,
+    /// 采集模式：`all`（全部）或 `errors_only`（仅错误）
+    #[serde(rename = "captureMode", default = "default_capture_mode")]
+    pub capture_mode: String,
+    /// 单次请求内捕获并去重的真实错误尝试列表（按首次出现顺序）
+    #[serde(rename = "errorAttempts", default, skip_serializing_if = "Vec::is_empty")]
+    pub error_attempts: Vec<ErrorAttemptEntry>,
+}
+
+fn default_capture_mode() -> String {
+    "all".to_string()
 }
 
 pub(crate) fn redact_url(raw: &str) -> String { redact::url(raw) }
@@ -290,9 +307,15 @@ pub fn redact_headers<'a>(headers: impl IntoIterator<Item = (&'a str, &'a str)>)
 pub fn detail_payload(entry: &TrafficEntry) -> Value {
     let mut entry = entry.clone();
     redact::entry(&mut entry);
+    let capture_mode = if entry.capture_mode.trim().is_empty() {
+        "all"
+    } else {
+        entry.capture_mode.as_str()
+    };
     json!({
         "id": entry.id,
         "ts": entry.ts,
+        "captureMode": capture_mode,
         "url": entry.url,
         "provider": entry.provider,
         "requestHeaders": entry.request_headers,
@@ -301,61 +324,148 @@ pub fn detail_payload(entry: &TrafficEntry) -> Value {
         "responseHeaders": entry.response_headers,
         "responseBody": entry.response_body,
         "truncated": entry.truncated,
+        "errorAttempts": entry.error_attempts,
     })
 }
 
 // ─── 采集器（转发层用）────────────────────────────────────────
 
-/// 一次转发的原始报文采集器。
-///
-/// ── 生命周期 ────────────────────────────────────────────────
-/// 请求侧在**即将发送前**创建（此时 URL / 头 / 体都已定稿），响应侧在收到
-/// 响应头时补上状态码与头，响应体随字节流累积，最后在**流结束或 drop 时**
-/// 落库（[`Drop`]）。用 Drop 而不是「结束时显式调用」的理由与
-/// `RecordingStream` 相同：客户端断开、上游断流、请求被取消三条路径都不会
-/// 走到「正常结束」，只靠显式调用会丢掉那些最需要看的失败现场。
-///
-/// ── 为什么共享 `Arc` ────────────────────────────────────────
-/// 流式路径里采集器要跟着 `ForwardStream` 走（它可能在 handler 返回后才被
-/// axum 拉取完），非流式路径里跟着聚合函数走。两条路径都持有同一个
-/// `Arc<TrafficCapture>`，谁最后 drop 谁落库。
+/// 一次转发的原始报文采集器（支持 `All` 与 `ErrorsOnly` 两档模式，以及同请求多尝试真实错误捕获与去重）。
 pub struct TrafficCapture {
     state: std::sync::Mutex<CaptureState>,
 }
 
 struct CaptureState {
+    mode: DebugMode,
     entry: TrafficEntry,
-    /// 响应体累积（落库时移到 entry.response_body）
+    /// 响应体累积（落库或归档错误尝试时解码为字符串）
     body: Vec<u8>,
-    /// 是否真的发过上游请求（`reset_request` 置位）。
-    ///
-    /// 未置位 = 请求在到达转发层之前就失败了（没有可用账号、模型不存在…），
-    /// 那种情况**不落库**：报文里除了 id 与时刻什么都没有，留着只会让
-    /// 「详情」列表混进一堆空条目。
+    /// 当前尝试是否真的发过上游请求（`reset_request` 置位）
     sent: bool,
-    /// 已落库（保证只写一次）
-    done: bool,
+    /// 当前采集器是否有未落库的新状态
+    dirty: bool,
+    /// 当前尝试序号（每次 `reset_request` 自增，从 1 起）
+    attempt_seq: u32,
+    /// 当前尝试关联账号展示名（仅作排障元信息）
+    current_account: String,
+    /// 当前尝试是否已记入 `error_attempts`（避免同一尝试被多层错误出口重复计数）
+    current_attempt_recorded: bool,
+    /// 当前尝试是否已被主动取消（499 / 手动终止 / 并发淘汰）
+    current_attempt_cancelled: bool,
+    /// 当前尝试在流式阶段出现的错误信息
+    current_stream_error: Option<String>,
+    /// 本请求内按单次尝试捕获并去重的真实错误尝试
+    error_attempts: Vec<ErrorAttemptEntry>,
+    /// 并发分支模式下的父采集器：分支真实错误合并回父请求，分支自身不直接写库
+    parent: Option<Arc<TrafficCapture>>,
+    /// 是否是并发子分支（胜出前不直接写库）
+    branch_only: bool,
 }
 
 impl TrafficCapture {
-    /// 请求侧：转发开始时创建，只带 id（URL / 头 / 体等真正发送时由
-    /// [`Self::reset_request`] 填上 —— 那时它们才定稿）。
+    /// 兼容既有入口：默认以 `DebugMode::All` 创建采集器。
     pub fn begin(id: &str) -> Self {
+        Self::begin_with_mode(id, DebugMode::All)
+    }
+
+    /// 按指定调试模式创建采集器（转发入口按请求快照一次模式，避免中途切换漂移）。
+    pub fn begin_with_mode(id: &str, mode: DebugMode) -> Self {
+        let mut entry = blank_entry(id, "", "", &[], &Value::Null);
+        entry.capture_mode = mode.as_str().to_string();
         Self {
             state: std::sync::Mutex::new(CaptureState {
-                entry: blank_entry(id, "", "", &[], &Value::Null),
+                mode,
+                entry,
                 body: Vec::new(),
                 sent: false,
-                done: false,
+                dirty: false,
+                attempt_seq: 0,
+                current_account: String::new(),
+                current_attempt_recorded: false,
+                current_attempt_cancelled: false,
+                current_stream_error: None,
+                error_attempts: Vec::new(),
+                parent: None,
+                branch_only: false,
             }),
         }
     }
 
-    /// 重置为一次新的尝试（同一条请求内的退避重试 / 401 刷新重试）。
+    /// 为并发请求的单个子分支创建独立缓冲采集器：
+    /// - 并发分支不共用响应缓冲，互不串包；
+    /// - 某分支出现真实错误时，通过 `record_attempt_error` 合并进父请求的去重错误列表；
+    /// - 被淘汰/取消的分支丢弃时不写库。
+    pub fn begin_branch(parent: Arc<TrafficCapture>) -> Self {
+        let (id, mode) = {
+            let guard = parent.lock();
+            (guard.entry.id.clone(), guard.mode)
+        };
+        let mut entry = blank_entry(&id, "", "", &[], &Value::Null);
+        entry.capture_mode = mode.as_str().to_string();
+        Self {
+            state: std::sync::Mutex::new(CaptureState {
+                mode,
+                entry,
+                body: Vec::new(),
+                sent: false,
+                dirty: false,
+                attempt_seq: 0,
+                current_account: String::new(),
+                current_attempt_recorded: false,
+                current_attempt_cancelled: false,
+                current_stream_error: None,
+                error_attempts: Vec::new(),
+                parent: Some(parent),
+                branch_only: true,
+            }),
+        }
+    }
+
+    /// 将胜出的并发子分支提升为主写入方，继承父请求已收集的其他分支真实错误尝试。
+    pub fn promote_parallel_winner(&self) {
+        let parent = {
+            let mut guard = self.lock();
+            guard.branch_only = false;
+            guard.parent.take()
+        };
+        let Some(parent) = parent else {
+            return;
+        };
+        let inherited = {
+            let mut p = parent.lock();
+            p.branch_only = true;
+            p.dirty = false;
+            std::mem::take(&mut p.error_attempts)
+        };
+        if !inherited.is_empty() {
+            let mut guard = self.lock();
+            for item in inherited {
+                merge_error_attempt_into(&mut guard.error_attempts, item);
+            }
+            guard.dirty = true;
+        }
+    }
+
+    /// 当前采集器的模式（`All` / `ErrorsOnly` / `Off`）。
+    pub fn mode(&self) -> DebugMode {
+        self.lock().mode
+    }
+
+    /// 记录当前尝试所属账号展示名（供错误尝试元数据标注）。
+    pub fn set_current_account(&self, account: &str) {
+        let mut guard = self.lock();
+        guard.current_account = account.trim().to_string();
+    }
+
+    /// 标记当前尝试已被取消（499 / 手动终止 / 并发淘汰），不按空流或错误捕获。
+    pub fn mark_cancelled(&self) {
+        let mut guard = self.lock();
+        guard.current_attempt_cancelled = true;
+    }
+
+    /// 重置为一次新的尝试（同一条请求内的退避重试 / 换号重试）。
     ///
-    /// **最后一次为准**（与 OmniProxy 的「重试覆盖为最后一次尝试」同口径）：
-    /// 重试时把上一轮的响应现场清掉，用户看到的是最终真正生效的那次往返，
-    /// 而不是「第一次失败 + 第二次成功」混在一起的两段 body。
+    /// 保留已捕获的 `error_attempts`；若上一轮 2xx 尝试在流阶段报错但尚未归档，先补做一次归档。
     pub fn reset_request(
         &self,
         url: &str,
@@ -364,17 +474,24 @@ impl TrafficCapture {
         body: &Value,
     ) {
         let mut guard = self.lock();
-        guard.entry = blank_entry(&guard.entry.id.clone(), url, provider, headers, body);
+        maybe_archive_pending_2xx_error(&mut guard);
+        let id = guard.entry.id.clone();
+        let mode = guard.mode;
+        guard.attempt_seq = guard.attempt_seq.saturating_add(1);
+        let mut next = blank_entry(&id, url, provider, headers, body);
+        next.capture_mode = mode.as_str().to_string();
+        guard.entry = next;
         guard.body.clear();
-        // 走到这里说明请求体已构造、即将发出 —— 这条报文有内容可落
         guard.sent = true;
-        // done 不重置：本条请求只写一行，重试不产生新条目
+        guard.current_attempt_recorded = false;
+        guard.current_attempt_cancelled = false;
+        guard.current_stream_error = None;
+        if mode.is_all() && !guard.branch_only {
+            guard.dirty = true;
+        }
     }
 
     /// 响应头到达时补上状态码与响应头（**必须在 consume response 之前调**）。
-    ///
-    /// 顺带清空已累积的响应体：重试场景下上一次尝试的 body 不该混进来
-    /// （见 [`Self::reset_request`] 的「最后一次为准」）。
     pub fn attach_response(&self, status: u16, headers: &reqwest::header::HeaderMap) {
         let mut guard = self.lock();
         guard.entry.status = Some(status);
@@ -388,8 +505,98 @@ impl TrafficCapture {
     pub fn push(&self, chunk: &[u8]) {
         let mut guard = self.lock();
         if redact::hide_response(&guard.entry) {
-            if guard.body.is_empty() && !chunk.is_empty() { guard.body.extend_from_slice(REDACTED.as_bytes()); }
-        } else { guard.body.extend_from_slice(chunk); }
+            if guard.body.is_empty() && !chunk.is_empty() {
+                guard.body.extend_from_slice(REDACTED.as_bytes());
+            }
+        } else {
+            guard.body.extend_from_slice(chunk);
+        }
+    }
+
+    /// 记录流式响应阶段发生的错误（供 `finish` / 下一次 `reset_request` 判定是否属于真实错误）。
+    pub fn note_stream_error(&self, message: &str) {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut guard = self.lock();
+        if classify::is_cancel_error(guard.entry.status, None, trimmed, None) {
+            guard.current_attempt_cancelled = true;
+            return;
+        }
+        if guard.current_stream_error.is_none() {
+            guard.current_stream_error = Some(trimmed.to_string());
+        }
+    }
+
+    /// 在单次尝试失败时评估并捕获真实错误原文（自动过滤 429 / 超时 / 499 / 临时 5xx，并按请求去重计数）。
+    pub fn record_attempt_error(&self, input: AttemptErrorInput<'_>) {
+        let (forwarded_to_parent, item_for_parent) = {
+            let mut guard = self.lock();
+            if input.cancelled {
+                guard.current_attempt_cancelled = true;
+                return;
+            }
+            if !guard.sent || guard.current_attempt_recorded || guard.current_attempt_cancelled {
+                return;
+            }
+            let response_body = decode_body_snapshot(&guard.body);
+            let category = classify::classify_attempt_error(
+                guard.entry.status,
+                guard.entry.response_headers.as_ref(),
+                response_body.as_deref(),
+                &input,
+            );
+            let Some(category) = category else {
+                return;
+            };
+            let account = input
+                .account
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| guard.current_account.clone());
+            let reason = input.reason.trim();
+            let reason = if reason.is_empty() {
+                format!("HTTP {}", guard.entry.status.unwrap_or(0))
+            } else {
+                reason.to_string()
+            };
+            let now = logging::now_ms();
+            let dedup = classify::dedup_key(category, &guard.entry.provider, guard.entry.status, &reason);
+            let attempt = ErrorAttemptEntry {
+                attempt: guard.attempt_seq.max(1),
+                ts: now,
+                last_ts: now,
+                occurrences: 1,
+                category: category.as_str().to_string(),
+                reason,
+                provider: guard.entry.provider.clone(),
+                account,
+                url: guard.entry.url.clone(),
+                request_headers: guard.entry.request_headers.clone(),
+                request_body: guard.entry.request_body.clone(),
+                status: guard.entry.status,
+                response_headers: guard.entry.response_headers.clone(),
+                response_body,
+                dedup_key: dedup,
+            };
+            guard.current_attempt_recorded = true;
+            if let Some(parent) = guard.parent.clone() {
+                (Some(parent), Some(attempt))
+            } else {
+                merge_error_attempt_into(&mut guard.error_attempts, attempt);
+                guard.dirty = true;
+                (None, None)
+            }
+        };
+        if let (Some(parent), Some(item)) = (forwarded_to_parent, item_for_parent) {
+            let mut p = parent.lock();
+            merge_error_attempt_into(&mut p.error_attempts, item);
+            if !p.branch_only {
+                p.dirty = true;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -397,30 +604,40 @@ impl TrafficCapture {
         String::from_utf8_lossy(&self.lock().body).into_owned()
     }
 
-    /// 落库（幂等：第二次调用什么都不做）。
-    ///
-    /// 没真发过请求（`sent` 为假）时直接丢弃：那种报文除了 id 什么都没有
-    /// （见 `CaptureState::sent` 的说明）。
-    pub fn finish(&self) {
+    #[cfg(test)]
+    pub(crate) fn snapshot_for_test(&self) -> Option<TrafficEntry> {
         let mut guard = self.lock();
-        if guard.done {
-            return;
+        build_persistable_entry(&mut guard)
+    }
+
+    /// 落库（幂等：无未落盘变更时什么都不做）。
+    pub fn finish(&self) {
+        let entry = {
+            let mut guard = self.lock();
+            if guard.branch_only {
+                // 未胜出的并发分支：若有未归档的 2xx 流内错误，先向父请求汇报再退出。
+                if let Some(item) = take_pending_2xx_error(&mut guard) {
+                    if let Some(parent) = guard.parent.clone() {
+                        drop(guard);
+                        let mut p = parent.lock();
+                        merge_error_attempt_into(&mut p.error_attempts, item);
+                        if !p.branch_only {
+                            p.dirty = true;
+                        }
+                    }
+                }
+                return;
+            }
+            let built = build_persistable_entry(&mut guard);
+            guard.dirty = false;
+            if guard.mode.is_errors_only() {
+                guard.body.clear();
+            }
+            built
+        };
+        if let Some(entry) = entry {
+            record(entry);
         }
-        guard.done = true;
-        if !guard.sent {
-            return;
-        }
-        let body = std::mem::take(&mut guard.body);
-        if !body.is_empty() {
-            // 字符可能横跨网络分片，完整累积后再解码。
-            guard.entry.response_body = Some(match String::from_utf8(body) {
-                Ok(text) => text,
-                Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
-            });
-        }
-        let entry = std::mem::replace(&mut guard.entry, blank_entry("", "", "", &[], &Value::Null));
-        drop(guard);
-        record(entry);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, CaptureState> {
@@ -433,6 +650,111 @@ impl TrafficCapture {
 impl Drop for TrafficCapture {
     fn drop(&mut self) {
         self.finish();
+    }
+}
+
+fn decode_body_snapshot(body: &[u8]) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    Some(match std::str::from_utf8(body) {
+        Ok(text) => text.to_string(),
+        Err(_) => String::from_utf8_lossy(body).into_owned(),
+    })
+}
+
+fn take_pending_2xx_error(guard: &mut CaptureState) -> Option<ErrorAttemptEntry> {
+    if !guard.sent || guard.current_attempt_recorded || guard.current_attempt_cancelled {
+        return None;
+    }
+    if !guard.entry.status.is_some_and(|s| (200..300).contains(&s)) {
+        return None;
+    }
+    let response_body = decode_body_snapshot(&guard.body);
+    let (category, reason) = classify::inspect_2xx_response_error(
+        guard.entry.status,
+        guard.entry.response_headers.as_ref(),
+        response_body.as_deref(),
+        guard.current_stream_error.as_deref(),
+    )?;
+    guard.current_attempt_recorded = true;
+    let now = logging::now_ms();
+    let dedup = classify::dedup_key(category, &guard.entry.provider, guard.entry.status, &reason);
+    Some(ErrorAttemptEntry {
+        attempt: guard.attempt_seq.max(1),
+        ts: now,
+        last_ts: now,
+        occurrences: 1,
+        category: category.as_str().to_string(),
+        reason,
+        provider: guard.entry.provider.clone(),
+        account: guard.current_account.clone(),
+        url: guard.entry.url.clone(),
+        request_headers: guard.entry.request_headers.clone(),
+        request_body: guard.entry.request_body.clone(),
+        status: guard.entry.status,
+        response_headers: guard.entry.response_headers.clone(),
+        response_body,
+        dedup_key: dedup,
+    })
+}
+
+fn maybe_archive_pending_2xx_error(guard: &mut CaptureState) {
+    if let Some(item) = take_pending_2xx_error(guard) {
+        merge_error_attempt_into(&mut guard.error_attempts, item);
+        if !guard.branch_only {
+            guard.dirty = true;
+        }
+    }
+}
+
+fn merge_error_attempt_into(list: &mut Vec<ErrorAttemptEntry>, item: ErrorAttemptEntry) {
+    if let Some(existing) = list.iter_mut().find(|entry| entry.dedup_key == item.dedup_key) {
+        existing.occurrences = existing.occurrences.saturating_add(item.occurrences.max(1));
+        existing.last_ts = existing.last_ts.max(item.last_ts);
+        return;
+    }
+    if list.len() < classify::MAX_ERROR_ATTEMPTS_PER_REQUEST {
+        list.push(item);
+    }
+}
+
+fn build_persistable_entry(guard: &mut CaptureState) -> Option<TrafficEntry> {
+    maybe_archive_pending_2xx_error(guard);
+    if !guard.dirty {
+        return None;
+    }
+    match guard.mode {
+        DebugMode::Off => None,
+        DebugMode::ErrorsOnly => {
+            let latest = guard.error_attempts.last()?;
+            Some(TrafficEntry {
+                id: guard.entry.id.clone(),
+                ts: latest.ts,
+                url: latest.url.clone(),
+                provider: latest.provider.clone(),
+                request_headers: latest.request_headers.clone(),
+                request_body: latest.request_body.clone(),
+                status: latest.status,
+                response_headers: latest.response_headers.clone(),
+                response_body: latest.response_body.clone(),
+                truncated: false,
+                capture_mode: DebugMode::ErrorsOnly.as_str().to_string(),
+                error_attempts: guard.error_attempts.clone(),
+            })
+        }
+        DebugMode::All => {
+            if !guard.sent && guard.error_attempts.is_empty() {
+                return None;
+            }
+            let mut entry = guard.entry.clone();
+            entry.capture_mode = DebugMode::All.as_str().to_string();
+            if entry.response_body.is_none() {
+                entry.response_body = decode_body_snapshot(&guard.body);
+            }
+            entry.error_attempts = guard.error_attempts.clone();
+            Some(entry)
+        }
     }
 }
 
@@ -458,16 +780,25 @@ fn blank_entry(
         response_headers: None,
         response_body: None,
         truncated: false,
+        capture_mode: default_capture_mode(),
+        error_attempts: Vec::new(),
     }
 }
 
-/// 调试模式是否开启（**唯一**判定入口）：上游报文（本模块各采集点）与
-/// 下游正文（`api::pipeline::capture_raw_body` / `capture_raw_json`）都问它；
-/// 请求日志的「预览对话」与「原始报文」两块数据因此同进同退。
-///
-/// 每次只读取调试开关，不复制配置；修改后下一个请求生效。
+/// 当前调试模式三档（关闭 / 仅错误 / 全部）。
+pub fn mode() -> DebugMode {
+    crate::server::config::debug_mode_level()
+}
+
+/// 是否开启了任意调试采集（`errors_only` 或 `all`）：转发入口据此决定是否挂载 `TrafficCapture`。
 pub fn enabled() -> bool {
-    crate::server::config::debug_mode_enabled()
+    mode().is_enabled()
+}
+
+/// 是否处于「全部」档：下游正文 `request_raw`、`last-request.json` 与详细日志仅在此档开启，
+/// 确保「仅错误」模式下正常成功请求不产生任何调试原文。
+pub fn captures_all() -> bool {
+    mode().is_all()
 }
 
 /// 迁移项用：把一批旧文件条目写进 `debug_traffic` 表（**一个事务**，含导入后的裁剪）。

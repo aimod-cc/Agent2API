@@ -445,6 +445,9 @@ pub(super) async fn try_forward_parallel<'a>(
                         let mut cancelled_details = Vec::with_capacity(cancelled_count);
                         for other in active_meta.values() {
                             other.cancel.cancel();
+                            if let Some(capture) = other.telemetry.capture() {
+                                capture.mark_cancelled();
+                            }
                             cancelled_details.push(build_cancelled_attempt(other, now));
                         }
                         active_meta.clear();
@@ -510,6 +513,9 @@ pub(super) async fn try_forward_parallel<'a>(
                     Err(mut error) => {
                         // 如果是分支已被取消，不记失败、不触发冷却/熔断
                         if meta.as_ref().is_some_and(|m| m.cancel.is_cancelled()) {
+                            if let Some(capture) = done.telemetry.capture() {
+                                capture.mark_cancelled();
+                            }
                             continue;
                         }
                         failed_count += 1;
@@ -523,6 +529,7 @@ pub(super) async fn try_forward_parallel<'a>(
                             &done.telemetry,
                             sticky,
                         );
+                        done.telemetry.record_capture_error(&error, failed_count.saturating_sub(1), disposition.hard_stop);
                         for key in disposition.exclude_keys {
                             if !tried_keys.contains(&key) {
                                 tried_keys.push(key);
@@ -813,6 +820,13 @@ fn pick_and_bind_candidate(
         excluded_providers,
     );
     for candidate in ordered {
+        // 若已有更早的排队请求正在等这个账号，并发分支礼让不插队。
+        if service
+            .account_queue()
+            .has_earlier_waiter_for(&candidate.account_id, None)
+        {
+            continue;
+        }
         let limit = crate::server::core::routing::max_concurrent_of(&candidate.account);
         let rpm_limit = crate::server::core::routing::max_rpm_of(&candidate.account);
         let mut conn = ConnectionGuard::new(service.connections());

@@ -1,15 +1,18 @@
 import * as React from 'react'
-import { Button, Card, CardContent, Input } from '@ui'
+import { Button, Card, CardContent, Input, SegmentedControl } from '@ui'
 import { t } from '../../i18n'
 import { target } from '../desktop-connection'
 import {
+  ACCOUNT_QUEUE_FIELDS,
+  DEBUG_MODE_OPTIONS,
   IMAGE_COMPRESS_FIELDS,
   NOTES,
-  QUEUE_FIELDS,
   STATES,
   TIPS,
   TIMEOUT_FIELDS,
+  UPSTREAM_QUEUE_FIELDS,
   modelsDevStateText,
+  type DebugModeLevel,
 } from '../settings-model'
 import {
   clearStreamKeepaliveError,
@@ -63,7 +66,21 @@ function debugStateText(debug: DebugState): string {
   const stored = debug.count !== null && debug.limit !== null
     ? t('已保存 {count} / {limit} 条报文（超出后丢弃最旧的）。', { count: debug.count, limit: debug.limit })
     : ''
-  return debug.on ? `${STATES.debugOn}${stored}${t('凭据类请求头已脱敏。')}` : STATES.debugOff
+  if (debug.mode === 'errors_only') {
+    return `${STATES.debugErrorsOnly}${stored}${t('凭据类请求头已脱敏。')}`
+  }
+  if (debug.mode === 'all') {
+    return `${STATES.debugOn}${stored}${t('凭据类请求头已脱敏。')}`
+  }
+  return STATES.debugOff
+}
+
+function debugBadge(debug: DebugState): React.ReactNode {
+  if (debug.status === 'loading') return <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>
+  if (debug.status === 'unavailable') return <StatusBadge tone='bad'>{t('不可用')}</StatusBadge>
+  if (debug.mode === 'errors_only') return <StatusBadge tone='ok'>{t('仅错误')}</StatusBadge>
+  if (debug.mode === 'all') return <StatusBadge tone='ok'>{t('全部')}</StatusBadge>
+  return <StatusBadge tone='idle'>{t('已关闭')}</StatusBadge>
 }
 
 /* ─── 重试 / 超时分类（从「网关」拆出的两个独立菜单）── */
@@ -169,8 +186,22 @@ export function GatewayPane({ snap }: { snap: SettingsSnapshot }) {
           actions={<RefreshButton id='btn-queue-refresh' onClick={() => void refreshQueue()} />}
         />
         <CardContent className='panel-body'>
+          <div className='text-[12.5px] font-medium text-foreground mb-1.5'>{t('本地账号并发排队')}</div>
           <div className='retention-list'>
-            {QUEUE_FIELDS.map(field => (
+            {ACCOUNT_QUEUE_FIELDS.map(field => (
+              <NumberRow
+                key={field.key}
+                field={field}
+                value={snap.queue.values?.[field.key] ?? null}
+                disabled={snap.busy === 'queue'}
+                onCommit={raw => saveQueueField(field, raw)}
+              />
+            ))}
+          </div>
+          <div className='hint retention-note'>{NOTES.accountQueue}</div>
+          <div className='text-[12.5px] font-medium text-foreground mt-4 mb-1.5'>{t('上游排队制等待')}</div>
+          <div className='retention-list'>
+            {UPSTREAM_QUEUE_FIELDS.map(field => (
               <NumberRow
                 key={field.key}
                 field={field}
@@ -328,21 +359,20 @@ export function GatewayPane({ snap }: { snap: SettingsSnapshot }) {
         <PanelHead
           title={t('调试模式')}
           tip={TIPS.debug}
-          badge={snap.debug.status === 'ready'
-            ? <StatusBadge tone='ok'>{t('已生效')}</StatusBadge>
-            : snap.debug.status === 'unavailable'
-              ? <StatusBadge tone='bad'>{t('不可用')}</StatusBadge>
-              : <StatusBadge tone='idle'>{t('检测中…')}</StatusBadge>}
+          badge={debugBadge(snap.debug)}
           actions={<RefreshButton id='btn-debug-refresh' onClick={() => void refreshDebug()} />}
         />
         <CardContent className='panel-body'>
-          <div className='settings-switches'>
-            <SwitchRow
-              id='settings-debug-mode'
-              label={t('保存上游原始报文（请求头、请求体、响应头、响应体）')}
-              checked={snap.debug.on}
+          <div className='flex flex-wrap items-center justify-between gap-2.5'>
+            <span className='text-[12.5px] text-foreground'>
+              {t('上游原始报文记录范围')}
+            </span>
+            <SegmentedControl<DebugModeLevel>
+              options={DEBUG_MODE_OPTIONS}
+              value={snap.debug.mode}
               disabled={snap.debug.status !== 'ready' || snap.busy === 'debug'}
-              onCheckedChange={next => void saveDebug(next)}
+              aria-label={t('调试模式')}
+              onValueChange={next => void saveDebug(next)}
             />
           </div>
           <div className='settings-state'>{debugStateText(snap.debug)}</div>

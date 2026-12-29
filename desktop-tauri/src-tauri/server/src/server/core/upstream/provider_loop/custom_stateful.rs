@@ -277,6 +277,7 @@ pub(in super::super) async fn attempt_custom(
                 upstream::error_policy::attach(&mut error, &decision);
                 upstream::error_policy::note(ctx.telemetry, &decision, None);
                 if decision.hard_stop {
+                    ctx.telemetry.record_capture_error(&error, budget.used(), true);
                     ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
                     return Err(error);
                 }
@@ -328,6 +329,7 @@ pub(in super::super) async fn attempt_custom(
                 if decision.retries() {
                     let delay = decision.retry_delay(0);
                     if budget.take_retry_for(&decision, delay) {
+                        ctx.telemetry.record_capture_error(&error, budget.used().saturating_sub(1), false);
                         ctx.telemetry.note_attempt_retry("按统一错误规则在原账号重发", Some(i64::from(error.status_code)), delay, Some(&error.message));
                         upstream::error_policy_send::sleep_or_cancel(ctx.telemetry, delay).await;
                         last_error = Some(error);
@@ -335,6 +337,7 @@ pub(in super::super) async fn attempt_custom(
                     }
                     upstream::error_policy::note(ctx.telemetry, &decision, Some("重发次数或累计等待已用尽，不缩短上游恢复时间"));
                 }
+                ctx.telemetry.record_capture_error(&error, budget.used(), budget.used() > 0);
                 // 只在终端：这条错误会作为 GatewayError 抛回入口（或由调用方的
                 // Err 分支顺延），由 `api::chat` / `api::protocol` 记进请求日志。
                 logging::console_line(

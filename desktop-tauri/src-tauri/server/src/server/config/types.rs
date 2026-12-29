@@ -83,11 +83,72 @@ pub const KEY_UPDATE_BETA: &str = "updateBeta";
 
 /// 调试模式开关（config.json 键）。
 ///
-/// 开启后转发层会把**发给上游的请求头（脱敏）与请求体、上游返回的响应头与
-/// 响应体**完整落到统一库的 `debug_traffic` 表（见 `core::debug_traffic`），请求日志
-/// 页的「详情」列据此展示。默认关闭 —— 报文体积可达数百 KB，常开会让日志目录
-/// 迅速膨胀；关闭时采集路径完全不执行（零开销，见各采集点的 `if enabled`）。
+/// 支持三档：
+/// - `off`（或布尔 `false`）：关闭，不保存原始报文；
+/// - `errors_only`（字符串 `"errors_only"`）：仅记录真实错误尝试的原始请求与响应，
+///   正常成功请求不产生调试原文；
+/// - `all`（或布尔 `true`）：全部开启，沿用既有调试模式记录全部上下游原始报文。
 pub const KEY_DEBUG_MODE: &str = "debugMode";
+
+/// 调试模式三档枚举：关闭 / 仅错误 / 全部。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugMode {
+    #[default]
+    Off,
+    ErrorsOnly,
+    All,
+}
+
+impl DebugMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ErrorsOnly => "errors_only",
+            Self::All => "all",
+        }
+    }
+
+    /// 是否启用了任意一种调试采集（`errors_only` 或 `all`）。
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// 是否处于「仅错误」档。
+    pub const fn is_errors_only(self) -> bool {
+        matches!(self, Self::ErrorsOnly)
+    }
+
+    /// 是否处于「全部」档（记录正常请求原文、下游正文与详细日志）。
+    pub const fn is_all(self) -> bool {
+        matches!(self, Self::All)
+    }
+
+    /// 解析配置/API 载荷：兼容旧版布尔值（`false` → `Off`，`true` → `All`）
+    /// 与新版三档字符串（`"off"` / `"errors_only"` / `"all"`）。
+    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+        if let Some(flag) = value.as_bool() {
+            return Some(if flag { Self::All } else { Self::Off });
+        }
+        let text = value.as_str()?.trim().to_ascii_lowercase();
+        match text.as_str() {
+            "off" => Some(Self::Off),
+            "errors_only" => Some(Self::ErrorsOnly),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// 持久化到 `kv.debugMode` 的值：`Off` / `All` 保持旧版布尔形态，
+    /// `ErrorsOnly` 写字符串 `"errors_only"`。
+    pub fn to_config_value(self) -> serde_json::Value {
+        match self {
+            Self::Off => serde_json::Value::Bool(false),
+            Self::ErrorsOnly => serde_json::Value::String("errors_only".to_string()),
+            Self::All => serde_json::Value::Bool(true),
+        }
+    }
+}
 
 /// 出站请求体黑名单指纹脱敏开关（config.json 键，对应 workbuddy2api 的
 /// `features.sanitize_blacklist_fingerprints`）。
@@ -896,6 +957,10 @@ pub struct TimeoutPatch {
 pub const KEY_QUEUE_MAX_WAITS: &str = "queueMaxWaits";
 /// 单次排队等待的秒数（0 = 跟随上游建议值）
 pub const KEY_QUEUE_WAIT_SECONDS: &str = "queueWaitSeconds";
+/// 本地账号并发排队最长等待秒数（0 = 持续排队 / 不超时）
+pub const KEY_ACCOUNT_QUEUE_WAIT_SECONDS: &str = "accountQueueWaitSeconds";
+/// 本地账号并发最大排队请求数（0 = 不排队，并发满立即返回 503）
+pub const KEY_ACCOUNT_QUEUE_MAX_REQUESTS: &str = "accountQueueMaxRequests";
 
 /// 默认等待次数：2 次。
 ///
@@ -905,6 +970,10 @@ pub const KEY_QUEUE_WAIT_SECONDS: &str = "queueWaitSeconds";
 pub const DEFAULT_QUEUE_MAX_WAITS: i64 = 2;
 /// 默认单次等待秒数：0 = 跟随上游建议（上游没给建议时适配器退到 15 秒）
 pub const DEFAULT_QUEUE_WAIT_SECONDS: i64 = 0;
+/// 本地账号并发排队默认等待上限：60 秒（0 = 持续排队 / 不超时）
+pub const DEFAULT_ACCOUNT_QUEUE_WAIT_SECONDS: i64 = 60;
+/// 本地账号并发排队默认最大排队请求数：64（0 = 不排队）
+pub const DEFAULT_ACCOUNT_QUEUE_MAX_REQUESTS: i64 = 64;
 
 /// 等待次数的合法范围 0~10：0 = 关闭等待（排队即报错）。上限 10 是因为
 /// 「等一会儿再发」等得太多次不如让客户端自己决定重试 —— 它会收到一条写清
@@ -914,22 +983,28 @@ pub const QUEUE_MAX_MAX_WAITS: i64 = 10;
 /// 单次等待秒数的合法范围 0~120（0 = 跟随上游建议）
 pub const QUEUE_MIN_WAIT_SECONDS: i64 = 0;
 pub const QUEUE_MAX_WAIT_SECONDS: i64 = 120;
+/// 本地账号并发排队等待秒数范围 0~3600（0 = 持续排队 / 不超时）
+pub const ACCOUNT_QUEUE_MIN_WAIT_SECONDS: i64 = 0;
+pub const ACCOUNT_QUEUE_MAX_WAIT_SECONDS: i64 = 3600;
+/// 本地账号并发排队人数上限范围 0~2048（0 = 不排队）
+pub const ACCOUNT_QUEUE_MIN_MAX_REQUESTS: i64 = 0;
+pub const ACCOUNT_QUEUE_MAX_MAX_REQUESTS: i64 = 2048;
 
-/// 排队等待设置（设置页「通用 → 排队等待」区域）。
+/// 排队等待设置（设置页「网关 → 排队等待」区域）。
 ///
-/// 与 `TimeoutSettings` 同一取舍：两个值总是一起用（每次排队判定取一份快照），
-/// 打包成一个 `Copy` 值让调用方一次拿到。
-///
-/// ── 它影响谁 ────────────────────────────────────────────────
-/// 只有**走排队制的适配器**读它（目前是 Qoder：免费模型繁忙时上游用 403 +
-/// 业务码 10605 回一句「暂不可服务，建议 N 秒后再来」）。其它家没有排队语义，
-/// 这份设置对它们无影响。
+/// 包含两类互不混淆的排队策略：
+/// - 上游排队制等待（`max_waits` / `wait_seconds`）：走排队制的上游（如 Qoder 免费模型）；
+/// - 本地账号并发排队（`account_wait_seconds` / `account_max_requests`）：本地账号达到并发上限时的 FIFO 排队。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueSettings {
     /// 最多等待次数（0 = 不等待）
     pub max_waits: i64,
     /// 单次等待秒数（0 = 跟随上游建议值）
     pub wait_seconds: i64,
+    /// 本地账号并发排队最长等待秒数（0 = 持续排队 / 不超时）
+    pub account_wait_seconds: i64,
+    /// 本地账号并发最大排队请求数（0 = 不排队）
+    pub account_max_requests: i64,
 }
 
 impl QueueSettings {
@@ -947,6 +1022,24 @@ impl QueueSettings {
             None
         }
     }
+
+    /// 本地账号并发排队等待上限（秒）；`None` = 持续排队 / 不超时。
+    pub fn account_wait_budget(&self) -> Option<u64> {
+        let seconds = self
+            .account_wait_seconds
+            .clamp(ACCOUNT_QUEUE_MIN_WAIT_SECONDS, ACCOUNT_QUEUE_MAX_WAIT_SECONDS);
+        if seconds > 0 {
+            Some(seconds as u64)
+        } else {
+            None
+        }
+    }
+
+    /// 本地账号并发最大排队请求数（0 = 不排队）。
+    pub fn account_max_queue(&self) -> usize {
+        self.account_max_requests
+            .clamp(ACCOUNT_QUEUE_MIN_MAX_REQUESTS, ACCOUNT_QUEUE_MAX_MAX_REQUESTS) as usize
+    }
 }
 
 impl Default for QueueSettings {
@@ -954,6 +1047,8 @@ impl Default for QueueSettings {
         Self {
             max_waits: DEFAULT_QUEUE_MAX_WAITS,
             wait_seconds: DEFAULT_QUEUE_WAIT_SECONDS,
+            account_wait_seconds: DEFAULT_ACCOUNT_QUEUE_WAIT_SECONDS,
+            account_max_requests: DEFAULT_ACCOUNT_QUEUE_MAX_REQUESTS,
         }
     }
 }
@@ -963,6 +1058,8 @@ impl Default for QueueSettings {
 pub struct QueuePatch {
     pub max_waits: Option<i64>,
     pub wait_seconds: Option<i64>,
+    pub account_wait_seconds: Option<i64>,
+    pub account_max_requests: Option<i64>,
 }
 
 // ─── ZCode 验证码令牌池（活动套餐通道的补货节奏，见 api/zcode_captcha）──

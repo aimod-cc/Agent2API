@@ -29,12 +29,12 @@
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params, Connection};
 
-use super::{TrafficEntry, MAX_ENTRIES};
+use super::{ErrorAttemptEntry, TrafficEntry, MAX_ENTRIES};
 
 /// 全部列（所有 SELECT 都按这个顺序取，[`decode_row`] 依赖它；
 /// 不写 `SELECT *` 是为了「加列时读侧要显式跟上」这件事在 diff 里可见）
 const COLUMNS: &str = "id, ts, url, provider, request_headers, request_body, status, \
-     response_headers, response_body, truncated, size";
+     response_headers, response_body, truncated, size, capture_mode, error_attempts";
 
 /// 一条记录落库后占的文本字节合计（写进 `size` 列，见模块头）
 pub(super) fn payload_bytes(entry: &TrafficEntry) -> i64 {
@@ -42,8 +42,13 @@ pub(super) fn payload_bytes(entry: &TrafficEntry) -> i64 {
     let body = entry.request_body.to_string().len();
     let response_headers = entry.response_headers.as_ref().map(|item| item.to_string().len()).unwrap_or(0);
     let response_body = entry.response_body.as_deref().map(str::len).unwrap_or(0);
-    let identity = entry.id.len() + entry.url.len() + entry.provider.len();
-    (headers + body + response_headers + response_body + identity) as i64
+    let error_attempts = if entry.error_attempts.is_empty() {
+        0
+    } else {
+        serde_json::to_string(&entry.error_attempts).map(|s| s.len()).unwrap_or(0)
+    };
+    let identity = entry.id.len() + entry.url.len() + entry.provider.len() + entry.capture_mode.len();
+    (headers + body + response_headers + response_body + error_attempts + identity) as i64
 }
 
 /// 行 → `TrafficEntry`。
@@ -60,6 +65,18 @@ fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrafficEntry> {
     let status: Option<i64> = row.get(6)?;
     let response_headers: Option<String> = row.get(7)?;
     let truncated: i64 = row.get(9)?;
+    let capture_mode: Option<String> = row.get(11)?;
+    let error_attempts_raw: Option<String> = row.get(12)?;
+    let capture_mode = capture_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("all")
+        .to_string();
+    let error_attempts: Vec<ErrorAttemptEntry> = error_attempts_raw
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or_default();
     Ok(TrafficEntry {
         id: row.get(0)?,
         ts: row.get(1)?,
@@ -80,6 +97,8 @@ fn decode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TrafficEntry> {
             .and_then(|text| serde_json::from_str(text).ok()),
         response_body: row.get(8)?,
         truncated: truncated != 0,
+        capture_mode,
+        error_attempts,
     })
 }
 
@@ -90,7 +109,13 @@ fn encode_json(value: &serde_json::Value, fallback: &str) -> String {
 
 /// 写入用的列绑定（`insert_entry` 与 `upsert_entry` 共用一份，保证两条路径写出的
 /// 列值完全一致 —— 迁移进来的行与运行期写入的行不该有任何差别）
-fn encode(entry: &TrafficEntry) -> [SqlValue; 11] {
+fn encode(entry: &TrafficEntry) -> [SqlValue; 13] {
+    let capture_mode = if entry.capture_mode.trim().is_empty() {
+        "all".to_string()
+    } else {
+        entry.capture_mode.clone()
+    };
+    let error_attempts = serde_json::to_string(&entry.error_attempts).unwrap_or_else(|_| "[]".to_string());
     [
         SqlValue::Text(entry.id.clone()),
         SqlValue::Integer(entry.ts),
@@ -113,37 +138,25 @@ fn encode(entry: &TrafficEntry) -> [SqlValue; 11] {
         },
         SqlValue::Integer(i64::from(entry.truncated)),
         SqlValue::Integer(payload_bytes(entry)),
+        SqlValue::Text(capture_mode),
+        SqlValue::Text(error_attempts),
     ]
 }
 
 /// 插入一条（**纯 INSERT**：主键冲突即报错）。
-///
-/// ⚠️ **迁移项已不再用它**（改用 [`insert_entry_ignore`]）：T11 把迁移改成
-/// 用户点「升级」触发之后，「重复点击」成了常态，而纯 INSERT 会在撞主键时
-/// 让整批回滚 —— 用户看到「迁移失败」，原因却只是「导过了」。
-/// 保留它是为了「同 id 两行 = 坏数据」这类**未来可能需要严格模式**的场合；
-/// 当前无调用方（`#[allow(dead_code)]` 与 `upsert_entry` 同理：
-/// 它是这张表写入语义的第三种形态，删掉会让「三种语义」这件事在代码里消失）。
 #[allow(dead_code)]
 pub(super) fn insert_entry(conn: &Connection, entry: &TrafficEntry) -> rusqlite::Result<()> {
     let binds = encode(entry);
     conn.execute(
         "INSERT INTO debug_traffic (id, ts, url, provider, request_headers, request_body, \
-         status, response_headers, response_body, truncated, size) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         status, response_headers, response_body, truncated, size, capture_mode, error_attempts) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         rusqlite::params_from_iter(binds.iter()),
     )?;
     Ok(())
 }
 
 /// 插入一条，**主键已存在时跳过**（迁移项用）。
-///
-/// 返回 `true` = 真的插进去了，`false` = 已存在而跳过 —— 调用方据此统计
-/// 「本次点击导入了多少、跳过多少」（重复点击时全是 `false`）。
-///
-/// 与 [`upsert_entry`] 的区别是**冲突时不动库里那份**：旧文件是历史快照，
-/// 而库里那份可能更新（重试路径重采、调试开关中途打开后重采）—— 迁移不该
-/// 反过来盖掉更新的数据。
 pub(super) fn insert_entry_ignore(
     conn: &Connection,
     entry: &TrafficEntry,
@@ -151,30 +164,26 @@ pub(super) fn insert_entry_ignore(
     let binds = encode(entry);
     let changed = conn.execute(
         "INSERT OR IGNORE INTO debug_traffic (id, ts, url, provider, request_headers, \
-         request_body, status, response_headers, response_body, truncated, size) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         request_body, status, response_headers, response_body, truncated, size, capture_mode, error_attempts) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         rusqlite::params_from_iter(binds.iter()),
     )?;
     Ok(changed > 0)
 }
 
 /// 落一条（同 id 覆盖）。
-///
-/// 为什么不是纯 INSERT：`id` 是主键，而同一个 id 写第二次是可达的
-/// （重试路径的采集器重置、调试开关中途打开、同一请求被两条采集路径各写一次）。
-/// 改造前是追加一行 JSONL（同 id 两行，`get` 取最后那条），这里收敛成一行 ——
-/// 读取侧语义不变（`get` 仍拿到最后写入的那份），表里不再留重复行。
 pub(super) fn upsert_entry(conn: &Connection, entry: &TrafficEntry) -> rusqlite::Result<()> {
     let binds = encode(entry);
     conn.execute(
         "INSERT INTO debug_traffic (id, ts, url, provider, request_headers, request_body, \
-         status, response_headers, response_body, truncated, size) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+         status, response_headers, response_body, truncated, size, capture_mode, error_attempts) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
          ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, url = excluded.url, \
          provider = excluded.provider, request_headers = excluded.request_headers, \
          request_body = excluded.request_body, status = excluded.status, \
          response_headers = excluded.response_headers, response_body = excluded.response_body, \
-         truncated = excluded.truncated, size = excluded.size",
+         truncated = excluded.truncated, size = excluded.size, \
+         capture_mode = excluded.capture_mode, error_attempts = excluded.error_attempts",
         rusqlite::params_from_iter(binds.iter()),
     )?;
     Ok(())

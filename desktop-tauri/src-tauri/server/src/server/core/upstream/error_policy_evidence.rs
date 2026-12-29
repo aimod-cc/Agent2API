@@ -379,6 +379,8 @@ pub(super) fn hard_stop(status: u16, code: &str, codes: &[String]) -> bool {
                     | "plugin_busy"
                     | "gateway_busy"
                     | "account_busy"
+                    | "account_queue_full"
+                    | "gateway_shutting_down"
                     | "plugin_response_started"
                     | "plugin_resource_limit"
                     | "plugin_protocol_error"

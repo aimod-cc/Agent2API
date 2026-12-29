@@ -34,16 +34,33 @@ import { shared } from './settings-model'
 import { solve, type Challenge } from '../../../ui-shared/altcha'
 
 type Saved = { id: string; state: ServerState; page: string }
-function preview(raw: string) {
-  const text = raw.trim().replace(/\/+$/, '')
-  if (!text || /[\s\\@?#]/.test(text)) return ''
+const SAFE_ENTRY_RE = /^[A-Za-z0-9_-]{6,64}$/
+function cleanEntry(raw: string) {
+  return raw.trim().replace(/^\/+|\/+$/g, '').trim()
+}
+function parseInput(rawAddress: string, rawEntry: string): { base: string; entryPath: string } {
+  const text = rawAddress.trim().replace(/\/+$/, '')
+  const explicit = cleanEntry(rawEntry)
+  if (!text || /[\s\\@?#]/.test(text)) return { base: '', entryPath: explicit }
   try {
     const url = new URL(text.includes('://') ? text : `http://${text}`)
-    if (!['http:', 'https:'].includes(url.protocol) || url.pathname !== '/' || url.port === '0') return ''
-    if (url.protocol === 'http:' && !url.port) return `http://${url.hostname}:${/:80$/.test(text) ? 80 : 3065}`
-    return url.origin
+    if (!['http:', 'https:'].includes(url.protocol) || url.port === '0') {
+      return { base: '', entryPath: explicit }
+    }
+    const seg = url.pathname.replace(/^\/+|\/+$/g, '')
+    let detectedEntry = ''
+    if (seg) {
+      if (seg.includes('/') || !SAFE_ENTRY_RE.test(seg)) {
+        return { base: '', entryPath: explicit }
+      }
+      detectedEntry = seg
+    }
+    const origin = url.protocol === 'http:' && !url.port
+      ? `http://${url.hostname}:${/:80(?:\/|$)/.test(text) ? 80 : 3065}`
+      : url.origin
+    return { base: origin, entryPath: explicit || detectedEntry }
   } catch {
-    return ''
+    return { base: '', entryPath: explicit }
   }
 }
 
@@ -58,10 +75,13 @@ export function ServerForm({
 }) {
   const [name, setName] = React.useState(entry?.name || '')
   const [address, setAddress] = React.useState(entry?.base || '')
+  const [entryPath, setEntryPath] = React.useState(entry?.entryPath || '')
   const [result, setResult] = React.useState<Probe>()
   const [error, setError] = React.useState('')
   const [busy, setBusy] = React.useState(false)
-  const base = preview(address)
+  const parsed = parseInput(address, entryPath)
+  const base = parsed.base
+  const effectiveEntry = parsed.entryPath
   async function submit(mode: 'probe' | 'save' | 'connect') {
     if (!base) {
       setError(t('请输入有效的 IP 或域名'))
@@ -70,8 +90,8 @@ export function ServerForm({
     setBusy(true)
     setError('')
     try {
-      if (mode === 'probe') setResult(await action<Probe>('probe', { base: address }))
-      else saved(await action<Saved>('save', { id: entry?.id, name, base: address }), mode === 'connect', result)
+      if (mode === 'probe') setResult(await action<Probe>('probe', { base: address, entryPath: effectiveEntry }))
+      else saved(await action<Saved>('save', { id: entry?.id, name, base: address, entryPath: effectiveEntry }), mode === 'connect', result)
     } catch (e) {
       setError(message(e))
     } finally {
@@ -130,7 +150,36 @@ export function ServerForm({
                 }}
                 placeholder={t('192.168.1.10:3065 或 https://gw.example.com')}
               />
-              {base && base !== address.trim() && <FieldDescription>{t('将连接至 {base}', { base })}</FieldDescription>}
+              {base && (base !== address.trim() || effectiveEntry !== cleanEntry(entryPath)) && (
+                <FieldDescription>
+                  {effectiveEntry
+                    ? t('将连接至 {base}（安全入口：/{entry}）', { base, entry: effectiveEntry })
+                    : t('将连接至 {base}', { base })}
+                </FieldDescription>
+              )}
+            </Field>
+            <Field>
+              <FieldLabel htmlFor='server-entry-path'>{t('安全入口（选填）')}</FieldLabel>
+              <div className='relative'>
+                <span className='pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-[13px] text-muted-foreground'>
+                  /
+                </span>
+                <Input
+                  id='server-entry-path'
+                  className='pl-6 font-mono'
+                  value={entryPath}
+                  maxLength={64}
+                  disabled={busy}
+                  autoComplete='off'
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setEntryPath(e.target.value)
+                    setResult(undefined)
+                    setError('')
+                  }}
+                  placeholder={t('若服务器启用登录安全入口可填写，也可直接粘贴完整地址')}
+                />
+              </div>
             </Field>
             <div className='flex flex-wrap items-center gap-2'>
               <Button
@@ -178,7 +227,7 @@ function HttpWarning() {
   )
 }
 
-function LoginCaptcha({ base, panel, onToken }: { base: string; panel: Probe['panel']; onToken(value: string | null): void }) {
+function LoginCaptcha({ base, entryPath, panel, onToken }: { base: string; entryPath?: string; panel: Probe['panel']; onToken(value: string | null): void }) {
   const [state, setState] = React.useState<'verifying' | 'verified' | 'error'>('verifying')
   const [retry, setRetry] = React.useState(0)
   const provider = panel.captchaProvider || 'altcha'
@@ -204,7 +253,13 @@ function LoginCaptcha({ base, panel, onToken }: { base: string; panel: Probe['pa
       clearTimeout(expiry)
     }
   }, [base, provider, retry, onToken])
-  if (provider === 'turnstile') return <TurnstileWidget url={`${base}/api/panel/turnstile`} t={t} onToken={onToken} />
+  if (provider === 'turnstile') {
+    const clean = (entryPath || '').trim().replace(/^\/+|\/+$/g, '')
+    const widgetUrl = clean
+      ? `${base}/api/panel/turnstile?entry=${encodeURIComponent(clean)}`
+      : `${base}/api/panel/turnstile`
+    return <TurnstileWidget url={widgetUrl} t={t} onToken={onToken} />
+  }
   if (provider !== 'altcha') return <Alert variant='warning'>{t('当前版本不支持此服务器的验证方式')}</Alert>
   return (
     <Verification
@@ -368,7 +423,7 @@ export function RemoteLogin({
                   {panel.captchaError ? (
                     <Alert variant='destructive'>{panel.captchaError}</Alert>
                   ) : (
-                    panel.captchaEnabled && <LoginCaptcha key={reset} base={entry.base} panel={panel} onToken={setCaptcha} />
+                    panel.captchaEnabled && <LoginCaptcha key={reset} base={entry.base} entryPath={entry.entryPath} panel={panel} onToken={setCaptcha} />
                   )}
                   <div className='flex flex-wrap gap-2'>
                     {(['github', 'google'] as const)

@@ -135,3 +135,11 @@ export function XIcon({ size = 12 }: { size?: number }) {
     </StrokeIcon>
   )
 }
+
+export function FilterIcon({ size = 13 }: { size?: number }) {
+  return (
+    <StrokeIcon size={size}>
+      <path d='M3.5 5.5h17l-6.5 7.6v5.2l-4 1.6v-6.8z' />
+    </StrokeIcon>
+  )
+}

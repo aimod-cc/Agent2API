@@ -92,11 +92,34 @@ async fn run(mut held: OwnerHold, record: Arc<Record>, registry: Arc<Registry>, 
         }
         return;
     }
+    let balance_notice_unexecuted = !failed
+        && matches!(consumption, Consumption::Cleanup(_))
+        && owner.verified_balance_notice()
+        && !record.prepared.continuation
+        && !record.completion_reserved()
+        && !record.tool_reservation_consumed()
+        && record.source.output_slot().is_ok_and(|slot| slot.unused());
     let outcome = match consumption {
         // 正常完成不再走无条件close/stop/canceled，原worker独立释放后退场。
         Consumption::Completed => Outcome::NotNeeded,
         Consumption::CompletionUnknown | Consumption::AwaitingTools => Outcome::Unconfirmed,
-        Consumption::Cleanup(reason) => owner.close(&record, reason).await,
+        Consumption::Cleanup(_) if balance_notice_unexecuted => {
+            let outcome = owner.close_balance_notice(&record).await;
+            if outcome == Outcome::Confirmed
+                && record.source.output_slot().is_ok_and(|slot| slot.unused())
+            {
+                record.source.confirm_balance_notice_unexecuted();
+            } else {
+                record.source.lock_permanent_replay();
+            }
+            outcome
+        }
+        Consumption::Cleanup(reason) => {
+            if record.submitted() && !failed {
+                record.source.lock_permanent_replay();
+            }
+            owner.close(&record, reason).await
+        }
     };
     let owner = held.owner.take();
     if outcome == Outcome::Unconfirmed {

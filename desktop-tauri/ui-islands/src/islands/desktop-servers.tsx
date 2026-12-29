@@ -209,7 +209,7 @@ export function DesktopServers() {
   }
   async function test(entry: ServerEntry) {
     try {
-      const probe = await action<Probe>('probe', { base: entry.base })
+      const probe = await action<Probe>('probe', { base: entry.base, entryPath: entry.entryPath || '' })
       setResults((prev) => ({ ...prev, [entry.base]: { probe } }))
       return true
     } catch (e) {
@@ -493,7 +493,7 @@ export function DesktopServers() {
         </CardHeader>
         <CardContent className='flex flex-col gap-3'>
           <ItemGroup className={grouped}>
-            {[{ id: 'local', name: t('本机服务'), base: `http://127.0.0.1:${state.localPort}` }, ...state.servers].map((p) => {
+            {[{ id: 'local', name: t('本机服务'), base: `http://127.0.0.1:${state.localPort}`, entryPath: '' }, ...state.servers].map((p) => {
               const home = p.id === 'local',
                 active = p.id === state.activeServerId,
                 result = results[p.base],
@@ -523,7 +523,7 @@ export function DesktopServers() {
                       ) : null}
                     </ItemTitle>
                     <ItemDescription className='break-all'>
-                      <code>{p.base}</code> · {home ? (local ? t('免密直连') : t('切回时自动启动本机网关')) : auth(p)}
+                      <code>{p.entryPath ? `${p.base}/${p.entryPath}` : p.base}</code> · {home ? (local ? t('免密直连') : t('切回时自动启动本机网关')) : auth(p)}
                       {result?.probe?.version ? ` · v${result.probe.version}` : ''}
                     </ItemDescription>
                   </ItemContent>

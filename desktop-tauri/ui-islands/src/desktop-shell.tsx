@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { AppFrame, Badge, BadgeDot, Button, Empty, NavList, NavItem, PageHeader, Sheet, SheetClose, SheetContent, Sidebar, SidebarContent, SidebarFooter, SidebarGroupLabel, SidebarHeader, Toaster, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, toastManager, useMediaQuery } from '@ui'
+import { AppFrame, Badge, BadgeDot, Button, Empty, NavList, NavItem, PageHeader, Sheet, SheetClose, SheetContent, Sidebar, SidebarContent, SidebarFooter, SidebarGroupLabel, SidebarHeader, Toaster, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, cn, toastManager, useMediaQuery } from '@ui'
 import { t } from './i18n'
 import { useDesktopBranding } from './branding'
 import { BrandLogo } from '../../ui-shared/brand-logo'
@@ -10,6 +10,7 @@ import { DeepLinkImportDialog } from './islands/deep-link-import-dialog'
 import { TaskCaptchaNotice } from './islands/task-captcha-notice'
 import { TopbarModelTestCapsule } from './islands/topbar-model-test-capsule'
 import { ConnectionBanner } from './connection-banner'
+import { IpBlockedOverlay, useIpBlockedActive } from './ip-blocked-overlay'
 import { setConnectionRecoveredHandler } from './connection-status'
 import { RemoteCompatBanner, RemoteCompatBlockDialog } from './remote-compat-notice'
 import { OnboardingWizard } from './onboarding/onboarding-wizard'
@@ -165,6 +166,7 @@ function Frame() {
   const branding = useDesktopBranding()
   const onboarding = useOnboarding()
   const wizardOpen = onboarding.stage === 'wizard'
+  const ipBlocked = useIpBlockedActive()
   const [open, setOpen] = React.useState(false)
   const [collapsed, setCollapsed] = React.useState(readSidebarCollapsed)
   const narrow = useMediaQuery('(max-width: 767px)')
@@ -215,7 +217,7 @@ function Frame() {
     </SidebarFooter>
   </Sidebar>
   return <TooltipProvider delay={180}>
-    <AppFrame className='shell' data-navigation-open={open ? 'true' : undefined} data-sidebar-collapsed={isCollapsed ? 'true' : undefined} aria-hidden={wizardOpen || undefined}>
+    <AppFrame className={cn('shell', ipBlocked && 'ip-blocked-blur')} data-navigation-open={open ? 'true' : undefined} data-sidebar-collapsed={isCollapsed ? 'true' : undefined} aria-hidden={(wizardOpen || ipBlocked) || undefined}>
       {narrow ? <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side='left' keepMounted showHandle={false} showCloseButton={false}
           aria-label={t('主导航')} className='w-[min(280px,86vw)] rounded-none border-0 p-0'>
@@ -255,14 +257,25 @@ function Frame() {
       <TaskCaptchaNotice />
       <DeepLinkImportDialog />
     </AppFrame>
+    <IpBlockedOverlay />
     <OnboardingWizard />
     <OnboardingTour />
   </TooltipProvider>
 }
 
+const SHELL_INSTALLED_ATTR = 'data-desktop-shell-installed'
+let shellInstalled = false
+
 function install() {
+  if (shellInstalled) return
   const container = document.getElementById('desktop-app')
   if (!container) return
+  if (container.getAttribute(SHELL_INSTALLED_ATTR) === '1' || container.childElementCount > 0) {
+    shellInstalled = true
+    return
+  }
+  shellInstalled = true
+  container.setAttribute(SHELL_INSTALLED_ATTR, '1')
   setConnectionRecoveredHandler((message) => {
     toastManager.add({ id: 'desktop-connection-recovered', title: message, type: 'success', timeout: 3000 })
   })
@@ -282,9 +295,12 @@ function install() {
     toast(message, kind = 'ok') { toastManager.add({ id: 'desktop-feedback', title: message, type: kind === 'err' ? 'error' : kind === 'warn' ? 'warning' : 'success', timeout: 3500 }) },
   }
   flushSync(() => createRoot(container).render(<Frame />))
-  const feedback = document.createElement('div')
-  document.body.append(feedback)
-  flushSync(() => createRoot(feedback).render(<Toaster />))
+  if (!document.querySelector('[data-desktop-toaster="1"]')) {
+    const feedback = document.createElement('div')
+    feedback.setAttribute('data-desktop-toaster', '1')
+    document.body.append(feedback)
+    flushSync(() => createRoot(feedback).render(<Toaster />))
+  }
 }
 
 install()

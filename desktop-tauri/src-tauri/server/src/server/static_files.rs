@@ -26,7 +26,7 @@
 //!     给 `.js`/`.css` 覆盖了长 `max-age`，新版入口页给出的 `?v=` 也会命中全新缓存键。
 //! 压缩由 `compression` 中间件统一处理，这里只声明 `Vary: Accept-Encoding`。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -460,8 +460,10 @@ fn is_safe_chunk_filename(name: &str) -> bool {
             .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "js" | "mjs"))
 }
 
-/// 从 ESM 产物中提取静态 `./chunks/<name>.js` 导入（忽略 `import("...")` 动态按需导入）。
-fn extract_static_chunk_imports(js: &[u8]) -> Vec<String> {
+/// 从 ESM 产物中提取静态分片导入（忽略 `import("...")` 动态按需导入）：
+/// - `islands/ui.js`（`in_chunks_dir == false`）只匹配 `./chunks/<name>.js`；
+/// - `islands/chunks/*.js`（`in_chunks_dir == true`）同时支持同目录 `./<name>.js` 与 `./chunks/<name>.js`。
+fn extract_static_chunk_imports(js: &[u8], in_chunks_dir: bool) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(js) else {
         return Vec::new();
     };
@@ -494,9 +496,14 @@ fn extract_static_chunk_imports(js: &[u8]) -> Vec<String> {
             if pos < bytes.len() && matches!(bytes[pos], b'"' | b'\'') {
                 let quote = bytes[pos];
                 pos += 1;
-                let prefix = b"./chunks/";
-                if bytes[pos..].starts_with(prefix) {
-                    let name_start = pos + prefix.len();
+                let name_start = if bytes[pos..].starts_with(b"./chunks/") {
+                    Some(pos + b"./chunks/".len())
+                } else if in_chunks_dir && bytes[pos..].starts_with(b"./") {
+                    Some(pos + b"./".len())
+                } else {
+                    None
+                };
+                if let Some(name_start) = name_start {
                     let mut name_end = name_start;
                     while name_end < bytes.len() && bytes[name_end] != quote {
                         name_end += 1;
@@ -528,23 +535,24 @@ fn collect_preloads_with_cache(
     }
     let mut visited = HashSet::new();
     let mut ordered = Vec::new();
-    let mut frontier = vec![("islands/ui.js".to_string(), 0_u8)];
+    let mut frontier = VecDeque::from([("islands/ui.js".to_string(), 0_u8)]);
 
-    while let Some((rel_path, depth)) = frontier.pop() {
+    while let Some((rel_path, depth)) = frontier.pop_front() {
         if depth >= 2 || ordered.len() >= MAX_MODULE_PRELOADS {
             continue;
         }
         let Some(bytes) = read_file(&rel_path) else {
             continue;
         };
-        let imports = extract_static_chunk_imports(&bytes);
+        let in_chunks_dir = rel_path.starts_with("islands/chunks/");
+        let imports = extract_static_chunk_imports(&bytes, in_chunks_dir);
         for target in imports {
             if ordered.len() >= MAX_MODULE_PRELOADS {
                 break;
             }
             if visited.insert(target.clone()) {
                 ordered.push(target.clone());
-                frontier.push((target, depth + 1));
+                frontier.push_back((target, depth + 1));
             }
         }
     }
@@ -1139,5 +1147,77 @@ mod tests {
         ).await;
         assert_eq!(chunk_resp.status(), StatusCode::OK);
         assert_eq!(chunk_resp.headers()[header::CACHE_CONTROL], CACHE_CONTROL_IMMUTABLE);
+    }
+
+    #[test]
+    fn extract_static_chunk_imports_supports_chunks_and_sibling_imports() {
+        let entry_js = br#"import"./chunks/ui-core-AAA111.js";import"./ignored-root.js";const f=()=>import("./chunks/lazy-ZZZ.js");"#;
+        assert_eq!(
+            extract_static_chunk_imports(entry_js, false),
+            vec!["islands/chunks/ui-core-AAA111.js"]
+        );
+
+        let chunk_js = br#"import{r as e}from"./vendor-react-BBB222.js";import"./side-effect-CCC333.js";import{x}from"../ui.js";import"./sub/nested.js";const g=()=>import("./accounts-page-DDD444.js");"#;
+        assert_eq!(
+            extract_static_chunk_imports(chunk_js, true),
+            vec![
+                "islands/chunks/vendor-react-BBB222.js",
+                "islands/chunks/side-effect-CCC333.js",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn two_layer_modulepreload_injects_core_and_vendor_for_disk_and_embedded() {
+        let dir = std::env::temp_dir().join(format!("a2a_static_preload_2layer_{}", std::process::id()));
+        let _guard = TempDirGuard(dir.clone());
+        write_fixture(
+            &dir,
+            "index.html",
+            "<!doctype html><html><head><title>t</title></head><body><script type=\"module\" src=\"islands/ui.js\"></script></body></html>",
+        );
+        write_fixture(&dir, "islands/ui.js", "import\"./chunks/ui-core-AAA111.js\";");
+        write_fixture(
+            &dir,
+            "islands/chunks/ui-core-AAA111.js",
+            "import{a as b}from\"./vendor-react-BBB222.js\";export const go=()=>import(\"./accounts-page-CCC333.js\");void b;",
+        );
+        write_fixture(&dir, "islands/chunks/vendor-react-BBB222.js", "export const a=1;");
+        write_fixture(&dir, "islands/chunks/accounts-page-CCC333.js", "export const p=1;");
+
+        let resp = serve(Request::builder().uri("/").body(Body::empty()).unwrap(), dir).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = read_text(resp).await;
+        let core_tag = "<link rel=\"modulepreload\" href=\"islands/chunks/ui-core-AAA111.js\">";
+        let vendor_tag = "<link rel=\"modulepreload\" href=\"islands/chunks/vendor-react-BBB222.js\">";
+        let core_pos = html.find(core_tag).expect("should preload ui-core");
+        let vendor_pos = html.find(vendor_tag).expect("should preload vendor-react from ui-core");
+        assert!(core_pos < vendor_pos, "ui-core should be preloaded before its dependency");
+        assert!(!html.contains("accounts-page-CCC333.js"), "dynamic page chunk must not be preloaded");
+
+        let mut map = HashMap::new();
+        map.insert(
+            "/index.html",
+            ("W/\"3.7.7-2layer-html\"", b"<html><head></head><body><script type=\"module\" src=\"islands/ui.js\"></script></body></html>".as_slice()),
+        );
+        map.insert(
+            "/islands/ui.js",
+            ("W/\"3.7.7-2layer-ui\"", b"import\"./chunks/ui-core-EMB111.js\";".as_slice()),
+        );
+        map.insert(
+            "/islands/chunks/ui-core-EMB111.js",
+            ("W/\"3.7.7-2layer-core\"", b"import{r}from\"./vendor-react-EMB222.js\";export const x=()=>import(\"./lazy-EMB333.js\");void r;".as_slice()),
+        );
+        map.insert(
+            "/islands/chunks/vendor-react-EMB222.js",
+            ("W/\"3.7.7-2layer-vendor\"", b"export const r=1;".as_slice()),
+        );
+        let assets: Arc<dyn EmbeddedUiAssets> = Arc::new(MockEmbeddedAssets(map));
+        let emb_resp = serve_embedded(Request::builder().uri("/").body(Body::empty()).unwrap(), assets).await;
+        assert_eq!(emb_resp.status(), StatusCode::OK);
+        let emb_html = read_text(emb_resp).await;
+        assert!(emb_html.contains("<link rel=\"modulepreload\" href=\"islands/chunks/ui-core-EMB111.js\">"));
+        assert!(emb_html.contains("<link rel=\"modulepreload\" href=\"islands/chunks/vendor-react-EMB222.js\">"));
+        assert!(!emb_html.contains("lazy-EMB333.js"));
     }
 }

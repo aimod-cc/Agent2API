@@ -2444,11 +2444,19 @@ impl RpcAdapter {
             peek_initial_error,
         ).with_conversation(if stream { conversation.take() } else { None })
             .with_workbuddy(workbuddy_failure);
+        if stream {
+            source = source.with_idle_timeout(Duration::from_millis(
+                crate::server::config::timeout_settings().stream_idle_ms(),
+            ));
+        }
         if peek_initial_error {
             if let Err(error) = source.peek_initial_inband_error().await {
                 drop(source);
                 if telemetry.is_cancelled() {
                     return Err(crate::server::core::upstream::cancellation::cancelled_error());
+                }
+                if error.code.as_deref() == Some("upstream_timeout") {
+                    return Err(error);
                 }
                 return Err(self.classify_inband_stream_error(error).await);
             }

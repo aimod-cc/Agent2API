@@ -7,7 +7,7 @@ declare global {
   }
 }
 
-export type ServerEntry = { id: string; name: string; base: string; authKind?: 'admin' | 'api-key' | null; authLabel?: string }
+export type ServerEntry = { id: string; name: string; base: string; entryPath?: string; authKind?: 'admin' | 'api-key' | null; authLabel?: string }
 export type ServerState = {
   activeServerId: string
   connection: string
@@ -37,7 +37,7 @@ export type Probe = {
     oauth?: { github?: boolean; google?: boolean; oidc?: boolean; oidcName?: string }
   }
 }
-export type DesktopTarget = { id: string; base: string; name: string; connection: string }
+export type DesktopTarget = { id: string; base: string; name: string; entryPath?: string; connection: string }
 export type ConnectionBridge = {
   platform?: string
   clientVersion?: string
@@ -91,8 +91,10 @@ export function openAboutSettings(options?: { focusClientUpdate?: boolean; start
   }
 }
 export async function openRemoteInBrowser(): Promise<void> {
-  const url = target()?.base
-  if (!url) return
+  const current = target()
+  if (!current?.base) return
+  const entry = (current.entryPath || '').trim().replace(/^\/+|\/+$/g, '')
+  const url = entry ? `${current.base.replace(/\/+$/, '')}/${entry}` : current.base
   const api = connectionBridge()
   if (api?.openReleasePage) {
     await api.openReleasePage(url)

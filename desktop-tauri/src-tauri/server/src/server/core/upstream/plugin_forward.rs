@@ -33,7 +33,10 @@ pub(super) async fn forward(
         };
         let result = adapter.forward_conversation(store, account, body, headers, proxy.clone(), stream, telemetry).await;
         let Err(mut error) = result else { return result; };
-        if telemetry.is_cancelled() { return Err(super::cancellation::cancelled_error()); }
+        if telemetry.is_cancelled() {
+            if let Some(capture) = telemetry.capture() { capture.mark_cancelled(); }
+            return Err(super::cancellation::cancelled_error());
+        }
         let relogin_required = !account.is_empty()
             && crate::server::core::account_error_semantics::is_relogin_required(
                 Some(adapter.provider_id()),
@@ -71,6 +74,7 @@ pub(super) async fn forward(
             super::error_policy_finish::persist_account_action(store, account, true, None, &policy.reason);
         }
         if blocked_or_started || decision.hard_stop {
+            telemetry.record_capture_error(&error, budget.used(), true);
             if decision.hard_stop && !account.is_empty() {
                 super::error_policy_finish::persist_account_action(
                     store,
@@ -82,7 +86,10 @@ pub(super) async fn forward(
             }
             return Err(error);
         }
-        if !adapter.forwards_response() { return Err(error); }
+        if !adapter.forwards_response() {
+            telemetry.record_capture_error(&error, budget.used(), budget.used() > 0);
+            return Err(error);
+        }
         if decision.refreshes() {
             if relogin_required
                 || refreshed
@@ -91,8 +98,10 @@ pub(super) async fn forward(
                 || crate::server::core::blocking::in_place(|| store.needs_relogin(account))
                 || !budget.can_wait_for(&decision, decision.retry_delay(0))
             {
+                telemetry.record_capture_error(&error, budget.used(), budget.used() > 0);
                 return Err(error);
             }
+            telemetry.record_capture_error(&error, budget.used(), false);
             let refresh_before = crate::server::core::blocking::in_place(|| store.credential_stamp(account));
             let refresh = adapter.refresh_access_token(store, account);
             let refreshed_result = if let Some(cancel) = telemetry.cancel_token() {
@@ -125,16 +134,21 @@ pub(super) async fn forward(
             super::error_policy_send::sleep_or_cancel(telemetry, delay).await;
             refreshed = true; last_error = Some(error); continue;
         }
-        if relogin_required || !decision.retries() || budget.remaining_for(&decision) == 0 { return Err(error); }
+        if relogin_required || !decision.retries() || budget.remaining_for(&decision) == 0 {
+            telemetry.record_capture_error(&error, budget.used(), budget.used() > 0);
+            return Err(error);
+        }
         let suggested = adapter.retry_decision_async(status, &detail, budget.used(), budget.limit_for(&decision)).await;
         let (delay, reason) = match suggested {
             RetryDecision::Retry { delay_ms, reason } => (decision.retry_delay(delay_ms), reason),
             RetryDecision::Default | RetryDecision::Stop { .. } => (decision.retry_delay(0), "按统一错误规则在原账号重发".to_string()),
         };
         if !budget.take_retry_for(&decision, delay) {
+            telemetry.record_capture_error(&error, budget.used(), budget.used() > 0);
             error_policy::note(telemetry, &decision, Some("重发次数或累计等待已用尽，不缩短上游恢复时间"));
             return Err(error);
         }
+        telemetry.record_capture_error(&error, budget.used().saturating_sub(1), false);
         telemetry.note_attempt_retry(&reason, Some(i64::from(status)), delay, Some(&error.message));
         if let Some(cancel) = telemetry.cancel_token() {
             tokio::select! {

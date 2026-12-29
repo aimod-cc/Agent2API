@@ -380,7 +380,17 @@
           headers['Authorization'] = 'Bearer ' + token;
         }
         panelFetch('/api/session', { headers: headers }).then(function (resp) {
-          if (resp.ok) window.location.href = postLoginTarget();
+          if (resp.ok) {
+            window.location.href = postLoginTarget();
+            return;
+          }
+          if (resp.status === 429) {
+            return resp.json().then(function (payload) {
+              if (payload && payload.code === 'ip_blacklisted' && typeof payload.error === 'string' && payload.error) {
+                errorEl.textContent = payload.error;
+              }
+            }).catch(function () {});
+          }
         }).catch(function () { /* 未登录，留在本页 */ });
       })();
 

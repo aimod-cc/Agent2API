@@ -1,7 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  fetchCustomProviders,
-  fetchManageModels,
   refreshModelsCatalog,
   saveCustomProviderModels,
   setModelEnabled,
@@ -9,12 +7,20 @@ import {
   type ManageModel,
   type ManageView,
 } from '../core/api'
-import { copyText, providerDisplayName, syncProviderLabels } from '../core/format'
+import { copyText, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
-import { formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, syncPricingDisplay, usePricingDisplay } from '../core/pricing'
+import { formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay } from '../core/pricing'
+import {
+  getCachedModels,
+  isModelsCacheFresh,
+  loadCachedModels,
+  subscribePageCache,
+  updateCachedModels,
+} from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
+  CommonCard,
   CommonScaffold,
   CommonSwitch,
   EmptyBlock,
@@ -70,55 +76,60 @@ function buildCustomManageModels(providers: CustomProviderRecord[]): ManageModel
   return result
 }
 
-export function ModelsView() {
-  const { server, revision, navTabs } = useStore()
+export function ModelsView({ active = true }: { active?: boolean }) {
+  const { server, refreshSeq, navTabs } = useStore()
   const pricing = usePricingDisplay()
-  const [manage, setManage] = useState<ManageView | null>(null)
-  const [customProviders, setCustomProviders] = useState<CustomProviderRecord[]>([])
+  const [manage, setManage] = useState<ManageView | null>(() => getCachedModels()?.manage ?? null)
+  const [customProviders, setCustomProviders] = useState<CustomProviderRecord[]>(
+    () => getCachedModels()?.customProviders ?? [],
+  )
+  const [loading, setLoading] = useState(() => !getCachedModels() && Boolean(server?.base))
   const [keyword, setKeyword] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE)
 
-  const loadModels = async (signal?: AbortSignal) => {
+  useEffect(() => {
+    return subscribePageCache(() => {
+      const cached = getCachedModels()
+      if (cached) {
+        setManage(cached.manage)
+        setCustomProviders(cached.customProviders)
+      }
+    })
+  }, [])
+
+  const loadModels = useCallback(async (force = false) => {
     const id = serverIdentity()
-    if (!server?.base) return
+    if (!server?.base) {
+      setLoading(false)
+      return
+    }
+    const cached = getCachedModels()
+    if (cached) {
+      setManage(cached.manage)
+      setCustomProviders(cached.customProviders)
+    }
+    if (!force && isModelsCacheFresh()) {
+      setLoading(false)
+      return
+    }
+    setLoading(true)
     try {
-      const [res, customRes] = await Promise.all([
-        fetchManageModels(signal),
-        fetchCustomProviders(signal).catch(() => ({ providers: [] as CustomProviderRecord[] })),
-      ])
+      const bundle = await loadCachedModels({ force })
       if (serverIdentity() !== id) return
-      const customs = Array.isArray(customRes?.providers) ? customRes.providers : []
-      syncProviderLabels([
-        ...(res.providers || []),
-        ...customs.map(cp => ({ provider: cp.id, providerLabel: cp.name || cp.id })),
-      ])
-      const extra = res as {
-        pricingSettings?: {
-          currency?: 'usd' | 'cny'
-          fx?: { rate: number; updatedAt: number; stale: boolean; fallback: boolean }
-        }
-      }
-      if (extra?.pricingSettings) {
-        syncPricingDisplay({
-          currency: extra.pricingSettings.currency,
-          exchangeRate: extra.pricingSettings.fx?.rate,
-          fx: extra.pricingSettings.fx,
-        })
-      }
-      setManage(res)
-      setCustomProviders(customs)
+      setManage(bundle.manage)
+      setCustomProviders(bundle.customProviders)
     } catch {
       /* ignore */
+    } finally {
+      if (serverIdentity() === id) setLoading(false)
     }
-  }
+  }, [server?.base])
 
   useEffect(() => {
-    const ac = new AbortController()
-    void loadModels(ac.signal)
-    return () => ac.abort()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, server?.base])
+    if (!active || !server?.base) return
+    void loadModels(false)
+  }, [active, refreshSeq, server?.base, loadModels])
 
   const models = useMemo(
     () => [...(manage?.models || []), ...buildCustomManageModels(customProviders)],
@@ -149,7 +160,7 @@ export function ModelsView() {
     try {
       await refreshModelsCatalog()
       store.toast(t('模型目录已刷新'), 'success')
-      await loadModels()
+      await loadModels(true)
       void store.refresh(true)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('刷新目录失败'), 'danger')
@@ -217,12 +228,16 @@ export function ModelsView() {
           mappings: nextMappings,
         })
         if (res?.provider) {
-          setCustomProviders(prev => prev.map(cp => (cp.id === provider ? res.provider! : cp)))
+          setCustomProviders(prev => {
+            const nextList = prev.map(cp => (cp.id === provider ? res.provider! : cp))
+            updateCachedModels({ customProviders: nextList })
+            return nextList
+          })
         }
         store.toast(next ? t('已启用模型 {id}', { id }) : t('已停用模型 {id}', { id }), 'success')
       } catch (err) {
         store.toast(err instanceof Error ? err.message : t('修改模型状态失败'), 'danger')
-        void loadModels()
+        void loadModels(true)
       }
       return
     }
@@ -239,12 +254,14 @@ export function ModelsView() {
     try {
       const updated = await setModelEnabled({ id, provider, enabled: next })
       if (updated && typeof updated === 'object' && 'models' in updated) {
-        setManage(updated as ManageView)
+        const nextManage = updated as ManageView
+        setManage(nextManage)
+        updateCachedModels({ manage: nextManage })
       }
       store.toast(next ? t('已启用模型 {id}', { id }) : t('已停用模型 {id}', { id }), 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('修改模型状态失败'), 'danger')
-      void loadModels()
+      void loadModels(true)
     }
   }
 
@@ -304,13 +321,21 @@ export function ModelsView() {
           <TonalIconButton
             icon='refresh'
             disabled={refreshing}
+            spinning={refreshing || loading}
             onClick={handleRefreshCatalog}
             title={t('刷新模型目录')}
           />
         </>
       }
     >
-      {filteredModels.length === 0 ? (
+      {!manage && loading ? (
+        <CommonCard>
+          <div className='fc-inline-loading'>
+            <span className='fc-inline-spinner' aria-hidden='true' />
+            <span>{t('正在加载模型列表…')}</span>
+          </div>
+        </CommonCard>
+      ) : filteredModels.length === 0 ? (
         <EmptyBlock
           icon='cube'
           title={models.length === 0 ? t('暂无可管理模型') : t('没有找到匹配的模型')}

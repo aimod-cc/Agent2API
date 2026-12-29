@@ -154,6 +154,8 @@ http://<서버IP>:3065/
 | `AGENT2API_TRUSTED_PROXIES` | 신뢰할 리버스 프록시 IP/CIDR 허용 목록(쉼표 구분, 예: `127.0.0.1/32,10.0.0.0/8`). 비워 두면 전달 헤더를 신뢰하지 않으며, 직접 연결 주소가 일치할 때만 `X-Forwarded-For`를 오른쪽부터 해석해 실제 클라이언트 IP를 기록 |
 | `AGENT2API_IP_WHITELIST` | 전역 IP 화이트리스트 읽기 전용 보충 규칙(쉼표 구분 IP/CIDR, 예: `10.0.0.0/8,203.0.113.5`). 데이터베이스 규칙과 병합 적용되며 화면에 읽기 전용으로 표시 |
 | `AGENT2API_IP_WHITELIST_DISABLE` | `1` / `true` / `on`으로 설정하면 전역 IP 화이트리스트를 임시 우회(오잠금 긴급 해제용, 복구 후 제거하고 재시작) |
+| `AGENT2API_PANEL_ENTRY` | 관리 패널 로그인 안전 입구 경로 지정(6~64자 영문/숫자/`-`/`_`, 예: `my-panel-8a3f`). 설정 시 `/<입구>`를 거치지 않은 패널·로그인 요청에 404 반환, 화면에는 읽기 전용으로 표시 |
+| `AGENT2API_PANEL_ENTRY_DISABLE` | `1` / `true` / `on`으로 설정하면 로그인 안전 입구 검사를 임시 우회(입구 분실 시 긴급 해제용, 복구 후 제거하고 재시작) |
 | `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | 관리자 로그인 활성 시 무제한 API 키의 일반 관리 API 접근 허용 여부를 재정의(`1`/`true`/`0`/`false`). 미설정 시 패널 설정을 따름(기본 꺼짐). 고위험 보안 설정은 항상 관리자 세션이 필수 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 추론 요청 본문의 최대 크기(바이트 단위 양의 정수, 기본값은 무제한). 초과하면 HTTP 413을 반환합니다. |
 | `AGENT2API_PANEL_PORT` | 패널을 별도 포트로 분리: 관리 플레인이 그 포트에서 수신하고 주 포트는 `/v1/*` 만 제공 |
@@ -216,6 +218,8 @@ services:
 | `AGENT2API_TRUSTED_PROXIES` | 신뢰할 리버스 프록시 IP/CIDR 허용 목록(쉼표 구분, 예: Docker 기본 브리지 `172.17.0.1/32` 또는 내부 대역 `172.16.0.0/12`). 비워 두면 전달 헤더를 신뢰하지 않으며, 직접 연결 주소가 일치할 때만 `X-Forwarded-For`를 오른쪽부터 해석해 실제 클라이언트 IP를 기록. Nginx 등 프록시 뒤에서는 로그인 무차별 대입 차단으로 브리지 IP가 일괄 차단되는 것을 막기 위해 반드시 설정 권장 |
 | `AGENT2API_IP_WHITELIST` | 전역 IP 화이트리스트 읽기 전용 보충 규칙(쉼표 구분 IP/CIDR, 예: `10.0.0.0/8,203.0.113.5`). 데이터베이스 규칙과 병합 적용되며 화면에 읽기 전용으로 표시 |
 | `AGENT2API_IP_WHITELIST_DISABLE` | `1` / `true` / `on`으로 설정하면 전역 IP 화이트리스트를 임시 우회(오잠금 긴급 해제용, 복구 후 제거하고 재시작) |
+| `AGENT2API_PANEL_ENTRY` | 관리 패널 로그인 안전 입구 경로 지정(6~64자 영문/숫자/`-`/`_`, 예: `my-panel-8a3f`). 설정 시 `/<입구>`를 거치지 않은 패널·로그인 요청에 404 반환, 화면에는 읽기 전용으로 표시 |
+| `AGENT2API_PANEL_ENTRY_DISABLE` | `1` / `true` / `on`으로 설정하면 로그인 안전 입구 검사를 임시 우회(입구 분실 시 긴급 해제용, 복구 후 제거하고 재시작) |
 | `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | 관리자 로그인 활성 시 무제한 API 키의 일반 관리 API 접근 허용 여부를 재정의(`1`/`true`/`0`/`false`). 미설정 시 패널 설정을 따름(기본 꺼짐). 고위험 보안 설정은 항상 관리자 세션이 필수 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 추론 요청 본문의 최대 크기(바이트 단위 양의 정수, 기본값은 무제한). 초과하면 HTTP 413을 반환합니다. |
 | `AGENT2API_ALLOW_NO_KEY` | `1`이면 fail-closed 해제(키 미설정이어도 `/v1` 허용, 순수 내부망 한정) |
@@ -359,6 +363,11 @@ location = /api/panel/events {
 >
 > 1. **권장(임시 우회)**: 서비스 또는 컨테이너에 `AGENT2API_IP_WHITELIST_DISABLE=1`을 추가하고 재시작하면 화이트리스트 검사를 임시로 건너뜁니다. 로그인하여 「설정 → 보안 → 전역 IP 화이트리스트」에서 규칙을 수정하거나 비활성화한 뒤, 해당 변수를 제거하고 다시 재시작하세요.
 > 2. **데이터베이스 초기화**: 화이트리스트는 `agent2api.db`의 `kv` 테이블(`panelIpWhitelist` 키)에 저장됩니다. 서비스/컨테이너를 중지하고 `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpWhitelist';"` 실행 후 다시 시작하세요(계정, 게이트웨이 키, 로그에는 영향이 없습니다).
+>
+> **로그인 안전 입구를 잊어버린 경우 복구 방법**
+>
+> 1. **권장(임시 우회)**: 서비스 또는 컨테이너에 `AGENT2API_PANEL_ENTRY_DISABLE=1`을 추가하고 재시작하면 안전 입구 검사를 임시로 건너뜁니다. 로그인 후 「설정 → 보안 → 관리 패널 안전 입구」에서 확인·수정하거나 비활성화한 뒤, 해당 변수를 제거하고 다시 재시작하세요.
+> 2. **데이터베이스 초기화**: 안전 입구는 `agent2api.db`의 `kv` 테이블(`panelSafeEntry` 키)에 저장됩니다. 서비스/컨테이너를 중지하고 `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelSafeEntry';"` 실행 후 다시 시작하세요(계정, 게이트웨이 키, 로그에는 영향이 없습니다).
 
 ## 모바일
 

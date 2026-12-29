@@ -3,6 +3,7 @@ const params = new URLSearchParams(location.search);
 const target = __AGENT2API_REMOTE__ ? Object.freeze({
   connection: params.get('connection') || 'missing', id: params.get('server') || '',
   base: params.get('base') || '', name: params.get('name') || '',
+  entryPath: params.get('entry') || '',
 }) : null;
 // 老页面中的原始管理请求也要携带创建这个页面时的目标，绝不在重试时重新选择服务器。
 window.wbServerConnection = target?.connection;

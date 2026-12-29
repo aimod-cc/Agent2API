@@ -22,6 +22,12 @@ impl StreamEvents {
     pub(crate) fn poll_recv(&mut self, context: &mut Context<'_>) -> Poll<Option<StreamEvent>> {
         Pin::new(&mut self.inner).poll_recv(context)
     }
+
+    pub(crate) fn try_recv(
+        &mut self,
+    ) -> Result<StreamEvent, tokio::sync::mpsc::error::TryRecvError> {
+        self.inner.try_recv()
+    }
 }
 
 impl From<UnboundedReceiver<StreamEvent>> for StreamEvents {

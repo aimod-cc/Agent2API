@@ -505,6 +505,9 @@
   border-radius: 99px;
 }
 
+.req-detail-wf-seg.is-queue,
+.req-detail-wf-dot.is-queue { background: color-mix(in srgb, var(--warn, #d97706) 78%, transparent); }
+
 .req-detail-wf-seg.is-ttft,
 .req-detail-wf-dot.is-ttft { background: color-mix(in srgb, var(--text) 45%, transparent); }
 

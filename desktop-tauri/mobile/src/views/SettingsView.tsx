@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { compactRequestsDb, fetchGatewayConfig, fetchStorageInfo, saveGatewayConfig, type StorageSummary } from '../core/api'
 import { logout } from '../core/auth'
 import { probe } from '../core/client'
@@ -47,7 +47,7 @@ const UNITS_OPTIONS: ReadonlyArray<{ id: UnitsPreference; label: string }> = [
   { id: 'en', label: 'k / M / B' },
 ]
 
-export function SettingsView() {
+export function SettingsView({ active = true }: { active?: boolean }) {
   const {
     server,
     servers,
@@ -60,7 +60,7 @@ export function SettingsView() {
     loading,
     sessionError,
     mobileUpdate,
-    revision,
+    refreshSeq,
   } = useStore()
   const currentLocale = rawLocale()
   const [loginNoAutoOpen, setLoginNoAutoOpen] = useLoginNoAutoOpen()
@@ -71,6 +71,10 @@ export function SettingsView() {
   const [compacting, setCompacting] = useState(false)
   const [probing, setProbing] = useState(false)
   const [gatewayVer, setGatewayVer] = useState<string>('')
+  const configFetchedAtRef = useRef(0)
+  const configRefreshSeqRef = useRef(-1)
+  const metaFetchedAtRef = useRef(0)
+  const metaRefreshSeqRef = useRef(-1)
 
   const [updatePhase, setUpdatePhase] = useState<
     'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'downloaded'
@@ -82,13 +86,23 @@ export function SettingsView() {
   const selfUpdate = canSelfUpdate()
 
   useEffect(() => {
-    if (!session) return
+    if (!active || !session) return
+    const now = Date.now()
+    if (
+      configRefreshSeqRef.current === refreshSeq
+      && configFetchedAtRef.current > 0
+      && now - configFetchedAtRef.current < 60_000
+    ) {
+      return
+    }
+    configRefreshSeqRef.current = refreshSeq
+    configFetchedAtRef.current = now
     const controller = new AbortController()
     fetchGatewayConfig(controller.signal)
       .then(cfg => setNewAccountsDisabled(cfg?.newAccountsDisabledByDefault === true))
       .catch(() => {})
     return () => controller.abort()
-  }, [session, server, revision])
+  }, [active, session, server, refreshSeq])
 
   async function toggleNewAccountsDisabled(next: boolean) {
     if (!session || newAccountsDisabledBusy) return
@@ -130,9 +144,19 @@ export function SettingsView() {
   }, [mobileUpdate])
 
   useEffect(() => {
+    if (!active || !server?.base) return
+    const now = Date.now()
+    if (
+      metaRefreshSeqRef.current === refreshSeq
+      && metaFetchedAtRef.current > 0
+      && now - metaFetchedAtRef.current < 60_000
+    ) {
+      return
+    }
+    metaRefreshSeqRef.current = refreshSeq
+    metaFetchedAtRef.current = now
     const controller = new AbortController()
     const id = serverIdentity()
-    if (!server?.base) return
     fetchStorageInfo(controller.signal)
       .then(info => {
         if (serverIdentity() === id) setStorage(info)
@@ -144,7 +168,7 @@ export function SettingsView() {
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [revision, server?.base])
+  }, [active, refreshSeq, server?.base])
 
   const handleCompactDb = async () => {
     if (compacting) return

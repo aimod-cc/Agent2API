@@ -21,11 +21,15 @@
 
 pub(super) mod workbuddy;
 
+#[cfg(test)]
+mod guard_tests;
+
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures::Stream;
@@ -33,9 +37,13 @@ use serde_json::{json, Value};
 
 use agent2api_provider_protocol as proto;
 
+use crate::server::core::upstream::stall::{self, SseActivityScanner};
 use crate::server::core::upstream::usage::RequestTelemetry;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
+
+const DEFAULT_DONE_GRACE: Duration = Duration::from_secs(2);
+const MAX_DONE_GRACE_DRAIN: usize = 16;
 
 pub(crate) type FailureSlot = Arc<Mutex<Option<GatewayError>>>;
 pub(crate) type PrivateFailureSlot = Arc<Mutex<Option<Value>>>;
@@ -90,6 +98,10 @@ impl UsageSniffer {
         }
     }
 
+    fn ends_with_event_boundary(&self) -> bool {
+        self.line_bytes == 0 && self.data.is_empty() && !self.skipping_event
+    }
+
     fn finish(&mut self, telemetry: &RequestTelemetry) {
         if self.line_bytes > 0 { self.consume_line(telemetry); }
         // 流已到达 EOF，末尾缓冲事件即完整边界；避免上游 `[DONE]` 缺少尾部空行时被误判为未结束。
@@ -125,6 +137,9 @@ impl UsageSniffer {
                 let payload = payload.strip_prefix(b" ").unwrap_or(payload);
                 self.data.extend_from_slice(payload);
                 self.data.push(b'\n');
+                if self.data.trim_ascii() == b"[DONE]" {
+                    self.done = true;
+                }
                 // 聚合器逐行识别错误；本家完整JSON行到达即可记住，不能等空行而漏过聚合早退。
                 if self.workbuddy { self.consume_data(telemetry, false); }
             }
@@ -238,6 +253,14 @@ pub(crate) struct RpcStream {
     workbuddy_tail: Option<WorkbuddyTail>,
     workbuddy_synthetic: bool,
     settling: Option<futures::future::BoxFuture<'static, ()>>,
+    /// 流式请求空闲超时时长（仅 `stream == true` 时启用，非流式交由外层 `body_ms` 管控）
+    idle_timeout: Option<Duration>,
+    idle_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// 收到 `[DONE]` 后等待插件自然返回 `Done(Ok)` 的短宽限期（流式与非流式均生效）
+    done_grace: Duration,
+    done_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
+    /// SSE 有效载荷扫描器：过滤空分片、空白行与 `: keepalive` 心跳注释，防止无限续命
+    activity: SseActivityScanner,
 }
 
 impl RpcStream {
@@ -302,8 +325,10 @@ impl RpcStream {
             defer_telemetry_error: defer_initial_error,
             ..UsageSniffer::default()
         };
+        let mut activity = SseActivityScanner::new();
         if let Some(bytes) = pending {
             if usage.workbuddy { let _ = credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES); }
+            activity.feed(&bytes);
             usage.feed(&bytes, &telemetry);
             queue.push_back(Bytes::from(bytes));
         }
@@ -326,6 +351,63 @@ impl RpcStream {
             workbuddy_tail: None,
             workbuddy_synthetic: false,
             settling: None,
+            idle_timeout: None,
+            idle_sleep: None,
+            done_grace: DEFAULT_DONE_GRACE,
+            done_sleep: None,
+            activity,
+        }
+    }
+
+    /// 启用流式响应空闲超时（仅流式请求调用；非流式由外层总超时管控）。
+    pub(super) fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = Some(timeout);
+        if !self.usage.done && !self.ended && !self.raw {
+            self.idle_sleep = Some(Box::pin(tokio::time::sleep(timeout)));
+        } else {
+            self.sync_done_grace();
+        }
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_done_grace(mut self, grace: Duration) -> Self {
+        self.done_grace = grace;
+        if self.done_sleep.is_some() {
+            self.done_sleep = Some(Box::pin(tokio::time::sleep(grace)));
+        }
+        self
+    }
+
+    fn clear_timers(&mut self) {
+        self.idle_sleep = None;
+        self.done_sleep = None;
+    }
+
+    fn reset_idle_timer(&mut self) {
+        if self.raw || self.ended || self.usage.done {
+            return;
+        }
+        if let Some(timeout) = self.idle_timeout {
+            let deadline = tokio::time::Instant::now() + timeout;
+            match self.idle_sleep.as_mut() {
+                Some(sleep) => sleep.as_mut().reset(deadline),
+                None => self.idle_sleep = Some(Box::pin(tokio::time::sleep_until(deadline))),
+            }
+        }
+    }
+
+    /// 确认已收到 `[DONE]` 且不存在未决 WorkBuddy 错误时，撤销空闲超时并一次性武装宽限计时器。
+    fn sync_done_grace(&mut self) {
+        if self.raw || self.ended || !self.usage.done {
+            return;
+        }
+        if self.workbuddy_tail.is_some() || self.workbuddy_error().is_some() {
+            return;
+        }
+        self.idle_sleep = None;
+        if self.done_sleep.is_none() {
+            self.done_sleep = Some(Box::pin(tokio::time::sleep(self.done_grace)));
         }
     }
 
@@ -334,6 +416,7 @@ impl RpcStream {
         self.workbuddy_owner = owner;
         // constructor中已嗅探pending首块，此时补同一处理，不允许首块绕过记账。
         if self.workbuddy { self.capture_frame_failure(); self.wait_workbuddy_tail(); }
+        self.sync_done_grace();
         self
     }
 
@@ -356,6 +439,7 @@ impl RpcStream {
     fn wait_workbuddy_tail(&mut self) {
         if !self.workbuddy || self.workbuddy_owner.is_none() || self.workbuddy_tail.is_some()
             || self.workbuddy_error().is_none() { return; }
+        self.clear_timers();
         if self.ended { self.start_settlement(); return; }
         self.workbuddy_tail = Some(WorkbuddyTail {
             until: Box::pin(tokio::time::sleep(std::time::Duration::from_secs(1))), events: 0, bytes: 0,
@@ -363,6 +447,7 @@ impl RpcStream {
     }
 
     fn finish_workbuddy_tail(&mut self) {
+        self.clear_timers();
         self.workbuddy_tail = None;
         self.close_conversation();
         self.usage.finish(&self.telemetry);
@@ -448,20 +533,38 @@ impl RpcStream {
     pub(super) async fn peek_initial_inband_error(&mut self) -> Result<(), GatewayError> {
         const MAX_PEEK_BYTES: usize = 64 * 1024;
         const MAX_PEEK_CHUNKS: usize = 16;
+        const MAX_PEEK_INACTIVE_CHUNKS: usize = 256;
+
+        enum PeekWait {
+            Cancelled,
+            IdleTimeout,
+            Event(Option<StreamEvent>),
+        }
 
         let mut buffered_bytes: usize = self.pending.iter().map(Bytes::len).sum();
         let mut chunks_read: usize = 0;
+        let mut inactive_chunks: usize = 0;
 
         loop {
             if self.telemetry.is_cancelled() {
+                self.clear_timers();
                 self.close_conversation();
                 self.ended = true;
                 return Err(crate::server::core::upstream::cancellation::cancelled_error());
             }
             if let Some(error) = self.usage.failure.clone() {
+                self.clear_timers();
                 self.close_conversation();
                 self.ended = true;
                 return Err(frame_failure(&error));
+            }
+            if self.usage.done {
+                if !self.pending.is_empty() {
+                    self.telemetry.note_transport_frame();
+                }
+                self.release_deferred_telemetry_error();
+                self.sync_done_grace();
+                return Ok(());
             }
             if self.usage.non_error_event_seen {
                 if !self.pending.is_empty() {
@@ -473,6 +576,7 @@ impl RpcStream {
             if let Some(decision) = raw_json_initial_error(&self.pending) {
                 return match decision {
                     Ok(error) => {
+                        self.clear_timers();
                         self.close_conversation();
                         self.ended = true;
                         Err(error)
@@ -486,28 +590,61 @@ impl RpcStream {
                     }
                 };
             }
-            if self.ended || buffered_bytes >= MAX_PEEK_BYTES || chunks_read >= MAX_PEEK_CHUNKS {
+            if self.ended
+                || buffered_bytes >= MAX_PEEK_BYTES
+                || chunks_read >= MAX_PEEK_CHUNKS
+                || inactive_chunks >= MAX_PEEK_INACTIVE_CHUNKS
+            {
                 if !self.pending.is_empty() {
                     self.telemetry.note_transport_frame();
                 }
                 self.release_deferred_telemetry_error();
                 return Ok(());
             }
-            let event = if let Some(cancel) = self.telemetry.cancel_token() {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        self.close_conversation();
-                        self.ended = true;
-                        return Err(crate::server::core::upstream::cancellation::cancelled_error());
+            let cancel = self.telemetry.cancel_token();
+            let idle_sleep = self.idle_sleep.as_mut();
+            let events = &mut self.events;
+            let wait = tokio::select! {
+                biased;
+                _ = async {
+                    match cancel.as_deref() {
+                        Some(token) => token.cancelled().await,
+                        None => std::future::pending::<()>().await,
                     }
-                    event = self.events.recv() => event,
+                } => PeekWait::Cancelled,
+                _ = async {
+                    match idle_sleep {
+                        Some(sleep) => sleep.as_mut().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => PeekWait::IdleTimeout,
+                event = events.recv() => PeekWait::Event(event),
+            };
+            let event = match wait {
+                PeekWait::Cancelled => {
+                    self.clear_timers();
+                    self.close_conversation();
+                    self.ended = true;
+                    return Err(crate::server::core::upstream::cancellation::cancelled_error());
                 }
-            } else {
-                self.events.recv().await
+                PeekWait::IdleTimeout => {
+                    let secs = self.idle_timeout.map_or(0, |timeout| timeout.as_secs());
+                    self.clear_timers();
+                    self.close_conversation();
+                    self.ended = true;
+                    return Err(
+                        GatewayError::with_status(
+                            504,
+                            format!("{}({secs}秒)", stall::IDLE_TIMEOUT_PREFIX),
+                        )
+                        .with_code("upstream_timeout"),
+                    );
+                }
+                PeekWait::Event(event) => event,
             };
             match event {
                 None => {
+                    self.clear_timers();
                     self.close_conversation();
                     self.usage.finish(&self.telemetry);
                     self.capture_frame_failure();
@@ -523,13 +660,20 @@ impl RpcStream {
                 Some(StreamEvent::Head(_)) => {}
                 Some(StreamEvent::Chunk(bytes)) => {
                     let _ = self.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
+                    let active = self.activity.feed(&bytes);
                     self.usage.feed(&bytes, &self.telemetry);
                     self.capture_frame_failure();
                     buffered_bytes = buffered_bytes.saturating_add(bytes.len());
-                    chunks_read += 1;
+                    if active {
+                        chunks_read += 1;
+                        self.reset_idle_timer();
+                    } else {
+                        inactive_chunks += 1;
+                    }
                     self.pending.push_back(Bytes::from(bytes));
                 }
                 Some(StreamEvent::Failed(message)) => {
+                    self.clear_timers();
                     self.close_conversation();
                     self.usage.finish(&self.telemetry);
                     self.capture_frame_failure();
@@ -543,6 +687,7 @@ impl RpcStream {
                     );
                 }
                 Some(StreamEvent::Done(Ok(_))) => {
+                    self.clear_timers();
                     self.close_conversation();
                     self.usage.finish(&self.telemetry);
                     self.capture_frame_failure();
@@ -572,6 +717,7 @@ impl RpcStream {
                     return Ok(());
                 }
                 Some(StreamEvent::Done(Err(error))) => {
+                    self.clear_timers();
                     self.close_conversation();
                     self.usage.finish(&self.telemetry);
                     self.capture_frame_failure();
@@ -628,6 +774,7 @@ impl RpcStream {
 
     /// 排上「错误帧 + [DONE]」收尾。
     fn finish_with_error(&mut self, message: &str) {
+        self.clear_timers();
         self.close_conversation();
         self.usage.finish(&self.telemetry);
         self.capture_frame_failure();
@@ -663,7 +810,167 @@ impl RpcStream {
             self.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
         }
     }
+
+    /// 流式响应空闲超时专用收尾（与 502 `runtime_stream_interrupted` 分离）：
+    /// - 在 `usage.finish()` 前检测半截 SSE 帧并按需补 `\n\n` 边界；
+    /// - `strict` 记 504 `upstream_timeout`；
+    /// - `workbuddy` 记 504 `"timeout"`（命中 `stopped` 跳过分类与冷却）并补 `proxy_error` + `[DONE]`；
+    /// - 普通 WASM/脚本插件记 504 `upstream_timeout` 并始终补 `proxy_error` + `[DONE]`。
+    fn finish_idle_timeout(&mut self, timeout: Duration) {
+        self.clear_timers();
+        self.close_conversation();
+        let needs_boundary = !self.usage.ends_with_event_boundary();
+        self.usage.finish(&self.telemetry);
+        self.capture_frame_failure();
+        let message = format!("{}({}秒)", stall::IDLE_TIMEOUT_PREFIX, timeout.as_secs());
+        if let Some(provider) = self.usage.strict_provider {
+            let failure = strict::fatal(provider, 504, "upstream_timeout");
+            self.finish_strict_error_with_boundary(failure, needs_boundary);
+            return;
+        }
+        if self.workbuddy {
+            let failure = GatewayError::with_status(504, message.clone()).with_code("timeout");
+            self.capture_failure(failure);
+            self.ended = true;
+            logging::console_line("[Model]", &format!("❌ {message}"));
+            self.start_settlement();
+            if self.settling.is_none() {
+                self.telemetry.note_error(&message);
+            }
+            if !self.usage.done {
+                if needs_boundary {
+                    self.pending.push_back(Bytes::from_static(b"\n\n"));
+                }
+                self.pending.push_back(crate::server::core::upstream::sse::sse_frame(&json!({
+                    "error": {
+                        "message": message,
+                        "type": "proxy_error",
+                    }
+                })));
+                self.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+            }
+            return;
+        }
+        self.capture_failure(
+            GatewayError::with_status(504, message.clone()).with_code("upstream_timeout"),
+        );
+        self.ended = true;
+        logging::console_line("[Model]", &format!("❌ {message}"));
+        self.telemetry.note_error(&message);
+        if !self.usage.done {
+            if needs_boundary {
+                self.pending.push_back(Bytes::from_static(b"\n\n"));
+            }
+            self.pending.push_back(crate::server::core::upstream::sse::sse_frame(&json!({
+                "error": {
+                    "message": message,
+                    "type": "proxy_error",
+                }
+            })));
+            // `idle_timeout` 仅对流式请求开启；即使生产 WASM 带有 failure 槽位也必须补 `[DONE]`
+            self.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+        }
+    }
+
+    /// `[DONE]` 后宽限期到期收口：先有限次非阻塞排空已排队事件，避免吞掉背压下已入队的错误终态。
+    fn finish_done_grace(&mut self) {
+        self.clear_timers();
+        for _ in 0..MAX_DONE_GRACE_DRAIN {
+            match self.events.try_recv() {
+                Ok(StreamEvent::Head(_)) => {}
+                Ok(StreamEvent::Chunk(bytes)) => {
+                    let _ = self.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
+                    let active = self.activity.feed(&bytes);
+                    self.usage.feed(&bytes, &self.telemetry);
+                    self.capture_frame_failure();
+                    self.telemetry.note_transport_frame();
+                    if self.workbuddy {
+                        self.wait_workbuddy_tail();
+                        if self.workbuddy_tail.is_some() || self.settling.is_some() {
+                            self.pending.push_back(Bytes::from(bytes));
+                            return;
+                        }
+                    }
+                    if active {
+                        self.pending.push_back(Bytes::from(bytes));
+                    }
+                }
+                Ok(StreamEvent::Done(Ok(_))) => {
+                    self.close_conversation();
+                    self.usage.finish(&self.telemetry);
+                    self.capture_frame_failure();
+                    if self.workbuddy {
+                        self.start_settlement();
+                    }
+                    self.ended = true;
+                    return;
+                }
+                Ok(StreamEvent::Done(Err(error))) => {
+                    self.handle_done_err(error);
+                    return;
+                }
+                Ok(StreamEvent::Failed(message)) => {
+                    self.handle_failed(message);
+                    return;
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    self.finish_with_error("插件流在收尾信号之前中断");
+                    return;
+                }
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+            }
+        }
+        self.close_conversation();
+        self.usage.finish(&self.telemetry);
+        self.capture_frame_failure();
+        if self.workbuddy {
+            self.start_settlement();
+        }
+        self.ended = true;
+    }
+
+    fn handle_failed(&mut self, message: String) {
+        self.clear_timers();
+        self.close_conversation();
+        if let Some(provider) = self.usage.strict_provider {
+            self.usage.finish(&self.telemetry);
+            self.capture_frame_failure();
+            self.finish_strict_error(strict::fatal(provider, 502, "runtime_stream_interrupted"));
+        } else {
+            self.finish_with_error(&message);
+        }
+    }
+
+    fn handle_done_err(&mut self, error: proto::WireError) {
+        self.clear_timers();
+        self.close_conversation();
+        if self.workbuddy || self.usage.strict_provider.is_some() {
+            self.usage.finish(&self.telemetry);
+            self.capture_frame_failure();
+        }
+        if let Some(provider) = self.usage.strict_provider {
+            if let Some((_, private)) = strict::private_control(&error) {
+                if let Some(slot) = &self.private_failure {
+                    let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if slot.is_none() { *slot = Some(private); }
+                }
+            }
+            let failure = super::rpc::rpc_error(provider, error, proto::methods::gateway::CONVERSATION);
+            self.finish_strict_error(failure);
+        } else {
+            let failure = if self.workbuddy { super::errors::workbuddy_stream::control(error.clone()) }
+                else { super::rpc::rpc_error("", error.clone(), proto::methods::gateway::CONVERSATION) };
+            self.capture_failure(failure);
+            self.finish_with_error(&error.message);
+        }
+    }
+
     fn finish_strict_error(&mut self, failure: GatewayError) {
+        self.finish_strict_error_with_boundary(failure, false);
+    }
+
+    fn finish_strict_error_with_boundary(&mut self, failure: GatewayError, needs_boundary: bool) {
+        self.clear_timers();
         self.close_conversation();
         let failure = self.failure.as_ref().and_then(|slot| {
             let guard = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -679,6 +986,9 @@ impl RpcStream {
         logging::console_line("[Model]", &failure.message);
         self.telemetry.note_error(&failure.message);
         if !self.usage.done {
+            if needs_boundary {
+                self.pending.push_back(Bytes::from_static(b"\n\n"));
+            }
             self.pending.push_back(crate::server::core::upstream::sse::sse_frame(&failure.payload()));
         }
     }
@@ -705,6 +1015,7 @@ impl Stream for RpcStream {
                 return Poll::Ready(Some(Ok(frame)));
             }
             if this.ended {
+                this.clear_timers();
                 this.close_conversation();
                 return Poll::Ready(None);
             }
@@ -731,8 +1042,29 @@ impl Stream for RpcStream {
                     }
                 }
             }
+            this.sync_done_grace();
+            if let Some(done_sleep) = this.done_sleep.as_mut() {
+                if done_sleep.as_mut().poll(context).is_ready() {
+                    this.finish_done_grace();
+                    continue;
+                }
+            }
             match this.events.poll_recv(context) {
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    if let Some(done_sleep) = this.done_sleep.as_mut() {
+                        if done_sleep.as_mut().poll(context).is_ready() {
+                            this.finish_done_grace();
+                            continue;
+                        }
+                    }
+                    if let (Some(timeout), Some(idle_sleep)) = (this.idle_timeout, this.idle_sleep.as_mut()) {
+                        if idle_sleep.as_mut().poll(context).is_ready() {
+                            this.finish_idle_timeout(timeout);
+                            continue;
+                        }
+                    }
+                    return Poll::Pending;
+                }
                 // 通道关了却没有 `Done`：宿主被清表（进程没了 / 主动关停）。
                 // 不合成错误的话，客户端会把截断当成正常结束。
                 Poll::Ready(None) => this.finish_with_error("插件流在收尾信号之前中断"),
@@ -743,6 +1075,7 @@ impl Stream for RpcStream {
                     // 归还等量额度：载荷 + 帧开销（与插件侧计费口径逐字一致，
                     // 差一个常量就会让窗口缓慢泄漏或溢出）
                     let _ = this.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
+                    let active = this.activity.feed(&bytes);
                     this.usage.feed(&bytes, &this.telemetry);
                     this.capture_frame_failure();
                     this.telemetry.note_transport_frame();
@@ -753,17 +1086,21 @@ impl Stream for RpcStream {
                             continue;
                         }
                     }
+                    if this.usage.done {
+                        this.sync_done_grace();
+                    } else if active {
+                        this.reset_idle_timer();
+                    } else if let (Some(timeout), Some(idle_sleep)) = (this.idle_timeout, this.idle_sleep.as_mut()) {
+                        if idle_sleep.as_mut().poll(context).is_ready() {
+                            this.finish_idle_timeout(timeout);
+                            continue;
+                        }
+                    }
                     return Poll::Ready(Some(Ok(Bytes::from(bytes))));
                 }
-                Poll::Ready(Some(StreamEvent::Failed(message))) => {
-                    this.close_conversation();
-                    if let Some(provider) = this.usage.strict_provider {
-                        this.usage.finish(&this.telemetry);
-                        this.capture_frame_failure();
-                        this.finish_strict_error(strict::fatal(provider, 502, "runtime_stream_interrupted"));
-                    } else { this.finish_with_error(&message); }
-                }
+                Poll::Ready(Some(StreamEvent::Failed(message))) => this.handle_failed(message),
                 Poll::Ready(Some(StreamEvent::Done(Ok(_)))) => {
+                    this.clear_timers();
                     this.close_conversation();
                     this.usage.finish(&this.telemetry);
                     this.capture_frame_failure();
@@ -779,28 +1116,7 @@ impl Stream for RpcStream {
                     }
                     this.ended = true;
                 }
-                Poll::Ready(Some(StreamEvent::Done(Err(error)))) => {
-                    this.close_conversation();
-                    if this.workbuddy || this.usage.strict_provider.is_some() {
-                        this.usage.finish(&this.telemetry);
-                        this.capture_frame_failure();
-                    }
-                    if let Some(provider) = this.usage.strict_provider {
-                        if let Some((_, private)) = strict::private_control(&error) {
-                            if let Some(slot) = &this.private_failure {
-                                let mut slot = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                                if slot.is_none() { *slot = Some(private); }
-                            }
-                        }
-                        let failure = super::rpc::rpc_error(provider, error, proto::methods::gateway::CONVERSATION);
-                        this.finish_strict_error(failure);
-                    } else {
-                        let failure = if this.workbuddy { super::errors::workbuddy_stream::control(error.clone()) }
-                            else { super::rpc::rpc_error("", error.clone(), proto::methods::gateway::CONVERSATION) };
-                        this.capture_failure(failure);
-                        this.finish_with_error(&error.message);
-                    }
-                }
+                Poll::Ready(Some(StreamEvent::Done(Err(error)))) => this.handle_done_err(error),
             }
         }
     }

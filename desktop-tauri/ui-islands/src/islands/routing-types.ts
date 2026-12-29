@@ -61,6 +61,7 @@ export type RouteDecision = {
   blocked?: RouteEntry[]
   localQueueWaitMs?: number
   localQueueReason?: string
+  localQueueOutcome?: string
   parallel?: {
     enabled?: boolean
     targetKey?: string

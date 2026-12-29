@@ -35,6 +35,7 @@ pub(crate) fn stage_label(stage: &str) -> &'static str {
         "pre_connect" => "发起请求前",
         "connect_failed" => "建立上游连接",
         "http_rejected" => "上游 HTTP 拒收",
+        "balance_notice" => "上游返回余额不足提示",
         "headers_timeout" => "等待上游响应头超时",
         "send_or_response_uncertain" => "发送请求或等待响应",
         "upstream_response" => "已收到上游响应",
@@ -411,5 +412,27 @@ mod tests {
         let detail = guard.block_detail().expect("应保留首个永久锁死依据");
         assert_eq!(detail.stage, "stream_started");
         assert_eq!(detail.basis, "已输出流");
+    }
+
+    #[test]
+    fn balance_notice_releases_replay_only_when_output_never_started() {
+        let guard = Arc::new(ReplayGuard::new());
+        let first = guard.open_call().expect("首次开启调用应成功");
+        let first_prep = first.preparation();
+        assert_eq!(first_prep.freeze(), Ok(()));
+        first_prep.confirm_unsubmitted_http_rejection_with_stage("balance_notice");
+        first.close();
+
+        assert!(!guard.blocked(), "未发流且确认为官方余额提示时应允许同请求换号");
+        assert_eq!(guard.last_unsubmitted_stage(), Some("balance_notice"));
+
+        let second = guard.open_call().expect("换号后的第二次调用应成功");
+        let second_prep = second.preparation();
+        assert_eq!(second_prep.freeze(), Ok(()));
+        second_prep.lock_permanent_replay_block_with_detail("stream_started", "已开始输出");
+        second_prep.confirm_unsubmitted_http_rejection_with_stage("balance_notice");
+        second.close();
+
+        assert!(guard.blocked(), "一旦已开始输出，不可再因 balance_notice 放行重放");
     }
 }

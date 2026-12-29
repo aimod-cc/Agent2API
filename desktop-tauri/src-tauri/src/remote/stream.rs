@@ -81,8 +81,9 @@ pub async fn remote_stream_open(
         );
     }
     let opening = async {
-        let mut headers = transport::headers(
+        let mut headers = transport::headers_with_entry(
             &transport::credential(&connection, None, refresh.unwrap_or(false)).await?,
+            &p.entry_path,
         )?;
         if let Some(key) = api_key {
             headers.insert("x-api-key", key.parse().map_err(|_| "无效的模型 Key")?);

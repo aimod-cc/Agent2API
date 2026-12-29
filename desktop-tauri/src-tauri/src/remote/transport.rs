@@ -163,6 +163,17 @@ async fn send(
         .await
         .map_err(|e| format_connect_error(base, &e))
 }
+pub(super) fn attach_entry(headers: &mut HeaderMap, entry_path: &str) -> Result<(), String> {
+    let trimmed = entry_path.trim().trim_matches('/').trim();
+    if !trimmed.is_empty() {
+        headers.insert(
+            HeaderName::from_static("x-panel-entry"),
+            HeaderValue::from_str(trimmed).map_err(|_| "安全入口格式错误")?,
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn headers(c: &Credential) -> Result<HeaderMap, String> {
     let mut h = HeaderMap::new();
     let (key, value) = if !c.key.is_empty() {
@@ -174,6 +185,12 @@ pub(super) fn headers(c: &Credential) -> Result<HeaderMap, String> {
         HeaderName::from_static(key),
         HeaderValue::from_str(value).map_err(|_| "登录凭证格式错误")?,
     );
+    Ok(h)
+}
+
+pub(super) fn headers_with_entry(c: &Credential, entry_path: &str) -> Result<HeaderMap, String> {
+    let mut h = headers(c)?;
+    attach_entry(&mut h, entry_path)?;
     Ok(h)
 }
 pub(super) async fn json_body(mut response: Response) -> Result<Value, String> {
@@ -199,12 +216,14 @@ pub(super) async fn json_body(mut response: Response) -> Result<Value, String> {
 }
 pub async fn challenge(connection: Option<&str>) -> Result<Value, String> {
     let (p, _, _) = store::current(connection)?;
+    let mut h = HeaderMap::new();
+    attach_entry(&mut h, &p.entry_path)?;
     let value = json_body(
         send(
             &p.base,
             "/api/panel/captcha",
             Method::GET,
-            HeaderMap::new(),
+            h,
             None,
             10,
         )
@@ -270,17 +289,27 @@ fn compare_pair(
     }
 }
 
-pub async fn probe(raw: &str) -> Result<Value, String> {
-    let base = store::normalize(raw)?;
+pub async fn probe(raw: &str, raw_entry: &str) -> Result<Value, String> {
+    let (base, entry_path) = store::parse_base_and_entry(raw, raw_entry)?;
     let started = Instant::now();
+    let mut panel_headers = HeaderMap::new();
+    attach_entry(&mut panel_headers, &entry_path)?;
     // 健康检查与面板状态并行发送并放宽到 12 秒，避免窄带宽或瞬时拥堵把正常远端误判为掉线。
     let (health_res, panel_res) = tokio::join!(
         send(&base, "/health", Method::GET, HeaderMap::new(), None, 12),
-        send(&base, "/api/panel/status", Method::GET, HeaderMap::new(), None, 12),
+        send(&base, "/api/panel/status", Method::GET, panel_headers, None, 12),
     );
     let health = json_body(health_res?).await?;
     let latency = started.elapsed().as_millis().max(1) as u64;
-    let panel = json_body(panel_res?).await?;
+    let panel_response = panel_res?;
+    if panel_response.status().as_u16() == 404 {
+        return Err(if entry_path.is_empty() {
+            "服务器已连通，但管理入口返回 404。若服务器已启用登录安全入口，请填写安全入口路径后重试。".into()
+        } else {
+            "服务器已连通，但安全入口校验未通过（HTTP 404），请核对安全入口路径是否正确（区分大小写）。".into()
+        });
+    }
+    let panel = json_body(panel_response).await?;
     if !health["status"].is_string() || !panel["registered"].is_boolean() {
         return Err("该地址不是兼容的 Agent2API 服务器".into());
     }
@@ -305,6 +334,7 @@ pub async fn probe(raw: &str) -> Result<Value, String> {
         "compatibility": compatibility,
         "panel": panel,
         "base": base,
+        "entryPath": entry_path,
     }))
 }
 fn now() -> i64 {
@@ -333,9 +363,10 @@ fn save(conn: &str, id: &str, c: Option<Credential>) -> Result<(), String> {
         s.credential(id, c)
     })
 }
-async fn token_request(base: &str, path: &str, body: &Value) -> Result<Value, String> {
+async fn token_request(base: &str, entry_path: &str, path: &str, body: &Value) -> Result<Value, String> {
     let mut h = HeaderMap::new();
     h.insert("x-panel-auth-mode", HeaderValue::from_static("body"));
+    attach_entry(&mut h, entry_path)?;
     json_body(send(base, path, Method::POST, h, Some(body), 25).await?).await
 }
 pub async fn login(conn: &str, kind: &str, input: &Value) -> Result<(), String> {
@@ -362,7 +393,7 @@ pub async fn login(conn: &str, kind: &str, input: &Value) -> Result<(), String> 
                 ..Default::default()
             };
             // 健康检查和公开模型清单不验证管理权限。必须实际调用受保护的管理接口。
-            json_body(send(&p.base, "/api/cors", Method::GET, headers(&c)?, None, 12).await?)
+            json_body(send(&p.base, "/api/cors", Method::GET, headers_with_entry(&c, &p.entry_path)?, None, 12).await?)
                 .await?;
             c
         }
@@ -370,7 +401,7 @@ pub async fn login(conn: &str, kind: &str, input: &Value) -> Result<(), String> 
             let username = input["username"].as_str().unwrap_or("").trim();
             let body = json!({"username":username,"password":input["password"],"captcha":input["captcha"]});
             tokens(
-                &token_request(&p.base, &format!("/api/panel/{kind}?auth-mode=body"), &body)
+                &token_request(&p.base, &p.entry_path, &format!("/api/panel/{kind}?auth-mode=body"), &body)
                     .await?,
                 username,
             )?
@@ -378,6 +409,7 @@ pub async fn login(conn: &str, kind: &str, input: &Value) -> Result<(), String> 
         "exchange" => tokens(
             &token_request(
                 &p.base,
+                &p.entry_path,
                 "/api/panel/oauth/exchange?auth-mode=body",
                 &json!({"ticket":input["ticket"]}),
             )
@@ -394,12 +426,14 @@ pub async fn oauth(conn: &str, input: &Value, poll: bool) -> Result<Value, Strin
         let state =
             url::form_urlencoded::byte_serialize(input["state"].as_str().unwrap_or("").as_bytes())
                 .collect::<String>();
+        let mut h = HeaderMap::new();
+        attach_entry(&mut h, &p.entry_path)?;
         json_body(
             send(
                 &p.base,
                 &format!("/api/panel/oauth/poll?state={state}"),
                 Method::GET,
-                HeaderMap::new(),
+                h,
                 None,
                 12,
             )
@@ -409,6 +443,7 @@ pub async fn oauth(conn: &str, input: &Value, poll: bool) -> Result<Value, Strin
     } else {
         token_request(
             &p.base,
+            &p.entry_path,
             "/api/panel/oauth/start-url",
             &json!({"origin":p.base,"provider":input["provider"]}),
         )
@@ -422,7 +457,7 @@ pub async fn logout(conn: &str) -> Result<(), String> {
     let (p, _, c) = store::current(Some(conn))?;
     save(conn, &p.id, None)?;
     if let Some(c) = c.filter(|c| !c.refresh.is_empty()) {
-        let mut h = headers(&c)?;
+        let mut h = headers_with_entry(&c, &p.entry_path)?;
         h.insert(
             "x-panel-refresh",
             HeaderValue::from_str(&c.refresh).map_err(|_| "登录凭证格式错误")?,
@@ -455,6 +490,7 @@ pub(super) async fn credential(
     }
     let mut h = HeaderMap::new();
     h.insert("x-panel-auth-mode", HeaderValue::from_static("body"));
+    attach_entry(&mut h, &p.entry_path)?;
     h.insert(
         "x-panel-refresh",
         HeaderValue::from_str(&c.refresh).map_err(|_| "登录凭证格式错误")?,
@@ -481,7 +517,7 @@ pub async fn direct(conn: &str, base: &str, force: bool) -> Result<Value, String
     if base != p.base {
         return Err("服务器地址已变化".into());
     }
-    let h = headers(&credential(conn, None, force).await?)?;
+    let h = headers_with_entry(&credential(conn, None, force).await?, &p.entry_path)?;
     Ok(Value::Object(
         h.iter()
             .map(|(k, v)| (k.to_string(), json!(v.to_str().unwrap_or(""))))
@@ -517,7 +553,7 @@ pub(super) async fn desktop_launch_call(
     let mut c = credential(conn, None, false).await?;
     for attempt in 0..2 {
         store::check(Some(conn))?;
-        let mut h = headers(&c)?;
+        let mut h = headers_with_entry(&c, &p.entry_path)?;
         h.insert(
             "x-agent2api-desktop-client",
             HeaderValue::from_static(desktop_client_platform()),
@@ -588,7 +624,7 @@ pub(super) async fn desktop_launch_server_call(
     let mut c = credential(conn, None, false).await?;
     for attempt in 0..2 {
         store::check(Some(conn))?;
-        let mut h = headers(&c)?;
+        let mut h = headers_with_entry(&c, &p.entry_path)?;
         h.insert(
             "x-agent2api-desktop-client",
             HeaderValue::from_static(desktop_client_platform()),
@@ -711,7 +747,7 @@ async fn request_inner(
     let max_attempts = if allow_auth_replay { 2 } else { 1 };
     for attempt in 0..max_attempts {
         store::check(Some(conn))?;
-        let mut h = headers(&c)?;
+        let mut h = headers_with_entry(&c, &p.entry_path)?;
         if let Some(key) = model_key {
             if path != "/api/models/test" {
                 return Err("此处不能指定模型 Key".into());

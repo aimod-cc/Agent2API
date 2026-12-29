@@ -108,3 +108,189 @@
 .island-page-retry-btn:hover {
   border-color: var(--primary);
 }
+
+.island-page-retry-btn.is-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-fg, #fff);
+}
+
+.island-page-retry-btn.is-primary:hover {
+  background: var(--primary-hover, var(--primary));
+  border-color: var(--primary-hover, var(--primary));
+}
+
+.island-page-error-details {
+  width: 100%;
+  margin-top: 4px;
+  border-top: 1px solid var(--hairline, var(--border));
+  padding-top: 8px;
+}
+
+.island-page-error-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-3);
+  cursor: pointer;
+  user-select: none;
+}
+
+.island-page-error-summary:hover {
+  color: var(--text);
+}
+
+.island-page-error-diag {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: var(--r-xs, 8px);
+  border: 1px solid var(--border);
+  background: var(--surface-inset, var(--muted));
+  color: var(--text-2);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+}
+
+.island-page-copy-btn {
+  padding: 4px 10px;
+  border-radius: var(--r-xs, 8px);
+  border: 1px solid var(--border);
+  background: var(--surface-2, var(--muted));
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.island-page-copy-btn:hover {
+  color: var(--text);
+  border-color: var(--primary);
+}
+
+/* ── 全屏 IP 封禁统一拦截遮罩（方案 B） ── */
+@keyframes ip-blocked-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes ip-blocked-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ip-blocked-blur {
+  filter: blur(3px);
+  opacity: 0.42;
+  pointer-events: none;
+  user-select: none;
+  transition: filter 200ms ease-out, opacity 200ms ease-out;
+}
+
+.ip-blocked-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--bg) 68%, transparent);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: ip-blocked-fade-in 160ms ease-out;
+}
+
+.ip-blocked-card {
+  width: min(440px, 100%);
+  padding: 28px 26px 24px;
+  border-color: var(--border);
+  background: var(--ui-card);
+  box-shadow: var(--shadow-3);
+  animation: ip-blocked-card-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ip-blocked-icon-ring {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  background: var(--destructive-soft);
+  border: 1px solid var(--destructive-bd);
+  color: var(--destructive);
+}
+
+.ip-blocked-info-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--hairline);
+  background: var(--surface-2);
+}
+
+.ip-blocked-countdown-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ip-blocked-countdown-value {
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  letter-spacing: -0.01em;
+}
+
+.ip-blocked-countdown-value.is-ready {
+  color: var(--success);
+}
+
+.ip-blocked-meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ip-blocked-meta-list.has-divider {
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline);
+}
+
+.ip-blocked-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.ip-blocked-meta-key {
+  flex: none;
+  color: var(--text-3);
+}
+
+.ip-blocked-meta-val {
+  min-width: 0;
+  text-align: right;
+  color: var(--text);
+  font-weight: 500;
+  word-break: break-word;
+}

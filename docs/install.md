@@ -162,6 +162,8 @@ http://<服务器IP>:3065/
 | `AGENT2API_TRUSTED_PROXIES` | 可信反代 IP/CIDR 白名单（逗号分隔，如 `127.0.0.1/32,10.0.0.0/8`）。默认留空不信任转发头；仅直连对端命中白名单时从 `X-Forwarded-For` 自右向左解析真实客户端 IP |
 | `AGENT2API_IP_WHITELIST` | 全局 IP 白名单只读补充规则（逗号分隔 IP/CIDR，如 `10.0.0.0/8,203.0.113.5`）。与数据库规则合并生效，界面只读展示 |
 | `AGENT2API_IP_WHITELIST_DISABLE` | 置 `1` / `true` / `on` 临时旁路全局 IP 白名单（误锁应急解锁用；排障后请移除并重启） |
+| `AGENT2API_PANEL_ENTRY` | 指定管理面板登录安全入口路径（6～64 位字母、数字、`-`、`_`，如 `my-panel-8a3f`）。设置后未通过 `/<入口>` 访问面板或登录接口将返回 404，界面只读展示 |
+| `AGENT2API_PANEL_ENTRY_DISABLE` | 置 `1` / `true` / `on` 临时旁路登录安全入口（忘记入口应急解锁用；恢复后请移除并重启） |
 | `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | 覆写「管理员登录开启后是否允许不受限 API Key 访问普通管理接口」（`1`/`true`/`0`/`false`）。未设置时跟随面板配置（默认关闭）；高危安全设置仍硬性要求管理员会话 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推理请求体上限（正整数字节数，默认不限）。超限返回 413。 |
 | `AGENT2API_PANEL_PORT` | 面板分端口：管理面单独监听该端口，主端口只留 `/v1/*` |
@@ -228,6 +230,8 @@ services:
 | `AGENT2API_TRUSTED_PROXIES` | 可信反代 IP/CIDR 白名单（逗号分隔，如 Docker 默认网桥 `172.17.0.1/32` 或内网段 `172.16.0.0/12`）。默认留空不信任转发头；仅直连对端命中白名单时从 `X-Forwarded-For` 自右向左解析真实客户端 IP。经 Nginx 等反代访问时务必配置，避免登录防爆破将网桥 IP 一并封禁 |
 | `AGENT2API_IP_WHITELIST` | 全局 IP 白名单只读补充规则（逗号分隔 IP/CIDR，如 `10.0.0.0/8,203.0.113.5`）。与数据库规则合并生效，界面只读展示 |
 | `AGENT2API_IP_WHITELIST_DISABLE` | 置 `1` / `true` / `on` 临时旁路全局 IP 白名单（误锁应急解锁用；排障后请移除并重启） |
+| `AGENT2API_PANEL_ENTRY` | 指定管理面板登录安全入口路径（6～64 位字母、数字、`-`、`_`，如 `my-panel-8a3f`）。设置后未通过 `/<入口>` 访问面板或登录接口将返回 404，界面只读展示 |
+| `AGENT2API_PANEL_ENTRY_DISABLE` | 置 `1` / `true` / `on` 临时旁路登录安全入口（忘记入口应急解锁用；恢复后请移除并重启） |
 | `AGENT2API_ALLOW_API_KEY_MANAGEMENT` | 覆写「管理员登录开启后是否允许不受限 API Key 访问普通管理接口」（`1`/`true`/`0`/`false`）。未设置时跟随面板配置（默认关闭）；高危安全设置仍硬性要求管理员会话 |
 | `AGENT2API_GATEWAY_MAX_BODY_BYTES` | 推理请求体上限（正整数字节数，默认不限）。超限返回 413。 |
 | `AGENT2API_ALLOW_NO_KEY` | 置 `1` 关闭 fail-closed（未配 Key 也放行 `/v1`，仅限纯内网） |
@@ -371,6 +375,11 @@ location = /api/panel/events {
 >
 > 1. **推荐（临时旁路）**：给服务或容器加上环境变量 `AGENT2API_IP_WHITELIST_DISABLE=1` 并重启，即可临时跳过白名单检查；登录面板进入「设置 → 安全 → 全局 IP 白名单」修正规则或关闭开关后，记得移除该环境变量并再次重启。
 > 2. **数据库清除**：白名单持久化保存在 `agent2api.db` 的 `kv` 表（键名 `panelIpWhitelist`）中。也可先停止服务 / 容器，执行 `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelIpWhitelist';"` 后重启（不影响账号、网关 Key 与日志）。
+>
+> **忘记登录安全入口怎么应急解除？**
+>
+> 1. **推荐（临时旁路）**：给服务或容器加上环境变量 `AGENT2API_PANEL_ENTRY_DISABLE=1` 并重启，即可临时跳过安全入口检查直接打开登录页；进入「设置 → 安全 → 管理面板安全入口」查看、修改或关闭后，记得移除该环境变量并再次重启。
+> 2. **数据库清除**：安全入口持久化保存在 `agent2api.db` 的 `kv` 表（键名 `panelSafeEntry`）中。也可先停止服务 / 容器，执行 `sqlite3 ./data/agent2api.db "DELETE FROM kv WHERE key='panelSafeEntry';"` 后重启（不影响账号、网关 Key 与日志）。
 
 ## 手机端
 

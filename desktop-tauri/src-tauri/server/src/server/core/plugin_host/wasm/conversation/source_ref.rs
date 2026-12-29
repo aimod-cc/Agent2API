@@ -197,6 +197,12 @@ impl SourceRef {
         self.source.preparation.confirm_unsubmitted_http_rejection();
     }
 
+    pub(in crate::server::core::plugin_host::wasm) fn confirm_balance_notice_unexecuted(&self) {
+        self.source
+            .preparation
+            .confirm_unsubmitted_http_rejection_with_stage("balance_notice");
+    }
+
     pub(in crate::server::core::plugin_host::wasm) fn lock_permanent_replay(&self) {
         self.source.preparation.lock_permanent_replay_block();
     }

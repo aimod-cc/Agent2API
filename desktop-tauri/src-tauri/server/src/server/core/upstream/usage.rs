@@ -421,6 +421,10 @@ pub struct TelemetrySnapshot {
     pub route: Option<Value>,
     pub(crate) vision_calls: Vec<super::vision_compat::VisionCall>,
     pub route_revision: u64,
+    /// 当前正处于本地账号并发/RPM 排队时的入队时刻（毫秒 Unix 时间戳；离队即清零，供断线兜底计算等待时长）。
+    pub local_queue_started_at: Option<i64>,
+    /// 当前或最近一次本地排队的原因文案。
+    pub local_queue_reason: Option<String>,
 }
 
 /// 一个被命中的敏感词及其次数（`TelemetrySnapshot::sensitive_hits` 的元素）。
@@ -693,6 +697,11 @@ impl RequestTelemetry {
         telemetry.prompt_request = Mutex::new(self.prompt_request());
         telemetry.ensure_id(&self.id());
         telemetry.set_cancel_token(cancel);
+        if let Some(parent_capture) = self.capture() {
+            telemetry.set_capture(Arc::new(
+                crate::server::core::debug_traffic::TrafficCapture::begin_branch(parent_capture),
+            ));
+        }
         Arc::new(telemetry)
     }
 
@@ -774,6 +783,10 @@ impl RequestTelemetry {
                 self.enter_phase(&mut guard, LogPhase::Streaming);
             }
             self.flush_live(&guard);
+        }
+        if let Some(win_capture) = winner.capture() {
+            win_capture.promote_parallel_winner();
+            self.set_capture(win_capture);
         }
         let mut mirror = winner
             .mirror
@@ -885,6 +898,35 @@ impl RequestTelemetry {
             .clone()
     }
 
+    /// 按单次尝试向调试采集器上报一次失败（仅在开启调试模式时生效，内部按分类规则过滤噪音并去重）。
+    pub fn record_capture_error(
+        &self,
+        error: &crate::server::errors::GatewayError,
+        retries_used: usize,
+        exhausted_retries: bool,
+    ) {
+        let Some(capture) = self.capture() else {
+            return;
+        };
+        let decision = error.routing_error.as_ref();
+        let gateway_status = u16::try_from(error.status_code).ok();
+        let cancelled = self.is_cancelled()
+            || error.status_code == super::cancellation::MANUAL_TERMINATED_STATUS as i32
+            || error.message.trim() == super::cancellation::MANUAL_TERMINATED;
+        let retryable = decision.is_some_and(|d| d.retries());
+        capture.record_attempt_error(crate::server::core::debug_traffic::AttemptErrorInput {
+            gateway_status,
+            error_kind: decision.map(|d| d.kind),
+            retryable,
+            cancelled,
+            retries_used,
+            exhausted_retries,
+            error_code: error.code.as_deref(),
+            reason: &error.message,
+            account: None,
+        });
+    }
+
     /// 装入手动终止的取消令牌（入口 handler 在 `record_started` 之后调一次）。
     ///
     /// 与 `ensure_id` 同一时机与同一「首次为准」纪律的变体：令牌只在请求
@@ -906,7 +948,7 @@ impl RequestTelemetry {
             .clone()
     }
 
-    pub(super) fn response_started(&self) -> bool {
+    pub(crate) fn response_started(&self) -> bool {
         let guard = self.lock();
         guard.first_response_at.is_some() || guard.first_frame_at.is_some()
     }
@@ -1046,6 +1088,10 @@ impl RequestTelemetry {
         }
         // 在途回写：选路一确定，进行中行就该显示「谁在承载」
         self.flush_live(&guard);
+        drop(guard);
+        if let Some(capture) = self.capture() {
+            capture.set_current_account(account_name);
+        }
     }
 
     pub fn note_quota_channel(&self, account: Option<&Value>) {
@@ -1146,6 +1192,56 @@ impl RequestTelemetry {
         });
         self.enter_phase(&mut guard, LogPhase::Queued);
         self.flush_live(&guard);
+    }
+
+    /// 标记请求进入本地账号并发 / RPM 排队阶段，供在途展示与断线兜底计算等待时长。
+    pub fn note_local_queue_started(&self, reason: &str) {
+        let mut guard = self.lock();
+        if guard.local_queue_started_at.is_none() {
+            guard.local_queue_started_at = Some(logging::now_ms());
+        }
+        let reason = reason.trim();
+        if !reason.is_empty() {
+            guard.local_queue_reason = Some(reason.to_string());
+        }
+        self.enter_phase(&mut guard, LogPhase::Queued);
+        self.flush_live(&guard);
+    }
+
+    /// 标记请求结束本地排队（放行 / 超时 / 队满 / 取消 / 停机），在 `route` 中累计真实等待耗时。
+    pub fn note_local_queue_finished(&self, reason: &str, waited_ms: u64, outcome: &str) {
+        let reason = reason.trim();
+        let mut guard = self.lock();
+        guard.local_queue_started_at = None;
+        if !reason.is_empty() {
+            guard.local_queue_reason = Some(reason.to_string());
+        }
+        if waited_ms > 0 || !outcome.is_empty() {
+            let mut route = guard.route.take().unwrap_or_else(|| serde_json::json!({}));
+            if let Some(obj) = route.as_object_mut() {
+                let prev = obj
+                    .get("localQueueWaitMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total = prev.saturating_add(waited_ms);
+                if total > 0 {
+                    obj.insert("localQueueWaitMs".into(), Value::from(total));
+                }
+                if !reason.is_empty() {
+                    obj.insert("localQueueReason".into(), Value::String(reason.to_string()));
+                }
+                if !outcome.is_empty() {
+                    obj.insert("localQueueOutcome".into(), Value::String(outcome.to_string()));
+                }
+            }
+            guard.route = Some(route);
+            guard.route_revision = guard.route_revision.wrapping_add(1);
+            self.flush_live(&guard);
+        }
+        drop(guard);
+        if outcome == "admitted" && waited_ms > 0 {
+            self.note_local_queue_wait(reason, waited_ms);
+        }
     }
 
     /// 记录本次转发在选路准入阶段经历的本地排队等待，待该轮尝试启动时写入尝试明细。
@@ -1442,6 +1538,9 @@ impl RequestTelemetry {
     pub fn note_error(&self, message: &str) {
         if message.is_empty() {
             return;
+        }
+        if let Some(capture) = self.capture() {
+            capture.note_stream_error(message);
         }
         let mut guard = self.lock();
         if guard.error.is_none() {

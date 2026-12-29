@@ -28,6 +28,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use super::account_queue::AccountQueue;
+
 /// 账号 id → 当前正在使用该账号的下游请求数（0 的账号不留在表里）。
 ///
 /// `Clone` 是浅拷贝（内部 `Arc`）：`ServerState` 的 handler 克隆状态后，
@@ -35,12 +37,27 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone)]
 pub struct Connections {
     inner: Arc<Mutex<HashMap<String, usize>>>,
-    changed: Arc<tokio::sync::Notify>,
+    queue: AccountQueue,
 }
 
 impl Connections {
     pub fn new() -> Self {
-        Self { inner: Arc::new(Mutex::new(HashMap::new())), changed: Arc::new(tokio::sync::Notify::new()) }
+        Self::with_queue(AccountQueue::new())
+    }
+
+    pub(super) fn with_queue(queue: AccountQueue) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            queue,
+        }
+    }
+
+    /// 查询单个账号当前活跃连接数。
+    pub(super) fn active_count(&self, account_id: &str) -> usize {
+        if account_id.is_empty() {
+            return 0;
+        }
+        lock_counts(&self.inner).get(account_id).copied().unwrap_or(0)
     }
 
     /// 全部**非零**计数（account_id → count），按 id 排序保证输出稳定。
@@ -82,11 +99,9 @@ impl Connections {
             None => {}
         }
         drop(guard);
-        self.changed.notify_waiters();
+        self.queue.notify_account_available(account_id);
         crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Connections);
     }
-
-    pub(super) fn changed_notify(&self) -> Arc<tokio::sync::Notify> { self.changed.clone() }
 }
 
 impl Default for Connections {
@@ -151,7 +166,8 @@ impl ConnectionGuard {
         if let Some(id) = &next {
             if limit > 0 && counts.get(id).copied().unwrap_or(0) >= limit as usize { return false; }
         }
-        if let Some(previous) = self.account_id.as_deref() {
+        let released_prev = self.account_id.take();
+        if let Some(previous) = released_prev.as_deref() {
             if let Some(count) = counts.get_mut(previous) {
                 *count = count.saturating_sub(1);
                 if *count == 0 { counts.remove(previous); }
@@ -160,7 +176,9 @@ impl ConnectionGuard {
         if let Some(id) = &next { *counts.entry(id.clone()).or_insert(0) += 1; }
         self.account_id = next;
         drop(counts);
-        self.connections.changed.notify_waiters();
+        if let Some(previous) = released_prev.as_deref() {
+            self.connections.queue.notify_account_available(previous);
+        }
         crate::server::core::panel_events::notify(crate::server::core::panel_events::Change::Connections);
         true
     }

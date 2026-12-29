@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
-  fetchRoutingConfig,
   fetchRoutingQueue,
   saveRoutingConfig,
   type RouteQueuePayload,
@@ -8,6 +7,15 @@ import {
 } from '../core/api'
 import { formatRelativeTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
+import {
+  getCachedRoutingConfig,
+  getCachedRoutingQueue,
+  isRoutingCacheFresh,
+  loadCachedRouting,
+  subscribePageCache,
+  updateCachedRoutingConfig,
+  updateCachedRoutingQueue,
+} from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
@@ -51,56 +59,85 @@ const PRIORITY_OPTIONS: ReadonlyArray<PickerOption> = [
 
 const QUEUE_PAGE_SIZE = 50
 
-export function RoutingView() {
-  const { server, revision, navTabs } = useStore()
+export function RoutingView({ active = true }: { active?: boolean }) {
+  const { server, refreshSeq, navTabs } = useStore()
   const [tab, setTab] = useState<RoutingTab>('strategy')
-  const [routing, setRouting] = useState<RouteSettings | null>(null)
-  const [queue, setQueue] = useState<RouteQueuePayload | null>(null)
+  const [routing, setRouting] = useState<RouteSettings | null>(() => getCachedRoutingConfig())
+  const [queue, setQueue] = useState<RouteQueuePayload | null>(() => getCachedRoutingQueue(''))
   const [queueModel, setQueueModel] = useState('')
   const [shownOrdered, setShownOrdered] = useState(QUEUE_PAGE_SIZE)
   const [shownBlocked, setShownBlocked] = useState(QUEUE_PAGE_SIZE)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(() => !getCachedRoutingConfig() && Boolean(server?.base))
   const [saving, setSaving] = useState(false)
   const [picker, setPicker] = useState<'strategy' | 'sticky' | 'priority' | null>(null)
   const [stickySheetOpen, setStickySheetOpen] = useState(false)
   const [errorsNonce, setErrorsNonce] = useState(0)
   const [parallelNonce, setParallelNonce] = useState(0)
 
-  const [breakerThreshold, setBreakerThreshold] = useState('3')
-  const [breakerTimeout, setBreakerTimeout] = useState('60')
-  const [breakerSuccess, setBreakerSuccess] = useState('1')
+  const [breakerThreshold, setBreakerThreshold] = useState(() => {
+    const cfg = getCachedRoutingConfig()
+    return cfg?.routingBreakerThreshold !== undefined ? String(cfg.routingBreakerThreshold) : '3'
+  })
+  const [breakerTimeout, setBreakerTimeout] = useState(() => {
+    const cfg = getCachedRoutingConfig()
+    return cfg?.routingBreakerTimeoutSeconds !== undefined ? String(cfg.routingBreakerTimeoutSeconds) : '60'
+  })
+  const [breakerSuccess, setBreakerSuccess] = useState(() => {
+    const cfg = getCachedRoutingConfig()
+    return cfg?.routingBreakerSuccessThreshold !== undefined ? String(cfg.routingBreakerSuccessThreshold) : '1'
+  })
 
-  const loadRouting = useCallback(async (signal?: AbortSignal) => {
+  const applyRoutingState = useCallback((cfg: RouteSettings, q: RouteQueuePayload) => {
+    setRouting(cfg)
+    setQueue(q)
+    setShownOrdered(QUEUE_PAGE_SIZE)
+    setShownBlocked(QUEUE_PAGE_SIZE)
+    if (cfg.routingBreakerThreshold !== undefined) setBreakerThreshold(String(cfg.routingBreakerThreshold))
+    if (cfg.routingBreakerTimeoutSeconds !== undefined) setBreakerTimeout(String(cfg.routingBreakerTimeoutSeconds))
+    if (cfg.routingBreakerSuccessThreshold !== undefined) setBreakerSuccess(String(cfg.routingBreakerSuccessThreshold))
+  }, [])
+
+  useEffect(() => {
+    return subscribePageCache(() => {
+      const cfg = getCachedRoutingConfig()
+      const q = getCachedRoutingQueue(queueModel)
+      if (cfg) setRouting(cfg)
+      if (q) setQueue(q)
+    })
+  }, [queueModel])
+
+  const loadRouting = useCallback(async (force = false) => {
     const id = serverIdentity()
-    if (!server?.base) return
+    if (!server?.base) {
+      setLoading(false)
+      return
+    }
+    const cachedCfg = getCachedRoutingConfig()
+    const cachedQ = getCachedRoutingQueue(queueModel)
+    if (cachedCfg) setRouting(cachedCfg)
+    if (cachedQ) setQueue(cachedQ)
+    if (!force && isRoutingCacheFresh(queueModel)) {
+      setLoading(false)
+      return
+    }
     setLoading(true)
     try {
-      const [cfg, q] = await Promise.all([
-        fetchRoutingConfig(signal),
-        fetchRoutingQueue(queueModel.trim() || undefined, signal),
-      ])
+      const { config, queue: q } = await loadCachedRouting(queueModel, { force })
       if (serverIdentity() !== id) return
-      setRouting(cfg)
-      setQueue(q)
-      setShownOrdered(QUEUE_PAGE_SIZE)
-      setShownBlocked(QUEUE_PAGE_SIZE)
-      if (cfg.routingBreakerThreshold !== undefined) setBreakerThreshold(String(cfg.routingBreakerThreshold))
-      if (cfg.routingBreakerTimeoutSeconds !== undefined) setBreakerTimeout(String(cfg.routingBreakerTimeoutSeconds))
-      if (cfg.routingBreakerSuccessThreshold !== undefined) setBreakerSuccess(String(cfg.routingBreakerSuccessThreshold))
+      applyRoutingState(config, q)
     } catch (err) {
-      if (!signal?.aborted) {
+      if (serverIdentity() === id) {
         store.toast(err instanceof Error ? err.message : t('加载路由配置失败'), 'danger')
       }
     } finally {
-      if (!signal?.aborted) setLoading(false)
+      if (serverIdentity() === id) setLoading(false)
     }
-  }, [queueModel, server?.base])
+  }, [queueModel, server?.base, applyRoutingState])
 
   useEffect(() => {
-    const ac = new AbortController()
-    void loadRouting(ac.signal)
-    return () => ac.abort()
-  }, [loadRouting, revision])
+    if (!active || !server?.base) return
+    void loadRouting(false)
+  }, [active, loadRouting, refreshSeq, server?.base])
 
   const patchSetting = async (patch: Partial<RouteSettings>, okMsg = t('路由策略已保存')) => {
     if (saving) return
@@ -108,8 +145,12 @@ export function RoutingView() {
     try {
       const saved = await saveRoutingConfig(patch)
       setRouting(saved)
+      updateCachedRoutingConfig(saved)
       const freshQueue = await fetchRoutingQueue(queueModel.trim() || undefined).catch(() => null)
-      if (freshQueue) setQueue(freshQueue)
+      if (freshQueue) {
+        setQueue(freshQueue)
+        updateCachedRoutingQueue(queueModel, freshQueue)
+      }
       store.toast(okMsg, 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('保存策略失败'), 'danger')
@@ -166,7 +207,7 @@ export function RoutingView() {
               type='button'
               className='fc-btn is-primary is-sm'
               style={{ height: 40, flex: 'none' }}
-              onClick={() => void loadRouting()}
+              onClick={() => void loadRouting(true)}
             >
               {t('预演')}
             </button>
@@ -213,10 +254,11 @@ export function RoutingView() {
           <TonalIconButton
             icon='refresh'
             disabled={loading}
+            spinning={loading}
             onClick={() => {
               if (tab === 'errors') setErrorsNonce(n => n + 1)
               else if (tab === 'parallel') setParallelNonce(n => n + 1)
-              else void loadRouting()
+              else void loadRouting(true)
             }}
             title={t('刷新')}
           />

@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react'
-import { claimVoucher, getActiveVoucher } from '../core/api'
+import { claimVoucher } from '../core/api'
 import { copyText } from '../core/format'
 import { t } from '../core/i18n'
+import {
+  getCachedCheckinVoucher,
+  isCheckinVoucherFresh,
+  loadCachedCheckinVoucher,
+  updateCachedCheckinVoucher,
+} from '../core/page-cache'
 import { openExternalUrl } from '../core/servers'
 import { store } from '../core/store'
 import {
@@ -87,33 +93,42 @@ export function CheckinVoucherCard({
   refreshNonce?: number
   inBenefits?: boolean
 }) {
-  const [payload, setPayload] = useState<ActiveVoucherPayload | null>(null)
-  const [dismissedId, setDismissedId] = useState('')
+  const [payload, setPayload] = useState<ActiveVoucherPayload | null>(
+    () => getCachedCheckinVoucher() ?? null,
+  )
+  const [dismissedId, setDismissedId] = useState(() => {
+    const cached = getCachedCheckinVoucher()
+    const cid = cached?.active && cached.campaign?.id ? cached.campaign.id : ''
+    return cid && isVoucherDismissed(cid) ? cid : ''
+  })
   const [claimingId, setClaimingId] = useState('')
   const [copiedId, setCopiedId] = useState('')
 
   useEffect(() => {
     let alive = true
-    let ac = new AbortController()
-    const load = async () => {
-      ac.abort()
-      ac = new AbortController()
+    const load = async (force = false) => {
+      if (!force && isCheckinVoucherFresh()) {
+        const cached = getCachedCheckinVoucher() ?? null
+        setPayload(cached)
+        const cid = cached?.active && cached.campaign?.id ? cached.campaign.id : ''
+        setDismissedId(cid && isVoucherDismissed(cid) ? cid : '')
+        return
+      }
       try {
-        const res = await getActiveVoucher(ac.signal)
+        const res = await loadCachedCheckinVoucher({ force })
         if (!alive) return
-        setPayload(res && typeof res === 'object' ? res : null)
+        setPayload(res)
         const cid = res?.active && res.campaign?.id ? res.campaign.id : ''
         setDismissedId(cid && isVoucherDismissed(cid) ? cid : '')
       } catch {
         // 离线或拉取失败时保留已有本地记录，避免干扰签到流程
       }
     }
-    void load()
-    const onSession = () => { void load() }
+    void load(refreshNonce > 0)
+    const onSession = () => { void load(true) }
     window.addEventListener('wb:management-session-changed', onSession)
     return () => {
       alive = false
-      ac.abort()
       window.removeEventListener('wb:management-session-changed', onSession)
     }
   }, [refreshNonce])
@@ -156,18 +171,24 @@ export function CheckinVoucherCard({
         }
         setPayload(prev => {
           const prevHistory = (prev?.history ?? []).filter(entry => entry.campaignId !== item.id)
-          return {
+          const next: ActiveVoucherPayload = {
             ...(prev ?? {}),
             active: Boolean(prev?.active),
             campaign: prev?.campaign,
             claimed: prev?.campaign?.id === item.id ? record : prev?.claimed ?? null,
             history: [record, ...prevHistory],
           }
+          updateCachedCheckinVoucher(next)
+          return next
         })
         store.toast(t('兑换码已领取'), 'success')
       } else if (res?.soldOut) {
         store.toast(res.message || t('当前兑换码已领完'), 'info')
-        setPayload(prev => ({ active: false, history: prev?.history ?? [] }))
+        setPayload(prev => {
+          const next: ActiveVoucherPayload = { active: false, history: prev?.history ?? [] }
+          updateCachedCheckinVoucher(next)
+          return next
+        })
       } else {
         store.toast(res?.message || t('领取失败，请稍后再试'), 'danger')
       }

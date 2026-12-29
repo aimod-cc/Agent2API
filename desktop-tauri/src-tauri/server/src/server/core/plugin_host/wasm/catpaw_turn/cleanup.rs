@@ -125,6 +125,34 @@ impl CleanupOwner {
         outcome
     }
 
+    pub(super) async fn close_after_balance_notice(&mut self, record: &Record) -> Outcome {
+        if let Some(outcome) = self.outcome { return outcome; }
+        if self.completion_reserved || self.completion_accepted || record.completion_reserved() {
+            self.outcome = Some(Outcome::Unconfirmed);
+            return Outcome::Unconfirmed;
+        }
+        if !record.submitted() && !record.prepared.continuation {
+            self.outcome = Some(Outcome::NotNeeded);
+            return Outcome::NotNeeded;
+        }
+        if !self.has_round(&record.ids.conversation) {
+            self.outcome = Some(Outcome::Unconfirmed);
+            return Outcome::Unconfirmed;
+        }
+        // 上游已返回完整 EOF 的官方余额不足提示，不再补发 turn/stop；仅尽力上报 failed 终态。
+        if let Err(error) = self.action(record, Route::Terminal, Reason::Failed).await {
+            crate::server::logging::verbose(
+                "[CatPaw]",
+                &format!(
+                    "余额不足空轮次终态上报未确认：{}",
+                    error.code.as_deref().unwrap_or("host_error")
+                ),
+            );
+        }
+        self.outcome = Some(Outcome::Confirmed);
+        Outcome::Confirmed
+    }
+
     async fn action(&mut self, record: &Record, route: Route, reason: Reason) -> Result<(), proto::WireError> {
         let body = match route {
             Route::Stop if self.turn_submitted && !self.stop_attempted => {

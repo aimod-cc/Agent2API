@@ -55,6 +55,7 @@ Agradecemos à Beichen API e à IPWO por patrocinarem este projeto.
   - Grupo 2: `1130894674`
   - Grupo 3: `1108276647`
 - **Grupo do Telegram**: <https://t.me/+9gM8YPvgRL02NGRl>
+- **🐛 Feedback e contribuições**: a criação de pull requests neste repositório está restrita a colaboradores; use [Issues](https://github.com/aimod-cc/Agent2API/issues) para relatar bugs ou sugerir recursos. Para criar plugins independentes de provedor, tarefa agendada ou coletor de uso, consulte [Desenvolvimento de plugins](./plugin-development.md).
 - **💖 Doação**: se o Agent2API ajuda você, fique à vontade para [pagar um café ao autor](./SPONSOR.md); doações são voluntárias e não desbloqueiam nada.
 - **🤝 Patrocínio / negócios**: quer patrocinar o projeto ou divulgar seu produto aqui? Envie um e-mail para [541675139@qq.com](mailto:541675139@qq.com).
 

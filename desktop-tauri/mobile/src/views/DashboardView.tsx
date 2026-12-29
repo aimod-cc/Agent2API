@@ -1,8 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   checkinStoppedNote,
-  fetchHomeCheckinSummary,
-  fetchStatsSummary,
   runCheckin,
   type CheckinCenterPayload,
   type StatsDimension,
@@ -11,7 +9,17 @@ import {
 } from '../core/api'
 import { copyText, formatCompact, formatNumber, formatPercent, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
-import { formatCost, switchPricingCurrency, syncPricingDisplay, usePricingDisplay } from '../core/pricing'
+import { formatCost, switchPricingCurrency, usePricingDisplay } from '../core/pricing'
+import {
+  getCachedDashboardCheckin,
+  getCachedDashboardStats,
+  invalidateCheckinCache,
+  isDashboardCheckinFresh,
+  isDashboardStatsFresh,
+  loadCachedDashboardCheckin,
+  loadCachedDashboardStats,
+  subscribePageCache,
+} from '../core/page-cache'
 import { baseLabel, serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
@@ -42,69 +50,100 @@ const RANK_TABS: ReadonlyArray<{ id: RankTab; label: string }> = [
   { id: 'accounts', label: '按账号' },
 ]
 
-export function DashboardView() {
-  const { server, packaged, session, sessionError, loading, revision } = useStore()
+export function DashboardView({ active = true }: { active?: boolean }) {
+  const { server, packaged, session, sessionError, loading, refreshSeq } = useStore()
   const pricing = usePricingDisplay()
   const [range, setRange] = useState<StatsRange>('today')
   const [rankTab, setRankTab] = useState<RankTab>('models')
-  const [stats, setStats] = useState<StatsSummary | null>(null)
-  const [statsLoading, setStatsLoading] = useState(true)
+  const [stats, setStats] = useState<StatsSummary | null>(() => getCachedDashboardStats('today'))
+  const [statsLoading, setStatsLoading] = useState(
+    () => !getCachedDashboardStats('today') && Boolean(server?.base),
+  )
   const [statsError, setStatsError] = useState('')
   const [statsRetryTick, setStatsRetryTick] = useState(0)
-  const [checkin, setCheckin] = useState<CheckinCenterPayload | null>(null)
+  const lastRetryTickRef = useRef(0)
+  const [checkin, setCheckin] = useState<CheckinCenterPayload | null>(() => getCachedDashboardCheckin())
   const [checkinBusy, setCheckinBusy] = useState(false)
 
   useEffect(() => {
-    setStats(null)
-    setStatsError('')
-    setCheckin(null)
-  }, [server?.base])
+    return subscribePageCache(() => {
+      const nextStats = getCachedDashboardStats(range)
+      if (nextStats) setStats(nextStats)
+      const nextCheckin = getCachedDashboardCheckin()
+      if (nextCheckin) setCheckin(nextCheckin)
+    })
+  }, [range])
 
   useEffect(() => {
-    const controller = new AbortController()
+    setStats(getCachedDashboardStats(range))
+    setStatsError('')
+    setCheckin(getCachedDashboardCheckin())
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [server?.base])
+
+  const loadStats = useCallback(async (targetRange: StatsRange, force = false) => {
     const id = serverIdentity()
     if (!server?.base) {
       setStatsLoading(false)
       setStatsError('')
       return
     }
+    const cached = getCachedDashboardStats(targetRange)
+    if (cached) setStats(cached)
+    if (!force && isDashboardStatsFresh(targetRange)) {
+      setStatsLoading(false)
+      setStatsError('')
+      return
+    }
     setStatsLoading(true)
     setStatsError('')
-    fetchStatsSummary(range, controller.signal)
-      .then(data => {
-        if (controller.signal.aborted || serverIdentity() !== id) return
-        setStats(data)
-        if (data && (data.currency || data.exchangeRate || data.fx)) {
-          syncPricingDisplay({
-            currency: data.currency,
-            exchangeRate: data.exchangeRate,
-            fx: data.fx,
-          })
-        }
-      })
-      .catch(err => {
-        if (controller.signal.aborted || serverIdentity() !== id) return
-        setStatsError(err instanceof Error ? err.message : '加载统计数据失败')
-      })
-      .finally(() => {
-        if (!controller.signal.aborted && serverIdentity() === id) {
-          setStatsLoading(false)
-        }
-      })
-    return () => controller.abort()
-  }, [range, revision, server?.base, statsRetryTick])
+    try {
+      const data = await loadCachedDashboardStats(targetRange, { force })
+      if (serverIdentity() !== id) return
+      setStats(data)
+    } catch (err) {
+      if (serverIdentity() !== id) return
+      setStatsError(err instanceof Error ? err.message : '加载统计数据失败')
+    } finally {
+      if (serverIdentity() === id) {
+        setStatsLoading(false)
+      }
+    }
+  }, [server?.base])
 
-  useEffect(() => {
-    const controller = new AbortController()
+  const loadCheckinSummary = useCallback(async (force = false) => {
     const id = serverIdentity()
     if (!server?.base) return
-    fetchHomeCheckinSummary(controller.signal)
-      .then(data => {
-        if (serverIdentity() === id) setCheckin(data)
-      })
-      .catch(() => {})
-    return () => controller.abort()
-  }, [revision, server?.base])
+    const cached = getCachedDashboardCheckin()
+    if (cached) setCheckin(cached)
+    if (!force && isDashboardCheckinFresh()) return
+    try {
+      const data = await loadCachedDashboardCheckin({ force })
+      if (serverIdentity() === id) setCheckin(data)
+    } catch {
+      /* ignore */
+    }
+  }, [server?.base])
+
+  useEffect(() => {
+    const cached = getCachedDashboardStats(range)
+    setStats(cached)
+    if (!active || !server?.base) return
+    const forceRetry = statsRetryTick !== lastRetryTickRef.current
+    lastRetryTickRef.current = statsRetryTick
+    void loadStats(range, forceRetry)
+  }, [active, range, refreshSeq, server?.base, statsRetryTick, loadStats])
+
+  useEffect(() => {
+    if (!active || !server?.base) return
+    void loadCheckinSummary(false)
+  }, [active, refreshSeq, server?.base, loadCheckinSummary])
+
+  const handleManualRefresh = () => {
+    void store.refresh(true)
+    void loadStats(range, true)
+    void loadCheckinSummary(true)
+  }
 
   const endpointBase = server?.base || (typeof location !== 'undefined' ? location.origin : '')
   const v1Url = endpointBase ? `${endpointBase.replace(/\/+$/, '')}/v1` : '/v1'
@@ -142,7 +181,8 @@ export function DashboardView() {
       const res = await runCheckin()
       const ok = (res.succeeded ?? 0) + (res.alreadyDone ?? 0)
       store.toast(`签到完成：成功 ${ok} 个${checkinStoppedNote(res)}`, 'success')
-      const fresh = await fetchHomeCheckinSummary().catch(() => null)
+      invalidateCheckinCache()
+      const fresh = await loadCachedDashboardCheckin({ force: true }).catch(() => null)
       if (fresh) setCheckin(fresh)
     } catch (err) {
       store.toast(err instanceof Error ? err.message : '签到失败', 'danger')
@@ -196,7 +236,8 @@ export function DashboardView() {
           <TonalIconButton
             icon='refresh'
             disabled={loading}
-            onClick={() => void store.refresh(true)}
+            spinning={loading || statsLoading}
+            onClick={handleManualRefresh}
             title='刷新'
           />
         </>

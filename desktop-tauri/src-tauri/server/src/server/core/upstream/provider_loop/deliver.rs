@@ -122,6 +122,9 @@ pub(super) async fn deliver_response(
                     }),
             };
         if let Some((message, is_quota, _refusal_label)) = refusal_hit {
+            if let Some(capture) = ctx.telemetry.capture() {
+                capture.push(&head.buffered);
+            }
             let reset = if is_quota { parse_quota_reset_at(&String::from_utf8_lossy(&head.buffered)) } else { 0 };
             let class = if is_quota {
                 UpstreamErrorClass::QuotaLimited { status: 429, message: message.clone(), upstream_code: None,
@@ -132,11 +135,13 @@ pub(super) async fn deliver_response(
                 if is_quota { 429 } else { 502 }, &body, false, false);
             let mut error = upstream::error_policy::classified_error(&class, &body);
             upstream::error_policy::attach(&mut error, &decision);
+            ctx.telemetry.record_capture_error(&error, budget.used(), false);
             ctx.telemetry.finish_last_attempt(Some(i64::from(error.status_code)), Some(&error.message));
             if upstream::error_policy_finish::finish_failure(service, ctx, provider_ids, &cooldown_keys,
                 target, &mut error, tried_ids, switches_left, switch_total, sticky) {
                 *last_error = Some(error); return Ok(None);
             }
+            ctx.telemetry.record_capture_error(&error, budget.used().max(tried_ids.len()), true);
             return Err(error);
         }
         Gate::Held(head)
@@ -160,6 +165,7 @@ pub(super) async fn deliver_response(
                 );
                 let mut error = failure.error;
                 upstream::error_policy::attach(&mut error, &decision);
+                ctx.telemetry.record_capture_error(&error, budget.used(), false);
                 ctx.telemetry.finish_last_attempt(
                     Some(i64::from(error.status_code)),
                     Some(&error.message),
@@ -179,6 +185,7 @@ pub(super) async fn deliver_response(
                     *last_error = Some(error);
                     return Ok(None);
                 }
+                ctx.telemetry.record_capture_error(&error, budget.used().max(tried_ids.len()), true);
                 return Err(error);
             }
         }

@@ -1,6 +1,13 @@
 import { apiCall, url, type PanelStatus } from './client'
 import { markNetworkFailure, markNetworkSuccess } from './network'
-import { activeServerId, readServerAuth, serverIdentity, storeServerAuth } from './servers'
+import { activeEntryPath, activeServerId, readServerAuth, serverIdentity, storeServerAuth } from './servers'
+
+function entryHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...extra }
+  const entry = activeEntryPath()
+  if (entry) headers['x-panel-entry'] = entry
+  return headers
+}
 
 import { solve, type Challenge, type SolveProgress } from '../../../ui-shared/altcha'
 export type { SolveProgress } from '../../../ui-shared/altcha'
@@ -10,7 +17,7 @@ export async function solveCaptcha(onProgress?: SolveProgress): Promise<string |
   let response: Response
   try {
     response = await fetch(url('/api/panel/captcha'), {
-      headers: { Accept: 'application/json' },
+      headers: entryHeaders({ Accept: 'application/json' }),
       cache: 'no-store',
     })
   } catch (error) {
@@ -69,11 +76,11 @@ export async function authenticate(input: {
   try {
     const response = await fetch(url(path), {
       method: 'POST',
-      headers: {
+      headers: entryHeaders({
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'x-panel-auth-mode': 'body',
-      },
+      }),
       body: JSON.stringify(body),
     })
     const payload = (await response.json().catch(() => null)) as
@@ -116,10 +123,10 @@ function readError(error: unknown): string {
 
 export async function logout(): Promise<void> {
   const auth = readServerAuth(activeServerId())
-  const headers: Record<string, string> = {
+  const headers = entryHeaders({
     Accept: 'application/json',
     'x-panel-auth-mode': 'body',
-  }
+  })
   if (auth?.access) {
     headers['x-panel-token'] = auth.access
     headers.Authorization = `Bearer ${auth.access}`
@@ -163,11 +170,11 @@ export async function exchangeOauthTicket(ticket: string): Promise<AuthResult> {
   try {
     const response = await fetch(url('/api/panel/oauth/exchange'), {
       method: 'POST',
-      headers: {
+      headers: entryHeaders({
         'Content-Type': 'application/json',
         Accept: 'application/json',
         'x-panel-auth-mode': 'body',
-      },
+      }),
       body: JSON.stringify({ ticket }),
     })
     const payload = (await response.json().catch(() => null)) as

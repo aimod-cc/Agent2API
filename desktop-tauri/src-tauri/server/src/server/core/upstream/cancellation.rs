@@ -215,6 +215,15 @@ pub fn unregister(id: &str) {
     lock_registry().remove(id);
 }
 
+/// 查询某条请求当前是否仍在本进程内活跃运行或排队中（用于僵尸清扫豁免持续排队的活跃请求）。
+pub fn is_active(id: &str) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        return false;
+    }
+    lock_registry().contains_key(id)
+}
+
 /// 受理一次手动终止。
 ///
 /// 返回 `false` = 这条请求不在在途表里 —— 已结束、来自上次启动的遗留行，

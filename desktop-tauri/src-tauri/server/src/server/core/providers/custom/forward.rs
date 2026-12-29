@@ -303,6 +303,9 @@ pub(crate) async fn forward(
             if quirks.emulate_opencode { " 伪装=opencode" } else { "" },
         ),
     );
+    if let Some(capture) = telemetry.capture() {
+        capture.reset_request(&url, provider_id, &headers, &outbound);
+    }
     let system_proxy = proxy.is_none() && system_proxy_when_unset;
     let transport = TransportRequest {
         url,
@@ -322,6 +325,9 @@ pub(crate) async fn forward(
         let headers = response.headers().clone();
         let detail = read_upstream_error(response, telemetry.capture().as_deref()).await;
         return Err(errors::from_detail(status, &detail, &headers));
+    }
+    if let Some(capture) = telemetry.capture() {
+        capture.attach_response(status, response.headers());
     }
 
     if stream {

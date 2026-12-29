@@ -91,6 +91,12 @@ impl OutputSlot {
             && !state.guard_issued && state.binding.is_none())
     }
 
+    pub(super) fn unused(&self) -> bool {
+        self.state.try_lock().is_ok_and(|state| {
+            !state.selected && !state.guard_issued && state.binding.is_none()
+        })
+    }
+
     pub(in crate::server) fn take(self: &Arc<Self>) -> Result<Option<OutputGuard>, proto::WireError> {
         let mut state = self.state.try_lock().map_err(|_| unconfirmed())?;
         if !state.selected { return Ok(None); }

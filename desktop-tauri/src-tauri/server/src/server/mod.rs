@@ -525,7 +525,9 @@ impl ServerState {
         // 的 RPC 缓存在这里首次填充），于是首个 `/v1/models` 请求不必等一次 RPC。
         // 必须在上面那次 `install` 之后 —— 账号库先就绪，插件才能读到记录。
         core::providers::adapter::restore_cached_catalogs();
-        let upstream = UpstreamService::new(store.clone(), auth.clone());
+        let drain_cutoff = tokio_util::sync::CancellationToken::new();
+        let upstream = UpstreamService::new(store.clone(), auth.clone())
+            .with_shutdown(drain_cutoff.clone());
 
         // ── 定时签到与软件更新（切片 6）──────────────────────────
         // 两者都是进程级句柄（同 config / logging 的模式）：
@@ -618,7 +620,7 @@ impl ServerState {
             advertisements: core::advertisements::AdvertisementCache::new(db.clone()),
             docs: core::docs::DocsCache::new(db.clone()),
             panel_events_stop: tokio_util::sync::CancellationToken::new(),
-            drain_cutoff: tokio_util::sync::CancellationToken::new(),
+            drain_cutoff,
             db,
             upgrade_pending: Arc::new(AtomicBool::new(upgrade_pending)),
             startup_maintenance: Arc::new(AtomicBool::new(false)),

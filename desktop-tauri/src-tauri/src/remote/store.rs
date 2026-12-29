@@ -19,6 +19,8 @@ pub struct Profile {
     pub id: String,
     pub name: String,
     pub base: String,
+    #[serde(default, skip_serializing_if = "String::is_empty", rename = "entryPath")]
+    pub entry_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     sealed: String,
 }
@@ -350,6 +352,62 @@ pub fn normalize(raw: &str) -> Result<String, String> {
     })
 }
 
+pub fn normalize_entry_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_matches('/').trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    crate::server::access::safe_entry::normalize_entry_path(trimmed)
+}
+
+/// 解析用户输入的服务器地址与可选安全入口：
+/// 若地址框中直接粘贴了单段路径（如 `https://gw.example.com/secret-8a3f`）且安全入口框留空，
+/// 自动将其拆分为 `(规范化基址, 安全入口)`。
+pub fn parse_base_and_entry(raw_base: &str, raw_entry: &str) -> Result<(String, String), String> {
+    let explicit_entry = normalize_entry_path(raw_entry)?;
+    if let Ok(base) = normalize(raw_base) {
+        return Ok((base, explicit_entry));
+    }
+    let trimmed = raw_base.trim();
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    if let Ok(url) = url::Url::parse(&candidate) {
+        if matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+        {
+            let seg = url.path().trim_matches('/');
+            if !seg.is_empty() && !seg.contains('/') {
+                if let Ok(parsed_entry) = normalize_entry_path(seg) {
+                    let host = url.host_str().ok_or("请输入有效的 HTTP(S) 服务器地址，例如 192.168.1.10:3065")?;
+                    let host_part = if host.contains(':') && !host.starts_with('[') {
+                        format!("[{host}]")
+                    } else {
+                        host.to_string()
+                    };
+                    let origin = match url.port() {
+                        Some(port) => format!("{}://{host_part}:{port}", url.scheme()),
+                        None => format!("{}://{host_part}", url.scheme()),
+                    };
+                    let base = normalize(&origin)?;
+                    let final_entry = if explicit_entry.is_empty() {
+                        parsed_entry
+                    } else {
+                        explicit_entry
+                    };
+                    return Ok((base, final_entry));
+                }
+            }
+        }
+    }
+    Err("请输入有效的 HTTP(S) 服务器地址，例如 192.168.1.10:3065".into())
+}
+
 impl Runtime {
     pub fn identity(&self) -> String {
         if self.active == LOCAL {
@@ -382,8 +440,14 @@ impl Runtime {
             .iter()
             .map(|p| {
                 let c = self.credentials.get(&p.id);
-                json!({"id": p.id, "name": p.name, "base": p.base, "authLabel": c.map(|c| &c.label),
-                "authKind": c.map(|c| if c.key.is_empty() { "admin" } else { "api-key" })})
+                json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "base": p.base,
+                    "entryPath": p.entry_path,
+                    "authLabel": c.map(|c| &c.label),
+                    "authKind": c.map(|c| if c.key.is_empty() { "admin" } else { "api-key" }),
+                })
             })
             .collect();
         json!({"activeServerId":self.active,"connection":self.identity(),"servers":servers,"autoConnectLast":self.profiles.auto_connect_last,
@@ -393,12 +457,16 @@ impl Runtime {
         let Ok(p) = self.profile(&self.active) else {
             return "index.html".into();
         };
-        let query = url::form_urlencoded::Serializer::new(String::new())
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
             .append_pair("connection", &self.identity())
             .append_pair("server", &p.id)
             .append_pair("base", &p.base)
-            .append_pair("name", &p.name)
-            .finish();
+            .append_pair("name", &p.name);
+        if !p.entry_path.is_empty() {
+            serializer.append_pair("entry", &p.entry_path);
+        }
+        let query = serializer.finish();
         let entry = if self.credentials.contains_key(&p.id) {
             "index.html"
         } else {
@@ -406,8 +474,14 @@ impl Runtime {
         };
         format!("{entry}?{query}")
     }
-    pub fn save(&mut self, id: Option<&str>, name: &str, raw: &str) -> Result<String, String> {
-        let base = normalize(raw)?;
+    pub fn save(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        raw: &str,
+        raw_entry: &str,
+    ) -> Result<String, String> {
+        let (base, entry_path) = parse_base_and_entry(raw, raw_entry)?;
         let name = name.trim();
         if name.chars().count() > 100 {
             return Err("服务器名称不能超过 100 个字符".into());
@@ -427,16 +501,21 @@ impl Runtime {
                 .iter_mut()
                 .find(|p| p.id == id)
                 .ok_or("未找到服务器")?;
-            if p.base != base {
+            let base_changed = p.base != base;
+            let entry_changed = p.entry_path != entry_path;
+            if base_changed {
                 p.sealed.clear();
                 self.credentials.remove(id);
                 if self.active == id {
                     self.generation += 1;
                     self.session_revision = self.session_revision.wrapping_add(1);
                 }
+            } else if entry_changed && self.active == id {
+                self.session_revision = self.session_revision.wrapping_add(1);
             }
             p.name = name.into();
             p.base = base;
+            p.entry_path = entry_path;
             Ok(id.into())
         } else {
             let mut bytes = [0; 12];
@@ -446,10 +525,29 @@ impl Runtime {
                 id: id.clone(),
                 base,
                 name: name.into(),
+                entry_path,
                 sealed: String::new(),
             });
             Ok(id)
         }
+    }
+    pub fn sync_active_entry(&mut self, raw_entry: &str) -> Result<Value, String> {
+        let entry_path = normalize_entry_path(raw_entry)?;
+        if self.active == LOCAL {
+            return Ok(self.public());
+        }
+        let active_id = self.active.clone();
+        let p = self
+            .profiles
+            .servers
+            .iter_mut()
+            .find(|p| p.id == active_id)
+            .ok_or("未找到服务器")?;
+        if p.entry_path != entry_path {
+            p.entry_path = entry_path;
+            self.session_revision = self.session_revision.wrapping_add(1);
+        }
+        Ok(self.public())
     }
     pub fn credential(&mut self, id: &str, c: Option<Credential>) -> Result<(), String> {
         let p = self
@@ -532,6 +630,12 @@ pub fn base_of(id: &str) -> Result<String, String> {
     Ok(lock()?.profile(id)?.base.clone())
 }
 
+pub fn base_and_entry_of(id: &str) -> Result<(String, String), String> {
+    let guard = lock()?;
+    let p = guard.profile(id)?;
+    Ok((p.base.clone(), p.entry_path.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -562,12 +666,12 @@ mod tests {
     #[test]
     fn changing_the_active_address_forgets_its_sign_in_and_rejects_old_requests() {
         let mut state = Runtime::default();
-        let id = state.save(None, "NAS", "nas:13065").unwrap();
+        let id = state.save(None, "NAS", "nas:13065", "").unwrap();
         state.active = id.clone();
         state.credentials.insert(id.clone(), Credential::default());
         state.profiles.servers[0].sealed = "old ciphertext".into();
         let old_page = state.identity();
-        state.save(Some(&id), "NAS", "nas:14065").unwrap();
+        state.save(Some(&id), "NAS", "nas:14065", "").unwrap();
         assert!(state.check(Some(&old_page)).is_err());
         assert!(!state.credentials.contains_key(&id));
         assert!(state.profiles.servers[0].sealed.is_empty());
@@ -580,19 +684,37 @@ mod tests {
         state.active = LOCAL.into();
         assert_eq!(state.page(), "index.html");
 
-        let id = state.save(None, "Cloud", "https://gw.example.com").unwrap();
+        let id = state.save(None, "Cloud", "https://gw.example.com", "secret-gate-99").unwrap();
         state.active = id.clone();
         state.generation = 1;
         assert!(state.page().starts_with("login.html?"));
+        assert!(state.page().contains("entry=secret-gate-99"));
 
         state.credentials.insert(id, Credential::default());
         assert!(state.page().starts_with("index.html?"));
     }
 
     #[test]
+    fn parse_base_and_entry_splits_single_segment_entry_urls() {
+        assert_eq!(
+            parse_base_and_entry("https://gw.example.com/secret-8a3f", "").unwrap(),
+            ("https://gw.example.com".to_string(), "secret-8a3f".to_string())
+        );
+        assert_eq!(
+            parse_base_and_entry("192.168.1.10:3065/my-entry-99", "").unwrap(),
+            ("http://192.168.1.10:3065".to_string(), "my-entry-99".to_string())
+        );
+        assert_eq!(
+            parse_base_and_entry("https://gw.example.com", "/custom-entry-12").unwrap(),
+            ("https://gw.example.com".to_string(), "custom-entry-12".to_string())
+        );
+        assert!(parse_base_and_entry("https://gw.example.com/api", "").is_err());
+    }
+
+    #[test]
     fn session_revision_bumps_on_credential_base_and_server_changes() {
         let mut state = Runtime::default();
-        let id = state.save(None, "Cloud", "https://gw.example.com").unwrap();
+        let id = state.save(None, "Cloud", "https://gw.example.com", "").unwrap();
         state.active = id.clone();
         let r0 = state.session_revision;
 
@@ -600,11 +722,11 @@ mod tests {
         let r1 = state.session_revision;
         assert!(r1 > r0);
 
-        state.save(Some(&id), "Cloud", "https://gw2.example.com").unwrap();
+        state.save(Some(&id), "Cloud", "https://gw2.example.com", "").unwrap();
         let r2 = state.session_revision;
         assert!(r2 > r1);
 
-        let id2 = state.save(None, "NAS", "http://192.168.1.2:3065").unwrap();
+        let id2 = state.save(None, "NAS", "http://192.168.1.2:3065", "").unwrap();
         state.select(&id2, None).unwrap();
         let r3 = state.session_revision;
         assert!(r3 > r2);

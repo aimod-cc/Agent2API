@@ -12,6 +12,7 @@ import {
 } from '../core/api'
 import { formatRelativeTime, providerDisplayName, syncProviderLabels } from '../core/format'
 import { t } from '../core/i18n'
+import { invalidateCheckinCache, invalidateRoutingQueueCache } from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { parseMobileQuota, supportsAccountUsage } from '../core/usage-model'
 import {
@@ -110,8 +111,8 @@ export function accountTitle(acc: Account): string {
   )
 }
 
-export function AccountsView() {
-  const { server, session, revision, navTabs } = useStore()
+export function AccountsView({ active = true }: { active?: boolean }) {
+  const { server, session, refreshSeq, navTabs } = useStore()
   const [accounts, setAccounts] = useState<Account[]>(() => session?.accounts?.accounts || [])
   const [counts, setCounts] = useState<AccountQueryCounts | null>(null)
   const [groups, setGroups] = useState<AccountQueryGroup[]>([])
@@ -129,6 +130,11 @@ export function AccountsView() {
   const [expandingProviders, setExpandingProviders] = useState<Set<string>>(() => new Set())
   const customLabelsRef = useRef<Map<string, string>>(new Map())
   const querySeqRef = useRef(0)
+  const lastMetaRefreshSeqRef = useRef(-1)
+  const lastQuerySigRef = useRef('')
+  const lastQueryAtRef = useRef(0)
+  const activeRef = useRef(active)
+  activeRef.current = active
   const [busyId, setBusyId] = useState<string | null>(null)
   const [refreshingTokens, setRefreshingTokens] = useState(false)
   const [matchedTotal, setMatchedTotal] = useState<number | null>(null)
@@ -256,9 +262,11 @@ export function AccountsView() {
     }
   }, [session, accounts.length, counts])
 
-  // 余额快照与自定义提供商标签仅随服务器或手动刷新拉取，避免折叠/展开单个分组时额外发请求
+  // 余额快照与自定义提供商标签仅在页面可见且数据过期/全局刷新时拉取
   useEffect(() => {
-    if (!server?.base) return
+    if (!active || !server?.base) return
+    if (lastMetaRefreshSeqRef.current === refreshSeq) return
+    lastMetaRefreshSeqRef.current = refreshSeq
     const controller = new AbortController()
     const id = serverIdentity()
     void syncUsageSnapshot({ signal: controller.signal, forceFull: true })
@@ -283,21 +291,45 @@ export function AccountsView() {
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [revision, server?.base])
+  }, [active, refreshSeq, server?.base])
+
+  const querySignature = JSON.stringify({
+    refreshSeq,
+    base: server?.base || '',
+    keyword,
+    filters,
+    collapsedKey,
+  })
 
   useEffect(() => {
+    if (!active || !server?.base) return
+    const now = Date.now()
+    if (
+      lastQuerySigRef.current === querySignature
+      && lastQueryAtRef.current > 0
+      && now - lastQueryAtRef.current < 45_000
+    ) {
+      return
+    }
+    lastQuerySigRef.current = querySignature
+    lastQueryAtRef.current = now
     const controller = new AbortController()
     void loadAccounts(controller.signal, new Set(expandingProviders))
     return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, server?.base, keyword, filters, collapsedKey])
+  }, [active, querySignature])
 
-  // 额度查询任务完成后自动刷新分组汇总与筛选计数
+  // 额度查询任务完成后自动刷新分组汇总与筛选计数；后台时先标脏，切回时再刷新
   const loadAccountsRef = useRef(loadAccounts)
   loadAccountsRef.current = loadAccounts
   useEffect(() => {
     setUsageSettledHandler(() => {
-      void loadAccountsRef.current()
+      if (activeRef.current) {
+        lastQueryAtRef.current = Date.now()
+        void loadAccountsRef.current()
+      } else {
+        lastQueryAtRef.current = 0
+      }
     })
     return () => setUsageSettledHandler(null)
   }, [])
@@ -317,7 +349,7 @@ export function AccountsView() {
     [accounts, usageState.rows, usageState.dailyBurn],
   )
   const quotaNow = useUsageClock(
-    hasPendingUsage || hasVisibleCountdowns,
+    active && (hasPendingUsage || hasVisibleCountdowns),
     hasPendingUsage ? 1_000 : 30_000,
   )
 
@@ -352,10 +384,10 @@ export function AccountsView() {
     [accounts, breakerNow],
   )
   useEffect(() => {
-    if (!hasActiveBreaker) return
+    if (!active || !hasActiveBreaker) return
     const timer = window.setInterval(() => setBreakerNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
-  }, [hasActiveBreaker])
+  }, [active, hasActiveBreaker])
 
   const filtered = useMemo(() => {
     if (counts) return accounts
@@ -516,6 +548,8 @@ export function AccountsView() {
     try {
       await setAccountEnabled(acc.id, next)
       store.toast(next ? '已启用账号' : '已停用账号', 'success')
+      invalidateRoutingQueueCache()
+      invalidateCheckinCache()
       void store.refresh(true)
     } catch (err) {
       setAccounts(prev =>
@@ -533,6 +567,9 @@ export function AccountsView() {
     try {
       await refreshExpiringAccounts()
       store.toast('已触发临期令牌刷新', 'success')
+      lastQueryAtRef.current = Date.now()
+      invalidateRoutingQueueCache()
+      invalidateCheckinCache()
       await loadAccounts()
       void store.refresh(true)
     } catch (err) {

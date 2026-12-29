@@ -21,7 +21,7 @@ import { t } from '../i18n'
 import { SearchableSelect } from '../../../ui-shared/searchable-select'
 import { AgentIcon, AgentSelect } from './agent-actions'
 import { catalogModel, hasCatalogUpdates, refreshCatalogModels, syncCatalogModels, useAgentCatalog, type CatalogModel } from './agent-catalog'
-import { cloneProfile, fillDefaultProfile, gatewayUrlFor, profileSignature, protocolLabel, validateDraft } from './agent-model'
+import { cloneProfile, gatewayUrlFor, profileSignature, protocolLabel, validateDraft } from './agent-model'
 import { RiskConfirmDialog } from './agent-preview'
 import {
   ClaudeMappingWorkspace,
@@ -130,7 +130,6 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
   const previewClient = { ...client, nativeRevision: nativeRevision.current, revision: revision.current, configPath: configPath.current }
   const sourceGeneration = React.useRef(0)
   const previousCatalog = React.useRef<CatalogModel[]>([])
-  const initialized = React.useRef(!creating)
   const dirty = profileSignature(draft) !== initial.current
   const hasUnsaved = dirty || manualDirty || retainedOverrides.length > 0
   const operation = native ? ('config-edit' as const) : ('config-save-use' as const)
@@ -147,40 +146,15 @@ export function ProfileDialog({ client, profile, creating, onClose }: {
     if (catalogLoading || catalogError) return
     const previous = previousCatalog.current
     previousCatalog.current = catalog
-    if (draft.kind !== 'gateway') return
-    if (!initialized.current) {
-      initialized.current = true
-      if (isClaude) {
-        setDraft(current => {
-          if (current.model || Object.values(current.claudeModels).some(Boolean)) return current
-          const preferred = catalog.find(item => item.id === store.defaultModel)
-            || catalog.find(item => item.routingGroup)
-            || catalog.find(item => item.supportsTools === true)
-            || catalog[0]
-          if (!preferred) return current
-          const next = {
-            ...current,
-            model: preferred.id,
-            claudeModels: { opus: preferred.id, sonnet: preferred.id, haiku: preferred.id, subagent: preferred.id },
-          }
-          if (profileSignature(current) === initial.current) initial.current = profileSignature(next)
-          return next
-        })
-        return
-      }
-      setDraft(current => {
-        if (current.models.length || current.model) return current
-        const next = fillDefaultProfile(client, current, catalog, store.defaultModel)
-        if (profileSignature(current) === initial.current) initial.current = profileSignature(next)
-        return next
-      })
-      return
-    }
-    if (!previous.length || !client.supportsModels) return
+    if (draft.kind !== 'gateway' || !previous.length || !client.supportsModels) return
     sourceGeneration.current += 1
     setSourceSignature('')
-    setDraft(current => ({ ...current, models: refreshCatalogModels(client, current.models, previous, catalog) }))
-  }, [catalogLoading, catalogError, catalog, client, isClaude, draft.kind, store.defaultModel])
+    setDraft(current => (
+      current.models.length
+        ? { ...current, models: refreshCatalogModels(client, current.models, previous, catalog) }
+        : current
+    ))
+  }, [catalogLoading, catalogError, catalog, client, draft.kind])
 
   React.useEffect(() => () => { sourceGeneration.current += 1 }, [])
 

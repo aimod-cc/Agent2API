@@ -57,10 +57,12 @@ function OidcIcon() {
 
 function RemoteLoginCaptcha({
   base,
+  entryPath,
   panel,
   onToken,
 }: {
   base: string
+  entryPath?: string
   panel: Probe['panel']
   onToken(value: string | null): void
 }) {
@@ -91,9 +93,13 @@ function RemoteLoginCaptcha({
   }, [base, provider, retry, onToken])
 
   if (provider === 'turnstile') {
+    const clean = (entryPath || '').trim().replace(/^\/+|\/+$/g, '')
+    const widgetUrl = clean
+      ? `${base}/api/panel/turnstile?entry=${encodeURIComponent(clean)}`
+      : `${base}/api/panel/turnstile`
     return (
       <div className='mt-2 w-full'>
-        <TurnstileWidget url={`${base}/api/panel/turnstile`} t={t} onToken={onToken} />
+        <TurnstileWidget url={widgetUrl} t={t} onToken={onToken} />
       </div>
     )
   }
@@ -276,7 +282,9 @@ export function RemoteLoginPage({
 
       <div className='mb-5 rounded-md border border-border bg-surface-2/70 px-3 py-2 text-center'>
         {hasCustomName && <div className='truncate text-[13px] font-medium text-foreground'>{label}</div>}
-        <div className='truncate font-mono text-[12px] text-muted-foreground'>{entry.base}</div>
+        <div className='truncate font-mono text-[12px] text-muted-foreground'>
+          {entry.entryPath ? `${entry.base}/${entry.entryPath}` : entry.base}
+        </div>
       </div>
 
       {loading ? (
@@ -361,7 +369,7 @@ export function RemoteLoginPage({
                   <Alert variant='destructive'>{panel.captchaError}</Alert>
                 ) : (
                   panel.captchaEnabled && (
-                    <RemoteLoginCaptcha key={captchaReset} base={entry.base} panel={panel} onToken={setCaptcha} />
+                    <RemoteLoginCaptcha key={captchaReset} base={entry.base} entryPath={entry.entryPath} panel={panel} onToken={setCaptcha} />
                   )
                 )}
               </>

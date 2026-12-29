@@ -2,8 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   deleteAssistantSession,
   fetchAssistantConfig,
-  fetchKeys,
-  fetchManageModels,
   getAssistantSession,
   listAssistantSessions,
   saveAssistantConfig,
@@ -16,6 +14,7 @@ import {
 } from '../core/api'
 import { copyText, formatRelativeTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
+import { getCachedModels, loadCachedKeys, loadCachedModels } from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
@@ -37,11 +36,15 @@ const QUICK_PROMPTS = [
   '总结一下如何在不同大模型之间设计高可用故障转移',
 ]
 
-export function ChatView() {
-  const { server, session, revision, navTabs } = useStore()
+export function ChatView({ active = true }: { active?: boolean }) {
+  const { server, session, refreshSeq, navTabs, keysData } = useStore()
 
-  const [models, setModels] = useState<ManageModel[]>([])
-  const [keys, setKeys] = useState<GatewayKey[]>([])
+  const [models, setModels] = useState<ManageModel[]>(
+    () => (getCachedModels()?.manage?.models || []).filter(m => m.enabled !== false),
+  )
+  const [keys, setKeys] = useState<GatewayKey[]>(
+    () => (keysData?.keys || []).filter(k => k.enabled !== false),
+  )
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [selectedKeyId, setSelectedKeyId] = useState<string>('')
 
@@ -57,19 +60,28 @@ export function ChatView() {
 
   const abortRef = useRef<AbortController | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
+  const loadedRefreshSeqRef = useRef(-1)
 
   useEffect(() => {
+    if (keysData?.keys) {
+      setKeys(keysData.keys.filter(k => k.enabled !== false))
+    }
+  }, [keysData])
+
+  useEffect(() => {
+    if (!active || !server?.base) return
+    if (loadedRefreshSeqRef.current === refreshSeq) return
+    loadedRefreshSeqRef.current = refreshSeq
     const controller = new AbortController()
     const id = serverIdentity()
-    if (!server?.base) return
 
     Promise.all([
-      fetchManageModels(controller.signal).catch(() => null),
-      fetchKeys(controller.signal).catch(() => null),
+      loadCachedModels().catch(() => null),
+      loadCachedKeys().catch(() => null),
       fetchAssistantConfig(controller.signal).catch(() => null),
-    ]).then(([mView, kView, aCfg]) => {
+    ]).then(([mBundle, kView, aCfg]) => {
       if (serverIdentity() !== id) return
-      const mList = (mView?.models || []).filter(m => m.enabled !== false)
+      const mList = (mBundle?.manage?.models || []).filter(m => m.enabled !== false)
       const kList = (kView?.keys || []).filter(k => k.enabled !== false)
       setModels(mList)
       setKeys(kList)
@@ -81,14 +93,14 @@ export function ChatView() {
         mList[0]?.id ||
         mList[0]?.name ||
         ''
-      if (defaultModel) setSelectedModel(defaultModel)
+      if (defaultModel) setSelectedModel(prev => prev || defaultModel)
 
       const defaultKeyId = aCfg?.apiKeyId || kList[0]?.id || ''
-      if (defaultKeyId) setSelectedKeyId(defaultKeyId)
+      if (defaultKeyId) setSelectedKeyId(prev => prev || defaultKeyId)
     })
 
     return () => controller.abort()
-  }, [revision, server?.base, session?.defaultModel, session?.lastRequestModel])
+  }, [active, refreshSeq, server?.base, session?.defaultModel, session?.lastRequestModel])
 
   useEffect(() => {
     if (listRef.current) {

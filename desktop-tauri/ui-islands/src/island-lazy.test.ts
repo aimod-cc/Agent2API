@@ -236,9 +236,239 @@ describe('island-lazy 多子面板按需挂载', () => {
       const active = document.querySelector<HTMLElement>('.page.active')
       expect(active?.dataset.page).toBe('requests')
       expect(document.getElementById('crumb-page')?.textContent).toBe('请求日志')
+
+      // 幂等保护：再次重载模块不应重复创建外壳或 Toaster
+      vi.resetModules()
+      const childCountBefore = document.getElementById('desktop-app')!.childElementCount
+      const toasterCountBefore = document.querySelectorAll('[data-desktop-toaster="1"]').length
+      await import('./desktop-shell')
+      expect(document.getElementById('desktop-app')!.childElementCount).toBe(childCountBefore)
+      expect(document.querySelectorAll('[data-desktop-toaster="1"]').length).toBe(toasterCountBefore)
     } finally {
       localStorage.removeItem('workbuddy-desktop-page')
       vi.restoreAllMocks()
     }
+  })
+})
+
+describe('island-lazy 错误分类、按需探针与可诊断错误卡片', () => {
+  beforeEach(() => {
+    document.head.innerHTML = ''
+    document.body.innerHTML = '<section class="page active" data-page="accounts"></section>'
+    delete (window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop
+    delete (window as unknown as { wbI18n?: unknown }).wbI18n
+  })
+
+  it('准确区分版本/MIME 错配、分片下载失败与脚本运行异常，且绝不把运行异常误判为网络问题', async () => {
+    const { classifyPageLoadError, sanitizeErrorFirstLine } = await loadLazyModule()
+
+    expect(
+      classifyPageLoadError(new SyntaxError("The requested module '../ui.js' does not provide an export named 'a'")),
+    ).toBe('version-mismatch')
+    expect(
+      classifyPageLoadError(
+        new TypeError(
+          'Failed to load module script: Expected a JavaScript module script but the server responded with a MIME type of "text/html".',
+        ),
+      ),
+    ).toBe('version-mismatch')
+    expect(
+      classifyPageLoadError(
+        new TypeError('Failed to fetch dynamically imported module: https://panel.example.com/secret-entry/islands/chunks/accounts-page-abc.js'),
+      ),
+    ).toBe('chunk-fetch')
+    expect(
+      classifyPageLoadError(new TypeError("Cannot read properties of undefined (reading 'load')")),
+    ).toBe('runtime')
+    expect(classifyPageLoadError(new ReferenceError('foo is not defined'))).toBe('runtime')
+
+    const sanitized = sanitizeErrorFirstLine(
+      new TypeError(
+        'Failed to fetch dynamically imported module: https://secret.example.com:8443/my-safe-entry/islands/chunks/accounts-page-abc.js?token=topsecret\n    at eval',
+      ),
+    )
+    expect(sanitized).toContain('/islands/chunks/accounts-page-abc.js')
+    expect(sanitized).not.toContain('secret.example.com')
+    expect(sanitized).not.toContain('my-safe-entry')
+    expect(sanitized).not.toContain('topsecret')
+    expect(sanitized).not.toContain('\n')
+  })
+
+  it('导出不匹配或 MIME 异常时直接以刷新整页为主按钮，不发起多余探针，并提供默认收起的诊断详情', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new SyntaxError("The requested module '../ui.js' does not provide an export named 'a'"),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('version-mismatch')
+    expect(errorBox.querySelector('.island-page-error-title')?.textContent).toBe('页面资源版本不匹配')
+    const actionBtns = [...errorBox.querySelectorAll<HTMLButtonElement>('.island-page-error-actions button')]
+    expect(actionBtns).toHaveLength(1)
+    expect(actionBtns[0].dataset.action).toBe('reload-page')
+    expect(actionBtns[0].classList.contains('is-primary')).toBe(true)
+
+    const details = errorBox.querySelector<HTMLDetailsElement>('details')!
+    expect(details).not.toBeNull()
+    expect(details.open).toBe(false)
+    expect(details.querySelector('pre')?.textContent).toContain('页面：accounts')
+    expect(details.querySelector('pre')?.textContent).toContain('模块版本或 MIME 不匹配')
+  })
+
+  it('页面脚本初始化运行异常时明确提示初始化异常而非网络较慢，不触发网页探针', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new TypeError("Cannot read properties of undefined (reading 'map')"),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('runtime')
+    expect(errorBox.querySelector('.island-page-error-title')?.textContent).toBe('页面初始化异常')
+    expect(errorBox.querySelector('.island-page-error-desc')?.textContent).toContain('并非网络问题')
+    const actionBtns = [...errorBox.querySelectorAll<HTMLButtonElement>('.island-page-error-actions button')]
+    expect(actionBtns.map(btn => btn.dataset.action)).toEqual(['reload-page', 'retry'])
+    expect(actionBtns[0].classList.contains('is-primary')).toBe(true)
+  })
+
+  it('网页端分片下载失败且探针检测到 islands/ui.js?v= 指纹变化时，实锤服务已更新并切换主按钮为刷新整页', async () => {
+    const localScript = document.createElement('script')
+    localScript.type = 'text/plain'
+    localScript.setAttribute('src', 'islands/ui.js?v=3.7.7-old-stamp')
+    document.head.append(localScript)
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = { platform: 'web' }
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        '<!doctype html><html><body><script type="module" src="islands/ui.js?v=3.7.8-new-stamp"></script></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      ),
+    )
+
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new TypeError('Failed to fetch dynamically imported module: https://example.com/islands/chunks/accounts-page-old.js'),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+    await flushMutations()
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    expect(fetchSpy).toHaveBeenCalledWith(
+      window.location.href,
+      expect.objectContaining({ cache: 'no-store', credentials: 'same-origin' }),
+    )
+
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('version-updated')
+    expect(errorBox.querySelector('.island-page-error-title')?.textContent).toBe('服务已更新，请刷新整页')
+    const actionBtns = [...errorBox.querySelectorAll<HTMLButtonElement>('.island-page-error-actions button')]
+    expect(actionBtns).toHaveLength(1)
+    expect(actionBtns[0].dataset.action).toBe('reload-page')
+    expect(actionBtns[0].classList.contains('is-primary')).toBe(true)
+    expect(errorBox.querySelector('pre')?.textContent).toContain('服务已更新，旧版页面资源已失效')
+  })
+
+  it('网页端探针遇到 401/403/404 或重定向到登录页时，提示会话/入口失效并优先引导刷新整页', async () => {
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = { platform: 'web' }
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('Unauthorized', { status: 401 }))
+
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new TypeError('Failed to fetch dynamically imported module: https://example.com/islands/chunks/accounts-page-x.js'),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+    await flushMutations()
+
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('auth-expired')
+    expect(errorBox.querySelector('.island-page-error-title')?.textContent).toBe('访问会话或安全入口已失效')
+    const actionBtns = [...errorBox.querySelectorAll<HTMLButtonElement>('.island-page-error-actions button')]
+    expect(actionBtns).toHaveLength(1)
+    expect(actionBtns[0].dataset.action).toBe('reload-page')
+    expect(errorBox.querySelector('pre')?.textContent).toContain('HTTP 401')
+  })
+
+  it('网页端探针重定向至登录页时，识别为会话失效并优先引导刷新整页', async () => {
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = { platform: 'web' }
+    const redirectedResp = new Response('<html><body>login</body></html>', { status: 200 })
+    Object.defineProperty(redirectedResp, 'url', { value: 'https://panel.example.com/safe/login' })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(redirectedResp)
+
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new TypeError('Failed to fetch dynamically imported module: https://panel.example.com/safe/islands/chunks/accounts-page-x.js'),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+    await flushMutations()
+
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('auth-expired')
+    expect(errorBox.querySelector('.island-page-error-title')?.textContent).toBe('访问会话或安全入口已失效')
+    expect(errorBox.querySelector('pre')?.textContent).toContain('重定向至登录页')
+  })
+
+  it('真实网络异常保留重新加载与刷新整页双按钮，且支持一键复制诊断详情', async () => {
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = { platform: 'web' }
+    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Failed to fetch'))
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new TypeError('Failed to fetch dynamically imported module: https://example.com/islands/chunks/accounts-page-net.js'),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+    await flushMutations()
+
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('chunk-fetch')
+    const actionBtns = [...errorBox.querySelectorAll<HTMLButtonElement>('.island-page-error-actions button')]
+    expect(actionBtns.map(btn => btn.dataset.action)).toEqual(['retry', 'reload-page'])
+
+    const copyBtn = errorBox.querySelector<HTMLButtonElement>('.island-page-copy-btn')!
+    copyBtn.click()
+    await flushMutations()
+    expect(writeText).toHaveBeenCalledTimes(1)
+    expect(writeText.mock.calls[0][0]).toContain('页面：accounts')
+    expect(writeText.mock.calls[0][0]).toContain('首页探活失败')
+    expect(copyBtn.textContent).toBe('已复制')
+  })
+
+  it('Tauri 桌面端分片下载失败时不发起网页端 HTML 探针', async () => {
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = { platform: 'windows' }
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+
+    const { registerPageLoader } = await loadLazyModule()
+    registerPageLoader('accounts', () => Promise.reject(
+      new TypeError('Failed to fetch dynamically imported module: tauri://localhost/islands/chunks/accounts-page-x.js'),
+    ))
+
+    dispatchPage('accounts')
+    await flushMutations()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    const errorBox = document.querySelector<HTMLElement>('[data-island-placeholder="error"]')!
+    expect(errorBox.dataset.errorKind).toBe('chunk-fetch')
+    expect(errorBox.querySelector('pre')?.textContent).toContain('未执行（桌面端无需网页探针）')
   })
 })

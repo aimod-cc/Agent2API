@@ -906,7 +906,7 @@ fn stored_route(route: Value, keep_full: bool) -> Value {
         "scope", "strategy", "sticky", "priority", "stickyHit", "picked", "pickedCandidate",
         "sessionId", "stickyId", "sessionSource",
         "orderedTotal", "blockedTotal", "queuedTotal", "blockedByReason",
-        "localQueueWaitMs", "localQueueReason",
+        "localQueueWaitMs", "localQueueReason", "localQueueOutcome",
         "visionCompatibility", "compactRoute", "titleRoute", "errorPolicyConfig", "parallel",
         "serviceTier",
     ] {
@@ -1437,6 +1437,7 @@ pub(super) struct RequestListRow {
     pub upstream_request_id: String,
     pub service_tier_json: String,
     pub client_ip: String,
+    pub local_queue_wait_ms: Option<i64>,
 }
 
 #[cfg(test)]

@@ -43,15 +43,36 @@ export function phaseOf(entry: unknown): string {
   return Object.prototype.hasOwnProperty.call(PHASES, raw) ? raw : ''
 }
 
-/** 阶段文案（空串阶段 → 「进行中」） */
+function isLocalQueueEntry(entry: unknown): boolean {
+  return String((entry as RequestEntry | null)?.queueKind ?? '') === 'local'
+}
+
+/** 阶段文案（空串阶段 → 「进行中」；本地并发排队携带实时排位） */
 export function phaseLabelOf(entry: unknown): string {
   const phase = phaseOf(entry)
+  if (phase === 'queued' && isLocalQueueEntry(entry)) {
+    const pos = Number((entry as RequestEntry | null)?.queuePosition)
+    if (Number.isFinite(pos) && pos > 0) {
+      return t('排队中 · 第{pos}位', { pos: Math.floor(pos) })
+    }
+  }
   return phase ? PHASES[phase].label : PHASE_FALLBACK_LABEL
 }
 
 /** 阶段悬停说明（用于状态圆点行 title） */
 export function phaseTitleOf(entry: unknown): string {
   const phase = phaseOf(entry)
+  if (phase === 'queued' && isLocalQueueEntry(entry)) {
+    const pos = Number((entry as RequestEntry | null)?.queuePosition)
+    const total = Number((entry as RequestEntry | null)?.queueTotal)
+    if (Number.isFinite(pos) && pos > 0 && Number.isFinite(total) && total > 0) {
+      return t('本地账号并发满，按到达顺序排队中（第 {pos}/{total} 位）；客户端断开时自动移出队列', {
+        pos: Math.floor(pos),
+        total: Math.floor(total),
+      })
+    }
+    return t('本地账号并发满，按到达顺序排队等待空闲槽位；客户端断开时自动移出队列')
+  }
   return PHASE_TITLES[phase] || PHASE_TITLES['']
 }
 
@@ -76,6 +97,13 @@ export function phaseElapsedText(ms: unknown): string {
  * 阶段起点同一时钟，浏览器时钟偏了也不会离谱）；老响应没有该字段时用 phaseStartedAt 本地减一次。
  */
 export function phaseElapsedMsOf(entry: unknown): number | null {
+  if (phaseOf(entry) === 'queued' && isLocalQueueEntry(entry)) {
+    const qRaw: unknown = (entry as RequestEntry | null)?.queueWaitMs
+    if (qRaw !== null && qRaw !== undefined && qRaw !== '') {
+      const qMs = Number(qRaw)
+      if (Number.isFinite(qMs) && qMs >= 0) return qMs
+    }
+  }
   const raw: unknown = (entry as RequestEntry | null)?.phaseElapsedMs
   if (raw !== null && raw !== undefined && raw !== '') {
     const server = Number(raw)
@@ -90,9 +118,9 @@ export function phaseElapsedMsOf(entry: unknown): number | null {
 /** 阶段徽章（呼吸点 + 文案）。只返回徽章本身，不含外层列容器 —— 列表与详情弹窗的容器不同 */
 export function phaseBadgeHtml(entry: unknown): string {
   const phase = phaseOf(entry)
-  const label = phase ? PHASES[phase].label : PHASE_FALLBACK_LABEL
+  const label = phaseLabelOf(entry)
   const cls = phase ? PHASES[phase].cls : PHASE_FALLBACK_CLS
-  const title = PHASE_TITLES[phase] || PHASE_TITLES['']
+  const title = phaseTitleOf(entry)
   return `<span class="badge tag ${cls}" title="${escapeHtml(title)}">`
     + `<span class="req-live-dot" aria-hidden="true"></span>${escapeHtml(label)}</span>`
 }

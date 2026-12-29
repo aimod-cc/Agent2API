@@ -8,7 +8,7 @@ import {
   startOauthLoginUrl,
 } from '../core/auth'
 import { probe, storeApiKey, url } from '../core/client'
-import { apiBase, baseLabel, isPackaged, normalizeBase, openExternalUrl, serverIdentity } from '../core/servers'
+import { apiBase, baseLabel, isPackaged, normalizeEntryPath, openExternalUrl, parseServerInput, serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import { CommonCard, DashboardCard, ListGroup, ListItem, TonalChip } from '../ui/components'
 import { GlyphIcon } from '../ui/icons'
@@ -128,18 +128,19 @@ function TurnstileFrame({
 export function ServerSetupView() {
   const [name, setName] = useState('')
   const [address, setAddress] = useState('')
+  const [entryPath, setEntryPath] = useState('')
   const [busy, setBusy] = useState(false)
 
   const handleConnect = async () => {
-    const normalized = normalizeBase(address)
-    if (!normalized) {
+    const parsed = parseServerInput(address, entryPath)
+    if (!parsed) {
       store.toast('请输入合法的网关 IP 或域名', 'danger')
       return
     }
     setBusy(true)
     try {
-      const check = await probe(normalized)
-      store.upsertServer({ name: name.trim(), base: normalized }, true)
+      const check = await probe(parsed.base)
+      store.upsertServer({ name: name.trim(), base: parsed.base, entryPath: parsed.entryPath || undefined }, true)
       if (check.ok) {
         store.toast(`已连接网关 (${check.latencyMs ?? 1} ms)`, 'success')
       } else {
@@ -177,6 +178,15 @@ export function ServerSetupView() {
               value={address}
               onChange={e => setAddress(e.target.value)}
               placeholder='例如 192.168.1.10:3065 或 https://gw.example.com'
+            />
+            <input
+              type='text'
+              className='fc-input fc-mono'
+              value={entryPath}
+              onChange={e => setEntryPath(e.target.value)}
+              placeholder='安全入口（选填，如启用登录安全入口则填写）'
+              autoCapitalize='off'
+              autoCorrect='off'
             />
 
             <button
@@ -294,7 +304,7 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
       window.removeEventListener('wb:mobile-reconnected', onReconnected)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, server?.base])
+  }, [mode, server?.base, server?.entryPath])
 
   const handleSubmit = async () => {
     if (mode === 'key') {
@@ -378,7 +388,11 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
           <ListItem
             icon='server'
             title={server?.name || baseLabel(server?.base || '') || '当前服务器'}
-            subtitle={server?.base || ''}
+            subtitle={
+              server?.entryPath
+                ? `${server.base}/${normalizeEntryPath(server.entryPath)}`
+                : server?.base || ''
+            }
             trailing={<TonalChip tone='primary'>切换</TonalChip>}
             chevron={packaged}
             onClick={() => packaged && store.openSheet({ kind: 'servers' })}
@@ -432,7 +446,11 @@ export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
               {captchaState !== 'off' ? (
                 provider === 'turnstile' ? (
                   <TurnstileFrame
-                    endpointUrl={url('/api/panel/turnstile')}
+                    endpointUrl={
+                      normalizeEntryPath(server?.entryPath)
+                        ? `${url('/api/panel/turnstile')}?entry=${encodeURIComponent(normalizeEntryPath(server?.entryPath))}`
+                        : url('/api/panel/turnstile')
+                    }
                     resetKey={turnstileReset}
                     onToken={setCaptcha}
                     onState={setCaptchaState}

@@ -52,13 +52,17 @@ pub fn allow_api_key_management() -> bool {
         .unwrap_or_else(allow_api_key_management_configured)
 }
 
-pub fn debug_mode_enabled() -> bool {
+pub fn debug_mode_level() -> DebugMode {
     if let Ok(guard) = CONFIG.read() {
         if let Some(config) = guard.as_ref() {
             return config.debug_mode;
         }
     }
-    false
+    DebugMode::Off
+}
+
+pub fn debug_mode_enabled() -> bool {
+    debug_mode_level().is_enabled()
 }
 
 /// 只取 AI 助手配置（**不克隆整份 raw**）。
@@ -535,6 +539,20 @@ pub fn set_queue(patch: QueuePatch) -> bool {
                 .raw
                 .insert(KEY_QUEUE_WAIT_SECONDS.to_string(), Value::from(seconds));
             next.wait_seconds = seconds;
+        }
+        if let Some(seconds) = patch.account_wait_seconds {
+            config.raw.insert(
+                KEY_ACCOUNT_QUEUE_WAIT_SECONDS.to_string(),
+                Value::from(seconds),
+            );
+            next.account_wait_seconds = seconds;
+        }
+        if let Some(max_requests) = patch.account_max_requests {
+            config.raw.insert(
+                KEY_ACCOUNT_QUEUE_MAX_REQUESTS.to_string(),
+                Value::from(max_requests),
+            );
+            next.account_max_requests = max_requests;
         }
         config.queue = next;
     })

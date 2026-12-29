@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   createKey,
   fetchKeys,
-  fetchManageModels,
   removeModelMapping,
   resetKeyUsage,
   saveModelMapping,
@@ -22,6 +21,7 @@ import {
   ModelTestImageResults,
 } from './ModelTestImageView'
 import { formatDuration, providerDisplayName } from '../core/format'
+import { getCachedModels, loadCachedModels, updateCachedModels } from '../core/page-cache'
 import { serverIdentity } from '../core/servers'
 import { store } from '../core/store'
 import {
@@ -375,17 +375,19 @@ export function ModelTestSheet({
 /* ─── 2. 模型别名映射抽屉 ────────────────────────────────── */
 
 export function ModelMappingSheet({ onClose }: { onClose: () => void }) {
-  const [mappings, setMappings] = useState<ManageMapping[]>([])
-  const [models, setModels] = useState<ManageModel[]>([])
+  const initialManage = getCachedModels()?.manage
+  const [mappings, setMappings] = useState<ManageMapping[]>(() => initialManage?.mappings || [])
+  const [models, setModels] = useState<ManageModel[]>(() => initialManage?.models || [])
   const [alias, setAlias] = useState('')
-  const [target, setTarget] = useState('')
+  const [target, setTarget] = useState(() => initialManage?.models?.[0]?.id || '')
   const [mapSearch, setMapSearch] = useState('')
   const [targetPickerOpen, setTargetPickerOpen] = useState(false)
   const [busy, setBusy] = useState(false)
 
   const reload = async () => {
     try {
-      const view = await fetchManageModels()
+      const bundle = await loadCachedModels()
+      const view = bundle.manage
       setMappings(view.mappings || [])
       setModels(view.models || [])
       if (!target && view.models?.[0]?.id) {
@@ -414,6 +416,7 @@ export function ModelMappingSheet({ onClose }: { onClose: () => void }) {
         create: true,
       })
       setMappings(updated.mappings || [])
+      updateCachedModels({ manage: updated })
       setAlias('')
       store.toast('已添加模型别名映射', 'success')
       void store.refresh(true)
@@ -434,6 +437,7 @@ export function ModelMappingSheet({ onClose }: { onClose: () => void }) {
         provider: m.provider,
       })
       setMappings(updated.mappings || [])
+      updateCachedModels({ manage: updated })
       store.toast('已移除映射', 'success')
       void store.refresh(true)
     } catch (err) {

@@ -46,6 +46,7 @@
 //! SSE 流的中断（客户端断开、上游断开）是**正常路径**，一律用 Result/Option。
 
 mod account_admission;
+pub mod account_queue;
 pub mod aggregate;
 pub mod cancellation;
 pub mod connections;
@@ -107,6 +108,7 @@ use crate::server::core::protocol::LINE_TOO_LONG_MESSAGE;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
 
+use self::account_queue::AccountQueue;
 use self::connections::{ConnectionGuard, Connections};
 use self::rate_limiter::AccountRateLimiter;
 use self::sse::{FramePolicy, ReasoningCoalescer, REASONING_COALESCE_MAX_WAIT};
@@ -201,8 +203,12 @@ pub struct UpstreamService {
     in_flight: Arc<Mutex<HashMap<String, Arc<InFlight>>>>,
     /// 账号级活跃连接计数（账号页「连接数」列的数据源，见 `connections.rs`）
     connections: Connections,
+    /// 账号并发 / 本地 RPM 公平 FIFO 排队器（与 `connections` 共享同一份实例）
+    account_queue: AccountQueue,
     /// 账号级每分钟请求速率限制器（纯内存 60 秒滑动窗口，见 `rate_limiter.rs`）
     rate_limiter: AccountRateLimiter,
+    /// 网关停机/排空取消令牌（持续排队请求在停机时立即唤醒退出）
+    shutdown: tokio_util::sync::CancellationToken,
     /// 账号路由的运行期状态（轮转游标 / 粘性 / 退避 / 垫底 / 熔断，
     /// 见 `route_state.rs`）。转发选路读它的快照、请求收尾写它。
     /// 字段刻意保持**私有**：子孙模块（rotate / provider_loop）本就看得到，
@@ -364,14 +370,32 @@ impl RouteTarget {
 
 impl UpstreamService {
     pub fn new(store: AccountStore, auth: AuthService) -> Self {
+        let account_queue = AccountQueue::new();
+        let connections = Connections::with_queue(account_queue.clone());
         Self {
             store,
             auth,
             in_flight: Arc::new(Mutex::new(HashMap::new())),
-            connections: Connections::new(),
+            connections,
+            account_queue,
             rate_limiter: AccountRateLimiter::new(),
+            shutdown: tokio_util::sync::CancellationToken::new(),
             route: std::sync::Arc::new(route_state::RouteState::new()),
         }
+    }
+
+    /// 绑定网关停机排空令牌（停机时自动唤醒所有持续排队中的请求）。
+    pub fn with_shutdown(mut self, shutdown: tokio_util::sync::CancellationToken) -> Self {
+        self.shutdown = shutdown;
+        self
+    }
+
+    pub(super) fn account_queue(&self) -> AccountQueue {
+        self.account_queue.clone()
+    }
+
+    pub(super) fn shutdown_token(&self) -> tokio_util::sync::CancellationToken {
+        self.shutdown.clone()
     }
 
     #[cfg(test)]
@@ -526,11 +550,12 @@ impl UpstreamService {
         // 无状态 / 有状态）都要采，装一次全都覆盖到。开关关着时**不创建**
         // 采集器 —— 后续所有 `capture()` 都返回 None，采集代码整段跳过。
         // 只带 id：URL / 头 / 体等真正发送时才由 `reset_request` 填上。
-        if crate::server::core::debug_traffic::enabled() {
+        let debug_mode = crate::server::core::debug_traffic::mode();
+        if debug_mode.is_enabled() {
             let id = request.telemetry.id();
             if !id.is_empty() {
                 request.telemetry.set_capture(std::sync::Arc::new(
-                    crate::server::core::debug_traffic::TrafficCapture::begin(&id),
+                    crate::server::core::debug_traffic::TrafficCapture::begin_with_mode(&id, debug_mode),
                 ));
             }
         }
@@ -816,6 +841,15 @@ fn lock_table<'a>(
     }
 }
 
+/// 收到 `data: [DONE]` 后等待上游自然关闭的最大宽限期。
+/// 略长于插件内层 `RpcStream` 的 2 秒宽限期，天然错开双层同时到期竞态；
+/// 正常上游会在毫秒内关闭（零延迟），若上游发完 `[DONE]` 后一直不关流或持续发心跳注释，
+/// 到期后排空已就绪项即按正常 200 收口并断开上游，防止请求长期滞留在「响应中」。
+const DONE_GRACE_DEFAULT: Duration = Duration::from_secs(3);
+
+/// `[DONE]` 宽限期到期后最多尝试排空内层就绪项的步数（防心跳洪泛或无限就绪帧导致饿死）。
+const MAX_DONE_GRACE_DRAIN: usize = 16;
+
 /// SSE 透传流：上游字节 → reasoning 合并 → 客户端。
 ///
 /// ── 客户端断开如何传播（本切片的实现方式与依据）───────────────
@@ -849,6 +883,14 @@ pub struct ForwardStream {
     /// 思考帧定时冲刷器：绑定到 `ReasoningCoalescer::pending_reasoning_batch()` 批次号，
     /// 仅在新一批思考进入空缓冲时武装，避免不足字符阈值时长时间停顿。
     reasoning_flush_timer: Option<(u64, std::pin::Pin<Box<tokio::time::Sleep>>)>,
+    /// 收到 `data: [DONE]` 后等待上游自然结束的短宽限时长
+    done_grace: Duration,
+    /// 一次性武装的 `[DONE]` 后收尾宽限定时器（武装后绝不被后续心跳或分片重置）
+    done_grace_sleep: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    /// `[DONE]` 宽限期已到期：到期后先有限步排空内层已就绪项，避免背压下绕过内层（如 `RpcStream`）吞掉尾错误
+    done_grace_expired: bool,
+    /// 宽限期到期后已尝试排空内层的次数（受 `MAX_DONE_GRACE_DRAIN` 限制）
+    done_grace_drained: usize,
     /// 上游已结束（不再 poll 上游，只把 pending 吐完）
     upstream_done: bool,
     /// 缓存的待下发帧（一个上游 chunk 可能产出多帧）
@@ -938,6 +980,10 @@ impl ForwardStream {
             coalescer: ReasoningCoalescer::with_telemetry(telemetry.clone())
                 .with_policy(policy),
             reasoning_flush_timer: None,
+            done_grace: DONE_GRACE_DEFAULT,
+            done_grace_sleep: None,
+            done_grace_expired: false,
+            done_grace_drained: 0,
             upstream_done: false,
             pending: std::collections::VecDeque::new(),
             _slot: slot,
@@ -946,6 +992,34 @@ impl ForwardStream {
             // 原始字节已由翻译流采集，不能把生成的 chat 帧再次混入报文。
             capture: None,
             upstream_timing: Some(self::stream_timing::StreamTimingTracker::new()),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_done_grace(mut self, grace: Duration) -> Self {
+        self.done_grace = grace;
+        self
+    }
+
+    /// 一次性武装 `[DONE]` 后收尾宽限定时器（后续任何分片/心跳均不得重置）。
+    fn arm_done_grace(&mut self) {
+        if self.coalescer.done_seen()
+            && !self.done_grace_expired
+            && self.done_grace_sleep.is_none()
+        {
+            self.done_grace_sleep = Some(Box::pin(tokio::time::sleep(self.done_grace)));
+        }
+    }
+
+    /// 按正常 200 收口上游连接并冲刷合并器尾帧。
+    fn finish_upstream_normally(&mut self) {
+        drop(self.inner.take());
+        self.reasoning_flush_timer = None;
+        self.done_grace_sleep = None;
+        self.upstream_done = true;
+        self.finish_upstream_timing();
+        for frame in self.coalescer.finish() {
+            self.pending.push_back(frame);
         }
     }
 
@@ -999,12 +1073,34 @@ impl Stream for ForwardStream {
             if self.upstream_done {
                 return std::task::Poll::Ready(None);
             }
+            // `[DONE]` 宽限期到期后不直接丢弃 `self.inner`，而是先有限步尝试排空内层已就绪项
+            // （如背压期间内层 `RpcStream` 已入队的尾错误事件或 `finish_done_grace` 收口）；
+            // 仅当内层返回 `Pending` 或达到排空步数上限时才按正常 200 收口，兼顾不吞尾错与防饿死。
+            if !self.done_grace_expired {
+                if let Some(timer) = self.done_grace_sleep.as_mut() {
+                    if std::future::Future::poll(timer.as_mut(), context).is_ready() {
+                        self.done_grace_sleep = None;
+                        self.done_grace_expired = true;
+                    }
+                }
+            }
+            if self.done_grace_expired {
+                if self.done_grace_drained >= MAX_DONE_GRACE_DRAIN {
+                    self.finish_upstream_normally();
+                    continue;
+                }
+                self.done_grace_drained += 1;
+            }
             let next = match self.inner.as_mut() {
                 Some(inner) => inner.poll_next_unpin(context),
                 None => std::task::Poll::Ready(None),
             };
             match next {
                 std::task::Poll::Pending => {
+                    if self.done_grace_expired {
+                        self.finish_upstream_normally();
+                        continue;
+                    }
                     if let Some((_, timer)) = self.reasoning_flush_timer.as_mut() {
                         if std::future::Future::poll(timer.as_mut(), context).is_ready() {
                             self.reasoning_flush_timer = None;
@@ -1017,13 +1113,7 @@ impl Stream for ForwardStream {
                 }
                 std::task::Poll::Ready(None) => {
                     // 先释放真实来源并收口合并前计时，再排收尾帧；外层记账槽仍保留到响应流结束。
-                    drop(self.inner.take());
-                    self.reasoning_flush_timer = None;
-                    self.upstream_done = true;
-                    self.finish_upstream_timing();
-                    for frame in self.coalescer.finish() {
-                        self.pending.push_back(frame);
-                    }
+                    self.finish_upstream_normally();
                 }
                 std::task::Poll::Ready(Some(Ok(bytes))) => {
                     // 调试模式：把**上游原始字节**旁路给采集器 —— 在合并器
@@ -1039,6 +1129,7 @@ impl Stream for ForwardStream {
                         self.pending.push_back(frame);
                     }
                     self.sync_reasoning_timer();
+                    self.arm_done_grace();
                     // 单行超过上限（见 `protocol::MAX_LINE_BYTES`）：合并器已丢弃滞留的
                     // 半行，这条流不可能再完整。就地断流：丢掉上游（不再读它），换成
                     // 一条只吐一个错误的流，下一轮就走下面传输中断那条收尾路径（已累积
@@ -1046,6 +1137,8 @@ impl Stream for ForwardStream {
                     if self.coalescer.overflowed() {
                         drop(self.inner.take());
                         self.reasoning_flush_timer = None;
+                        self.done_grace_sleep = None;
+                        self.done_grace_expired = false;
                         let failure: futures::stream::BoxStream<
                             'static,
                             Result<Bytes, std::io::Error>,
@@ -1056,11 +1149,20 @@ impl Stream for ForwardStream {
                     }
                 }
                 std::task::Poll::Ready(Some(Err(error))) => {
+                    let text = error.to_string();
+                    // 边界保护：已经收到并下发 `data: [DONE]` 后内层再触发空闲超时
+                    // （如用户将流空闲超时设得短于 2s 宽限期），按正常 200 收口，
+                    // 不记错、不补错误帧、不清零 Token。
+                    if self.coalescer.done_seen() && text.starts_with(stall::IDLE_TIMEOUT_PREFIX) {
+                        self.finish_upstream_normally();
+                        continue;
+                    }
                     // 上游流式传输中断：那是**正常路径**（客户端断开、上游主动结束），
                     // 不 panic。先把已累积的 reasoning 冲刷出去，再补上
                     // 「错误帧 + [DONE]」收尾（与 Node 一致）。
                     drop(self.inner.take());
                     self.reasoning_flush_timer = None;
+                    self.done_grace_sleep = None;
                     self.upstream_done = true;
                     self.finish_upstream_timing();
                     for frame in self.coalescer.finish() {
@@ -1071,7 +1173,6 @@ impl Stream for ForwardStream {
                     // 空闲守卫给的也是自带前缀的原文（见 stall::IDLE_TIMEOUT_PREFIX）
                     // —— 两者都不加「上游流式传输中断」前缀：那不是上游的不正常中断。
                     // 单行超限的文案同样原样用（见上面 Ok 分支的说明）：它自己已经说完
-                    let text = error.to_string();
                     let message = if text == cancellation::MANUAL_TERMINATED
                         || text.starts_with(stall::IDLE_TIMEOUT_PREFIX)
                         || text == LINE_TOO_LONG_MESSAGE
@@ -1093,7 +1194,9 @@ impl Stream for ForwardStream {
                             "type": "proxy_error",
                         }
                     })));
-                    self.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+                    if !self.coalescer.done_seen() {
+                        self.pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+                    }
                 }
             }
         }
@@ -1319,5 +1422,261 @@ mod tests {
         let text = String::from_utf8_lossy(&first);
         assert!(text.contains("短思考"), "定时冲刷应下发已攒的思考文本: {text}");
         drop(tx);
+    }
+
+    #[tokio::test]
+    async fn forward_stream_finishes_cleanly_after_done_grace_even_with_keepalives() {
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let sender = tokio::spawn(async move {
+            let _ = tx.send(Ok(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n",
+            )));
+            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n")));
+            // `[DONE]` 之后持续发心跳注释且永不关流
+            for _ in 0..40 {
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                if tx.send(Ok(Bytes::from_static(b": keepalive\n\n"))).is_err() {
+                    break;
+                }
+            }
+        });
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        )
+        .with_done_grace(Duration::from_millis(60));
+        let output = tokio::time::timeout(Duration::from_millis(600), drain(stream))
+            .await
+            .expect("[DONE] 后持续心跳应在短宽限期到期后立刻收口");
+        sender.abort();
+        assert!(output.contains("\"content\":\"ok\""), "正文应完整下发: {output}");
+        assert_eq!(output.matches("data: [DONE]\n\n").count(), 1, "应恰好包含一个 [DONE]: {output}");
+        assert!(!output.contains(": keepalive"), "[DONE] 后的心跳注释不应转发给客户端: {output}");
+        assert!(!output.contains("\"proxy_error\""), "不应补错误帧: {output}");
+        let snap = telemetry.snapshot();
+        assert!(snap.error.is_none(), "正常收口不应记录错误: {:?}", snap.error);
+        assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (10, 5, 15));
+    }
+
+    #[tokio::test]
+    async fn forward_stream_treats_post_done_idle_timeout_as_normal_completion() {
+        // 模拟用户将 stream_idle_seconds 设得比 done_grace 更短的场景
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let _keep_open = tx.clone();
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20}}\n\ndata: [DONE]\n\n",
+        )));
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let guarded = stall::idle_guard(Box::pin(upstream), Duration::from_millis(30));
+        let stream = ForwardStream::from_translated(
+            guarded,
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        )
+        .with_done_grace(Duration::from_millis(300));
+        let output = tokio::time::timeout(Duration::from_millis(600), drain(stream))
+            .await
+            .expect("空闲超时早于 done_grace 时应立即按正常完成收口");
+        assert!(output.contains("\"content\":\"done\""), "正文应完整保留: {output}");
+        assert_eq!(output.matches("data: [DONE]\n\n").count(), 1, "不得重复补发 [DONE]: {output}");
+        assert!(!output.contains("流式响应空闲超时"), "已完成响应不得被误报超时: {output}");
+        let snap = telemetry.snapshot();
+        assert!(snap.error.is_none(), "不应写入 telemetry.error: {:?}", snap.error);
+        assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (12, 8, 20));
+    }
+
+    #[tokio::test]
+    async fn forward_stream_does_not_duplicate_done_on_non_idle_error_after_done() {
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let upstream = futures::stream::iter(vec![
+            Ok::<_, std::io::Error>(Bytes::from_static(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+            )),
+            Err(std::io::Error::other("connection reset by peer")),
+        ]);
+        let stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        );
+        let output = drain(stream).await;
+        assert_eq!(output.matches("data: [DONE]\n\n").count(), 1, "已发过 [DONE] 后不得追加第二个 [DONE]: {output}");
+        assert!(output.contains("connection reset by peer"), "非空闲超时错误帧仍应下发: {output}");
+        assert!(telemetry.snapshot().error.is_some(), "非空闲超时错误仍应记入 telemetry");
+    }
+
+    #[tokio::test]
+    async fn forward_stream_drains_ready_inner_tail_error_after_done_grace_expires_under_backpressure() {
+        use futures::StreamExt;
+
+        // 场景 A：模拟背压超过 done_grace 时，内层（如 RpcStream::finish_done_grace）已就绪尾错误帧并记错
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let inner_tel = telemetry.clone();
+        struct BackpressuredInner {
+            rx: tokio::sync::mpsc::UnboundedReceiver<Result<Bytes, std::io::Error>>,
+            telemetry: Arc<usage::RequestTelemetry>,
+            notified_on_close: bool,
+        }
+        impl Stream for BackpressuredInner {
+            type Item = Result<Bytes, std::io::Error>;
+            fn poll_next(
+                mut self: std::pin::Pin<&mut Self>,
+                cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<Option<Self::Item>> {
+                match self.rx.poll_recv(cx) {
+                    std::task::Poll::Ready(None) if !self.notified_on_close => {
+                        self.notified_on_close = true;
+                        // 模拟内层 RpcStream::finish_done_grace 在最后一次 poll 中排空 Done(Err) 并写入 telemetry
+                        self.telemetry.note_error("插件收尾校验失败");
+                        std::task::Poll::Ready(None)
+                    }
+                    other => other,
+                }
+            }
+        }
+
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+        )));
+        let mut stream = ForwardStream::from_translated(
+            Box::pin(BackpressuredInner {
+                rx,
+                telemetry: inner_tel,
+                notified_on_close: false,
+            }),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        )
+        .with_done_grace(Duration::from_millis(30));
+
+        // 消费完正文与 [DONE]，武装 done_grace_sleep
+        let mut head = Vec::new();
+        while !String::from_utf8_lossy(&head).contains("data: [DONE]\n\n") {
+            let chunk = stream.next().await.expect("应产出帧").expect("不应出错");
+            head.extend_from_slice(&chunk);
+        }
+
+        // 背压停顿期间内层已入队尾错误帧并关闭（同时外层 done_grace 已到期）
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"error\":{\"message\":\"tail plugin frame err\"}}\n\n",
+        )));
+        drop(tx);
+        tokio::time::sleep(Duration::from_millis(70)).await;
+
+        let mut tail = Vec::new();
+        while let Some(frame) = stream.next().await {
+            tail.extend_from_slice(&frame.expect("尾错误帧应按 Ok(Bytes) 排空下发"));
+        }
+        let tail_text = String::from_utf8(tail).unwrap();
+        assert!(
+            tail_text.contains("tail plugin frame err"),
+            "宽限期到期后必须先排空内层已就绪的尾错误帧，不能抢先丢弃内层: {tail_text}"
+        );
+        assert_eq!(
+            telemetry.snapshot().error.as_deref(),
+            Some("插件收尾校验失败"),
+            "必须给内层完成排空收尾的机会，不得吞掉内层错误"
+        );
+
+        // 场景 B：背压超过 done_grace 时，内层已有就绪的 Err(io::Error)
+        let telemetry_b = Arc::new(usage::RequestTelemetry::new());
+        let (tx_b, rx_b) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let _ = tx_b.send(Ok(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+        )));
+        let upstream_b = futures::stream::unfold(rx_b, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let mut stream_b = ForwardStream::from_translated(
+            Box::pin(upstream_b),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry_b.clone(),
+            FramePolicy::default(),
+        )
+        .with_done_grace(Duration::from_millis(30));
+
+        let mut head_b = Vec::new();
+        while !String::from_utf8_lossy(&head_b).contains("data: [DONE]\n\n") {
+            let chunk = stream_b.next().await.expect("应产出帧").expect("不应出错");
+            head_b.extend_from_slice(&chunk);
+        }
+        let _ = tx_b.send(Err(std::io::Error::other("tail rpc failure")));
+        tokio::time::sleep(Duration::from_millis(70)).await;
+
+        let mut tail_b = Vec::new();
+        while let Some(frame) = stream_b.next().await {
+            tail_b.extend_from_slice(&frame.expect("错误应折成 SSE 错误帧"));
+        }
+        let tail_b_text = String::from_utf8(tail_b).unwrap();
+        assert!(tail_b_text.contains("tail rpc failure"), "已就绪的 io::Error 不得被宽限期吞掉: {tail_b_text}");
+        assert!(!tail_b_text.contains("data: [DONE]"), "已发过 [DONE] 后不得重复补发: {tail_b_text}");
+        assert!(telemetry_b.snapshot().error.is_some(), "错误应记入 telemetry");
+    }
+
+    #[tokio::test]
+    async fn forward_stream_bounds_ready_keepalive_drain_after_done_grace_expires() {
+        use futures::StreamExt;
+
+        let telemetry = Arc::new(usage::RequestTelemetry::new());
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Bytes, std::io::Error>>();
+        let _keep_open = tx.clone();
+        let _ = tx.send(Ok(Bytes::from_static(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}],\"usage\":{\"prompt_tokens\":6,\"completion_tokens\":4,\"total_tokens\":10}}\n\ndata: [DONE]\n\n",
+        )));
+        let upstream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let mut stream = ForwardStream::from_translated(
+            Box::pin(upstream),
+            None,
+            ConnectionGuard::new(Connections::new()),
+            telemetry.clone(),
+            FramePolicy::default(),
+        )
+        .with_done_grace(Duration::from_millis(30));
+
+        let mut head = Vec::new();
+        while !String::from_utf8_lossy(&head).contains("data: [DONE]\n\n") {
+            let chunk = stream.next().await.expect("应产出帧").expect("不应出错");
+            head.extend_from_slice(&chunk);
+        }
+
+        // 预先在通道塞入远超 MAX_DONE_GRACE_DRAIN 的同步就绪心跳，验证不会死循环或饿死
+        for _ in 0..(MAX_DONE_GRACE_DRAIN * 4) {
+            let _ = tx.send(Ok(Bytes::from_static(b": keepalive\n\n")));
+        }
+        tokio::time::sleep(Duration::from_millis(70)).await;
+
+        let tail = tokio::time::timeout(Duration::from_millis(500), async {
+            let mut buf = Vec::new();
+            while let Some(frame) = stream.next().await {
+                buf.extend_from_slice(&frame.expect("正常收口不应报错"));
+            }
+            buf
+        })
+        .await
+        .expect("排空应受步数上限约束并迅速收口");
+        assert!(tail.is_empty(), "心跳注释不应下发，且应在排空步数上限内干净收口: {:?}", String::from_utf8_lossy(&tail));
+        let snap = telemetry.snapshot();
+        assert!(snap.error.is_none(), "正常收口不应记错: {:?}", snap.error);
+        assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (6, 4, 10));
     }
 }

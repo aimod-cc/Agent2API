@@ -180,7 +180,7 @@ pub fn ready_target(connection: Option<&str>) -> Result<Value, String> {
 pub async fn status(connection: Option<&str>) -> Result<Value, String> {
     let (p, conn, c) = store::current(connection)?;
     let (phase, detail, metrics) = if c.is_none() {
-        let probe = transport::probe(&p.base).await;
+        let probe = transport::probe(&p.base, &p.entry_path).await;
         store::check(Some(&conn))?;
         match probe {
             Err(e) => ("offline", Some(e), Value::Null),
@@ -188,7 +188,7 @@ pub async fn status(connection: Option<&str>) -> Result<Value, String> {
         }
     } else {
         // 已持有凭据时将健康探活与鉴权确认并行发送，减少远端往返耗时。
-        let (probe, auth) = tokio::join!(transport::probe(&p.base), transport::check_auth(&conn));
+        let (probe, auth) = tokio::join!(transport::probe(&p.base, &p.entry_path), transport::check_auth(&conn));
         store::check(Some(&conn))?;
         match probe {
             Err(e) => ("offline", Some(e), Value::Null),
@@ -222,11 +222,20 @@ pub async fn server_action(
     match action.as_str() {
         "state" => store::snapshot(),
         "challenge" => transport::challenge(conn).await,
-        "probe" => transport::probe(text("base")?).await,
+        "probe" => transport::probe(text("base")?, input["entryPath"].as_str().unwrap_or("")).await,
         "save" => store::change(|s| {
             s.check(conn)?;
-            let id = s.save(id, input["name"].as_str().unwrap_or(""), text("base")?)?;
+            let id = s.save(
+                id,
+                input["name"].as_str().unwrap_or(""),
+                text("base")?,
+                input["entryPath"].as_str().unwrap_or(""),
+            )?;
             Ok(json!({"id":id,"state":s.public(),"page":s.page()}))
+        }),
+        "syncEntry" => store::change(|s| {
+            s.check(conn)?;
+            s.sync_active_entry(input["entryPath"].as_str().unwrap_or(""))
         }),
         "delete" => store::change(|s| {
             s.check(conn)?;
@@ -246,7 +255,7 @@ pub async fn server_action(
         "select" => {
             let target = text("id")?;
             let base = if target != store::LOCAL {
-                let base = store::base_of(target)?;
+                let (base, entry_path) = store::base_and_entry_of(target)?;
                 let url = url::Url::parse(&base).map_err(|_| "服务器地址无效")?;
                 let loopback = match url.host() {
                     Some(url::Host::Domain(name)) => name == "localhost",
@@ -260,7 +269,7 @@ pub async fn server_action(
                 {
                     return Err("这是当前本机网关，请使用列表中的本机服务".into());
                 }
-                transport::probe(&base).await?;
+                transport::probe(&base, &entry_path).await?;
                 Some(base)
             } else {
                 None

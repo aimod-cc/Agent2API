@@ -243,6 +243,8 @@ pub struct ReasoningCoalescer {
     /// 丢弃保活换行分片（见模块头与 [`is_newline_keepalive`]）。
     /// false = 帧的字节与接入前逐字一致。
     strip_newline_chunks: bool,
+    /// 是否已收到并下发过 `data: [DONE]` 终结帧
+    done_seen: bool,
     native_tools: super::native_tools::Repair,
 }
 
@@ -263,6 +265,7 @@ impl ReasoningCoalescer {
             telemetry: None,
             rewrite: None,
             strip_newline_chunks: false,
+            done_seen: false,
             native_tools: Default::default(),
         }
     }
@@ -318,6 +321,11 @@ impl ReasoningCoalescer {
         self.overflowed
     }
 
+    /// 是否已收到并下发过 `data: [DONE]` 终结帧。
+    pub fn done_seen(&self) -> bool {
+        self.done_seen
+    }
+
     /// 当前是否有滞留的思考文本待下发；若有，返回该批次号。
     /// 外层流式转发器据此武装/撤销定时冲刷，且同一批次追加字符时不重置倒计时。
     pub fn pending_reasoning_batch(&self) -> Option<u64> {
@@ -363,12 +371,17 @@ impl ReasoningCoalescer {
         if line.trim().is_empty() {
             return;
         }
+        // `[DONE]` 之后上游若继续发纯 SSE 心跳注释行，不再向客户端转发
+        if self.done_seen && line.starts_with(':') {
+            return;
+        }
         if !line.starts_with("data:") {
             out.push(plain_frame(line));
             return;
         }
         let data = line[5..].trim();
         if data == "[DONE]" {
+            self.done_seen = true;
             if !self.acc.is_empty() {
                 out.push(self.coalesced_frame());
                 self.acc.clear();
@@ -1108,5 +1121,21 @@ mod tests {
             coalescer.push(b"data: [DONE]\n\n").is_empty(),
             "超限之后上游补上的换行与后续帧都不该再下发"
         );
+    }
+
+    #[test]
+    fn coalescer_tracks_done_seen_and_ignores_post_done_comment_keepalives() {
+        let mut coalescer = ReasoningCoalescer::new();
+        assert!(!coalescer.done_seen());
+        let pre = feed(&mut coalescer, ": pre-keepalive\n\n");
+        assert_eq!(pre, ": pre-keepalive\n\n", "[DONE] 之前的注释行保持既有透传行为");
+        assert!(!coalescer.done_seen());
+
+        let done = feed(&mut coalescer, "data: [DONE]\n\n");
+        assert_eq!(done, "data: [DONE]\n\n");
+        assert!(coalescer.done_seen());
+
+        let post = feed(&mut coalescer, ": keepalive\n\n: ping\r\n\r\n");
+        assert!(post.is_empty(), "[DONE] 之后的纯 SSE 注释心跳不应再转发给客户端: {post:?}");
     }
 }

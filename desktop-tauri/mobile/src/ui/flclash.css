@@ -153,6 +153,16 @@ textarea {
   overflow: hidden;
 }
 
+.fc-tab-pane {
+  width: 100%;
+  height: 100%;
+  display: none;
+}
+
+.fc-tab-pane.is-active {
+  display: block;
+}
+
 .fc-topbar {
   flex: none;
   padding: calc(var(--fc-safe-top) + 10px) 16px 10px;

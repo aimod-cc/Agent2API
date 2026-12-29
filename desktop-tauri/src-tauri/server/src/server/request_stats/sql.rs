@@ -121,7 +121,9 @@ pub(super) const REQUEST_LIST_SELECT: &str = "row_id, id, ts, model, account_id,
           THEN COALESCE(json_array_length(privacy_hits), 0) ELSE 0 END AS privacy_hit_count, decode_status, \
      downstream_request_id, upstream_request_id, client_ip, \
      CASE WHEN route IS NOT NULL AND instr(route, 'serviceTier') > 0 AND json_valid(route) \
-          THEN COALESCE(json_extract(route, '$.serviceTier'), '') ELSE '' END AS service_tier_json";
+          THEN COALESCE(json_extract(route, '$.serviceTier'), '') ELSE '' END AS service_tier_json, \
+     CASE WHEN route IS NOT NULL AND instr(route, 'localQueueWaitMs') > 0 AND json_valid(route) \
+          THEN CAST(json_extract(route, '$.localQueueWaitMs') AS INTEGER) ELSE NULL END AS local_queue_wait_ms";
 
 // `request_daily`（按天聚合）那一支的列常量、编解码与读-改-写语句在
 // `daily.rs` —— 两张表的语句分文件后各自独立演化。
@@ -272,6 +274,7 @@ pub(super) fn decode_request_list(row: &rusqlite::Row<'_>) -> rusqlite::Result<R
         upstream_request_id: row.get::<_, Option<String>>(52)?.unwrap_or_default(),
         client_ip: row.get::<_, Option<String>>(53)?.unwrap_or_default(),
         service_tier_json: row.get::<_, Option<String>>(54)?.unwrap_or_default(),
+        local_queue_wait_ms: row.get::<_, Option<i64>>(55)?.filter(|&v| v > 0),
     })
 }
 
@@ -999,17 +1002,17 @@ pub(super) fn insert_started_request(
 /// 流转。删掉一行等于让请求凭空消失，用户会以为平台漏记；补 408 则如实回答
 /// 「这次没跑完」。OmniProxy 的 `applyInterruptedLogs`（requestLogLifecycle.ts）
 /// 走的是同一条语义。`duration_ms` 与 `ts` 一并补齐，避免列出 0 耗时的假象。
-pub(super) fn finish_stale_running(
+pub(super) fn finish_stale_running_row(
     conn: &Connection,
-    cutoff: i64,
+    row_id: i64,
     now: i64,
 ) -> rusqlite::Result<usize> {
     conn.execute(
         "UPDATE requests SET status = 408, error = '网关重启或流中断，请求未能完成', \
          duration_ms = MAX(?2 - ts, 0), attempts = 1, \
          attempt_details = '[]', sensitive_hits = '[]', privacy_hits = '[]', phase = '', phase_started_at = NULL \
-         WHERE status = 0 AND ts < ?1",
-        params![cutoff, now],
+         WHERE row_id = ?1 AND status = 0",
+        params![row_id, now],
     )
 }
 

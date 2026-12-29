@@ -970,7 +970,7 @@ impl RecordingStream {
         // 响应侧采集与请求侧同一道闸：调试模式或请求明细记录关着就不攒缓冲（零开销）——
         // 这里定格一次，本请求的响应侧行为此后不再看开关（见 `RawCapture` 的说明）
         let raw = RawCapture::new(
-            crate::server::core::debug_traffic::enabled() && context.stats.request_log_enabled(),
+            crate::server::core::debug_traffic::captures_all() && context.stats.request_log_enabled(),
         );
         Self {
             inner: Some(inner),
@@ -1231,7 +1231,7 @@ pub fn error_response(
 /// 与 Node 版一致：目录不存在时创建，任何 IO 失败都静默吞掉 ——
 /// 调试落盘是排障辅助，不能因为它失败就让用户的请求失败。
 pub fn write_debug_files(body: &[u8], method: &str, path: &str, user_agent: &str) {
-    if !config::debug_mode_enabled() {
+    if !config::debug_mode_level().is_all() {
         return;
     }
     let dir = config::config_dir().join(DEBUG_DIR);

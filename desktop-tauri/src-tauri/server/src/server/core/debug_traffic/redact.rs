@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::{TrafficEntry, REDACTED};
+use super::{ErrorAttemptEntry, TrafficEntry, REDACTED};
 
 fn normalized(name: &str) -> String {
     name.chars()
@@ -302,16 +302,20 @@ fn codearts_credential_response(url: &url::Url) -> bool {
             | (Some("snap-access.cn-north-4.myhuaweicloud.com"), "/snap-manager/v1/login/ticket"))
 }
 
-pub(super) fn hide_response(entry: &TrafficEntry) -> bool {
-    if markup_type(entry.response_headers.as_ref().and_then(content_type)) {
+pub(super) fn hide_response_parts(url_str: &str, response_headers: Option<&Value>) -> bool {
+    if markup_type(response_headers.and_then(content_type)) {
         return true;
     }
     // 同一判定供采集 push、写库 record 和旧记录展示复用；不靠正文解析或 HTTP 成功码。
-    let Ok(url) = url::Url::parse(&entry.url) else { return false; };
+    let Ok(url) = url::Url::parse(url_str) else { return false; };
     codearts_credential_response(&url) || matches!((url.host_str(), url.path().trim_end_matches('/')),
         (Some("kuku.baidu.com"), "/operation/activitys/kukuPcSignAct/main" | "/operation/activitys/api/getJsToken")
         | (Some("passport.baidu.com"), "/v3/login/api/auth")
         | (Some("catx.nocode.cn"), "/api/gateway/passport/poll-token"))
+}
+
+pub(super) fn hide_response(entry: &TrafficEntry) -> bool {
+    hide_response_parts(&entry.url, entry.response_headers.as_ref())
 }
 
 fn text(raw: &str, content_type: Option<&str>) -> String {
@@ -399,6 +403,26 @@ fn headers(headers: &mut Value) {
     }
 }
 
+fn error_attempt(attempt: &mut ErrorAttemptEntry) {
+    attempt.url = url(&attempt.url);
+    headers(&mut attempt.request_headers);
+    attempt.request_body = match &attempt.request_body {
+        Value::String(raw) => Value::String(text(raw, content_type(&attempt.request_headers))),
+        value_ => value(value_),
+    };
+    if let Some(response_headers) = &mut attempt.response_headers {
+        headers(response_headers);
+    }
+    let hidden = hide_response_parts(&attempt.url, attempt.response_headers.as_ref());
+    if let Some(raw) = &mut attempt.response_body {
+        *raw = if hidden {
+            REDACTED.to_string()
+        } else {
+            text(raw, attempt.response_headers.as_ref().and_then(content_type))
+        };
+    }
+}
+
 pub(super) fn entry(entry: &mut TrafficEntry) {
     entry.url = url(&entry.url);
     headers(&mut entry.request_headers);
@@ -420,6 +444,9 @@ pub(super) fn entry(entry: &mut TrafficEntry) {
                 .as_ref()
                 .and_then(content_type),
         ) };
+    }
+    for attempt in &mut entry.error_attempts {
+        error_attempt(attempt);
     }
 }
 

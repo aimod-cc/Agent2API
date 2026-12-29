@@ -77,6 +77,11 @@ function shared(): SharedWindow {
   return window as unknown as SharedWindow
 }
 
+function isIpBlacklistedError(error: unknown): boolean {
+  if ((window as unknown as { __wbIsIpBlocked?: boolean }).__wbIsIpBlocked === true) return true
+  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'ip_blacklisted')
+}
+
 /** 错误响应可能包含凭据，只取文字字段，不序列化整个对象。 */
 function errorMessage(error: unknown, depth = 0): string {
   if (typeof error === 'string') return error.trim()
@@ -288,6 +293,8 @@ function ReportPage() {
       setCredit({ report: payload, error: null })
     } catch (error) {
       if (token !== creditSeq.current) return
+      // IP 封禁已由全局全屏遮罩接管，保留现有积分报表数据不再重复刷红字
+      if (isIpBlacklistedError(error)) return
       setCredit({ report: null, error: errorMessage(error) || t('未知错误') })
     } finally {
       if (token === creditSeq.current) setCreditLoading(false)
@@ -332,6 +339,8 @@ function ReportPage() {
       return summaryValue
     } catch (error) {
       if (token !== seq) return summaryValue
+      // IP 封禁已由全局全屏遮罩统一接管，不再把 4 张报表卡片各自刷成重复红字
+      if (isIpBlacklistedError(error)) return summaryValue
       const message = errorMessage(error)
       summaryValue = null
       // silent：只压掉控制台噪音（首屏自持加载 / 轮询用），错误态照常显示在页面上
@@ -425,8 +434,12 @@ function ReportPage() {
   React.useEffect(() => {
     if (!auto.enabled || auto.ms <= 0) return
     const timer = window.setInterval(() => {
-      // 只在报表页可见时轮询，避免后台无谓请求
-      if (document.hidden || shared().wbApp?.currentPage !== 'overview') return
+      // 只在报表页可见且未被 IP 封禁遮罩接管时轮询，避免后台无谓请求
+      if (
+        document.hidden
+        || shared().wbApp?.currentPage !== 'overview'
+        || (window as unknown as { __wbIsIpBlocked?: boolean }).__wbIsIpBlocked === true
+      ) return
       // 上一轮还没回来就跳过这一拍（见 polling 的说明）
       if (polling || loadingRef.current > 0) return
       polling = true
@@ -442,6 +455,19 @@ function ReportPage() {
   const updateModelMergeRules = React.useCallback((next: MergeRules) => {
     setModelMergeRules(saveMergeRules('model', next))
   }, [])
+
+  /** IP 封禁解除或断连恢复时，若正停留在报表页则自动重拉一次 */
+  React.useEffect(() => {
+    const onRecovered = () => {
+      if (shared().wbApp?.currentPage === 'overview') void loadPanel({ silent: true })
+    }
+    window.addEventListener('wb:ip-unblocked', onRecovered)
+    window.addEventListener('wb:backend-reconnected', onRecovered)
+    return () => {
+      window.removeEventListener('wb:ip-unblocked', onRecovered)
+      window.removeEventListener('wb:backend-reconnected', onRecovered)
+    }
+  }, [loadPanel])
 
   /** 单位口径变了就原地重绘（见 setUnitsTick 的说明） */
   React.useEffect(() => {
