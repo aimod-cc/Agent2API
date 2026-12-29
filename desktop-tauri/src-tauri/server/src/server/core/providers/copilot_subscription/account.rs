@@ -352,12 +352,35 @@ pub(super) async fn normalize(input: NormalizeInput) -> Result<NormalizedAccount
         }
     };
 
+    if raw_value
+        .get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(|provider| provider != ID)
+    {
+        return Err(GatewayError::bad_request(
+            "这不是 GitHub Copilot 订阅凭据，不能导入其他提供商账号",
+        ));
+    }
+    let proxy = input.proxy.map(|proxy| ResolvedProxy {
+        source: "custom".to_string(),
+        protocol: proxy.protocol,
+        host: proxy.host,
+        port: proxy.port,
+        username: proxy.username,
+        password: proxy.password,
+        label: String::new(),
+        non_direct: false,
+    });
+    let direct_override = crate::server::core::plugin_host::account_egress::is_direct(ID, "")
+        .unwrap_or(false);
+    let system_proxy = proxy.is_none() && !direct_override;
+
     let mut tokens = Tokens::read(&raw_value)?;
     if !tokens.github_token.is_empty() {
         let exchanged = credentials::exchange_copilot_token(
             &tokens.github_token,
-            None,
-            true,
+            proxy.as_ref(),
+            system_proxy,
         )
         .await?;
         tokens.copilot_token = exchanged.token;
@@ -366,7 +389,9 @@ pub(super) async fn normalize(input: NormalizeInput) -> Result<NormalizedAccount
         if !exchanged.sku.is_empty() {
             tokens.sku = exchanged.sku;
         }
-        if let Some(user) = credentials::fetch_github_user(&tokens.github_token, None, true).await {
+        if let Some(user) =
+            credentials::fetch_github_user(&tokens.github_token, proxy.as_ref(), system_proxy).await
+        {
             if !user.id.is_empty() {
                 tokens.github_user_id = user.id;
             }
