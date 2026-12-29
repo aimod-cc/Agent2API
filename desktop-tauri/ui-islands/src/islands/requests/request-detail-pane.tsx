@@ -452,6 +452,7 @@ export function RequestRoutePane({ row }: { row: RequestRow & { route: RouteDeci
 function localRootKindLabel(kind?: string): string {
   switch (kind) {
     case 'desktop': return t('桌面版')
+    case 'desktop_isolated': return t('多开窗口')
     case 'insiders': return t('Insiders 版')
     case 'cli': return 'CLI (agy)'
     case 't3_acp': return 'T3 Code ACP'

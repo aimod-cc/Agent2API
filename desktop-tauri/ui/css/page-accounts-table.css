@@ -113,7 +113,7 @@
 .acct-table thead th {
   position: sticky;
   top: 0;
-  z-index: 4;
+  z-index: 5;
   padding: 7px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--table-head-bg);
@@ -202,6 +202,21 @@
 .acct-table td.cell-connections { text-align: center; }
 .cell-status { width: 80px; }
 .cell-limits { width: 148px; }
+.acct-table td.cell-limits { overflow: hidden; }
+.limiter-trigger-btn {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  padding: 0;
+}
+.limiter-badge {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* 有效期列 132：双凭证（仅 CodeArts）要同排放「Refresh Token · 317 天后」，
    单凭证的家仍是一行读数，多出的空间由居中排布吸收。 */
 .cell-expiry { width: 132px; }
@@ -803,7 +818,8 @@ body.queue-dragging * { cursor: grabbing; }
    交互对齐 ⋯ 菜单：点开、点外关闭、Esc 收起（组件库 Popover 负责）。
    悬停提示仍是 summary.title 那份单行摘要，弹层是「要看构成」时的入口。 */
 .usage-cell { display: block; min-width: 0; font-variant-numeric: tabular-nums; }
-.usage-cell:has(> .uq-pill-shell) { text-align: center; }
+.usage-cell:has(> .uq-pill-shell),
+.usage-cell:has(> .uq-pool-shell) { text-align: center; }
 .usage-cell:has(> .uq-pill-shell) > .usage-plan { justify-content: center; }
 
 .usage-plan {
@@ -1123,12 +1139,14 @@ body.queue-dragging * { cursor: grabbing; }
    最大高度 + 滚动：明细本来就是要翻的东西，但把整页顶下去不是。 */
 .usage-toggle.usage-pool-line {
   display: block;
-  /* 上下留白比单行那款更紧：这一行上面还有套餐名，桶形态本来就矮一号 */
-  padding: 2px 8px;
-  margin: 4px -8px 0;
+  width: 224px;
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 5px 10px 6px;
+  border-radius: var(--r-sm);
 }
 /* 细线的右端让开 caret（它绝对定位、不占布局宽度，不让位就会压住读数尾部） */
-.usage-toggle.usage-pool-line .usage-meter { padding-right: 12px; }
+.usage-toggle.usage-pool-line .usage-meter { max-width: none; padding-right: 12px; }
 .usage-pop-credit {
   padding: 10px 14px 12px;
   max-height: min(408px, 60vh);

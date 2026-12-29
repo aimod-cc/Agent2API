@@ -12,6 +12,7 @@ type ListState = {
   revision: unknown
   data: AccountListPage<AccountRecord> | null
   loading: boolean
+  background: boolean
   error: string
 }
 
@@ -19,7 +20,7 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
   view: AccountListView, balanceRevision = 0, recoveryRevision = 0) {
   const key = JSON.stringify({ ...query, continuous })
   const contentKey = JSON.stringify({ ...query, collapsed: undefined, offset: undefined, continuous })
-  const [state, setState] = React.useState<ListState>({ key: '', contentKey: '', revision: null, data: null, loading: false, error: '' })
+  const [state, setState] = React.useState<ListState>({ key: '', contentKey: '', revision: null, data: null, loading: false, background: false, error: '' })
   const [listRetryTick, setListRetryTick] = React.useState(0)
   const [listResumeTick, setListResumeTick] = React.useState(0)
   const [detailResumeTick, setDetailResumeTick] = React.useState(0)
@@ -125,7 +126,7 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
         interruptedRef.current = true
       }
       if (current.current.state.loading) {
-        setState(previous => previous.loading ? { ...previous, loading: false } : previous)
+        setState(previous => previous.loading ? { ...previous, loading: false, background: false } : previous)
       }
       return
     }
@@ -138,7 +139,7 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     const delay = search && requestedSearch.current !== search ? 200 : background ? 120 : 0
     requestedSearch.current = search
     let runSettled = false
-    setState({ key, contentKey, revision, data: visible.current, loading: true, error: '' })
+    setState({ key, contentKey, revision, data: visible.current, loading: true, background, error: '' })
     const timer = window.setTimeout(() => { void queryAccountPage({ ...query, metadataOnly: background }).then(first => {
       if (run !== generation.current) return
       runSettled = true
@@ -158,12 +159,12 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
           return old && JSON.stringify(old) === JSON.stringify(account) ? old : account
         })
         remember(contentKey, { ...data, accounts: stableAccounts })
-        return { key, contentKey, revision, data: { ...data, accounts: stableAccounts }, loading: false, error: '' }
+        return { key, contentKey, revision, data: { ...data, accounts: stableAccounts }, loading: false, background: false, error: '' }
       })
     }).catch(error => {
       if (run === generation.current) {
         runSettled = true
-        setState(previous => ({ ...previous, key, loading: false, error: error instanceof Error ? error.message : String(error) }))
+        setState(previous => ({ ...previous, key, loading: false, background: false, error: error instanceof Error ? error.message : String(error) }))
       }
     }) }, delay)
     return () => {
@@ -302,6 +303,14 @@ export function useAccountsList(query: AccountListQuery, continuous: boolean, re
     } finally { loadingMore.current = false }
   }, [continuous, clearDetailErrors, remember])
 
-  return { ...state, data, loadMore, detailErrorIds, retryDetails, loading: state.loading || state.key !== key,
-    blocking: state.key !== key || !data && state.loading }
+  return {
+    ...state,
+    data,
+    loadMore,
+    detailErrorIds,
+    retryDetails,
+    loading: state.loading || state.key !== key,
+    foregroundLoading: (state.loading && !state.background) || state.key !== key,
+    blocking: state.key !== key || !data && state.loading,
+  }
 }

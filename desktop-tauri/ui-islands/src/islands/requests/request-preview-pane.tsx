@@ -8,6 +8,7 @@ import {
   utf8ByteLength,
 } from './request-detail-guard'
 import { RequestEmpty, type RawState } from '../request-raw-panes'
+import type { DebugModeLevel } from '../settings-model'
 
 const INITIAL_VISIBLE_ITEMS = 12
 const LOAD_MORE_STEP = 20
@@ -193,6 +194,7 @@ export function PreviewPane({
   localDirect = false,
   running = false,
   debugOn = null,
+  debugMode = null,
   active = true,
   requestKey = '',
   scrollContainerRef,
@@ -202,6 +204,7 @@ export function PreviewPane({
   localDirect?: boolean
   running?: boolean
   debugOn?: boolean | null
+  debugMode?: DebugModeLevel | null
   active?: boolean
   requestKey?: string
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>
@@ -358,18 +361,21 @@ export function PreviewPane({
     return () => container.removeEventListener('scroll', onScroll)
   }, [active, hiddenCount, loadMoreEarlier, scrollContainerRef])
 
+  const effectiveMode: DebugModeLevel | null = debugMode ?? (debugOn === null ? null : (debugOn ? 'all' : 'off'))
   if (state === 'idle' || state === 'loading') {
     return <RequestEmpty text={t('正在读取…')} loading />
   }
   if (state === 'gone') {
     if (!localDirect && running) {
-      const text = debugOn === false
+      const text = effectiveMode === 'off'
         ? t('请求仍在处理中，且当前未开启「调试模式」，完成后不会保存对话内容')
-        : t('请求仍在处理中，对话内容将在完成后保存')
+        : effectiveMode === 'errors_only'
+          ? t('请求仍在处理中，「仅错误」模式下不保存正常对话正文，请切至「全部」模式或到「原始报文」查看真实错误尝试')
+          : t('请求仍在处理中，对话内容将在完成后保存')
       return (
         <div className='flex flex-col items-center gap-2.5 py-6 text-center'>
           <div className='text-xs text-muted-foreground'>{text}</div>
-          {debugOn !== false && onRetry ? (
+          {effectiveMode === 'all' && onRetry ? (
             <Button type='button' variant='outline' size='xs' onClick={onRetry}>{t('刷新')}</Button>
           ) : null}
         </div>
@@ -379,7 +385,9 @@ export function PreviewPane({
       <RequestEmpty
         text={localDirect
           ? t('未找到可展示的本机对话内容（可能原文件已删除或该版本仅记录了用量）')
-          : t('无报文原文（未开启「调试模式」，或已被清理）')}
+          : effectiveMode === 'errors_only'
+            ? t('无对话正文（「仅错误」模式不保存正常对话正文，真实错误请查看「原始报文」标签）')
+            : t('无报文原文（未开启「调试模式」，或已被清理）')}
       />
     )
   }

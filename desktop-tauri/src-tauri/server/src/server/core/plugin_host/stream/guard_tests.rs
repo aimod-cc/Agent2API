@@ -149,6 +149,7 @@ async fn post_done_keepalives_and_empty_chunks_do_not_extend_done_grace() {
         started.elapsed()
     );
     assert!(output.contains("data: [DONE]"));
+    assert!(!output.contains(": keepalive"), "[DONE] 之后的纯 SSE 心跳注释不应再下发: {output}");
     assert!(!output.contains("proxy_error"));
     assert!(telemetry.snapshot().error.is_none());
 }
@@ -339,7 +340,11 @@ async fn peek_initial_inband_error_times_out_on_continuous_keepalives() {
     assert_eq!(err.status_code, 504);
     assert_eq!(err.code.as_deref(), Some("upstream_timeout"));
     assert!(err.message.starts_with(IDLE_TIMEOUT_PREFIX));
-    assert!(!telemetry.response_started(), "预检超时不得把 response_started 置为 true");
+    let snap = telemetry.snapshot();
+    assert!(
+        snap.first_response_at.is_none() && snap.first_frame_at.is_none(),
+        "预检超时不得提前标记首帧/响应已开始"
+    );
 }
 
 /// `peek_initial_inband_error` 首帧即为独立 `data: [DONE]\n`：立即放行 `Ok(())` 并武装 `done_grace`。

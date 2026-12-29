@@ -1551,5 +1551,10 @@
   "默认自动参与；新增可用提供商无需再添加路由，明确停用项保持不变。": "Participation is automatic by default. New available providers need no extra routing setup; explicitly disabled providers remain disabled.",
   "默认规则": "Default rules",
   "默认路由": "Default route",
-  "（不补位）": " (no refill)"
+  "（不补位）": " (no refill)",
+  "等待超时": "Queue Timeout",
+  "队列已满": "Queue Full",
+  "已关闭排队": "Queue Disabled",
+  "客户端断开": "Client Disconnected",
+  "网关停机": "Gateway Shutting Down"
 }

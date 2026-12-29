@@ -1157,5 +1157,19 @@
   "阿里云百炼 Token Plan 国内版": "Alibaba Cloud Model Studio Token Plan 중국판",
   "阿里云百炼国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不要与按量付费 Key 混用）；Anthropic 兼容地址为 https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic": "Alibaba Cloud Model Studio 중국 사이트의 Token Plan 플랜입니다. Token Plan 전용 API Key를 사용하세요(종량제 키와 혼용 불가). Anthropic 호환 엔드포인트: https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
   "腾讯 Token Plan 国内版": "Tencent Token Plan 중국판",
-  "腾讯云国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不是按量 TokenHub API Key 或 WorkBuddy 凭证）；Anthropic 兼容地址为 https://tokenhub.tencentmaas.com/plan/anthropic": "Tencent Cloud 중국 사이트의 Token Plan 플랜입니다. 종량제 TokenHub API Key나 WorkBuddy 인증 정보가 아닌 Token Plan 전용 API Key를 사용하세요. Anthropic 호환 엔드포인트: https://tokenhub.tencentmaas.com/plan/anthropic"
+  "腾讯云国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不是按量 TokenHub API Key 或 WorkBuddy 凭证）；Anthropic 兼容地址为 https://tokenhub.tencentmaas.com/plan/anthropic": "Tencent Cloud 중국 사이트의 Token Plan 플랜입니다. 종량제 TokenHub API Key나 WorkBuddy 인증 정보가 아닌 Token Plan 전용 API Key를 사용하세요. Anthropic 호환 엔드포인트: https://tokenhub.tencentmaas.com/plan/anthropic",
+  "人机验证超时，请重试。": "사람 인증 시간이 초과되었습니다. 다시 시도하세요.",
+  "人机验证加载或验证失败，请检查网络、域名配置或浏览器拦截后重试。": "사람 인증을 불러오거나 완료하지 못했습니다. 네트워크, 도메인 허용 목록 또는 브라우저 차단을 확인한 뒤 다시 시도하세요.",
+  "该站点未授权当前访问域名，请在桌面端改用内置窗口登录或联系插件作者。": "이 사이트는 현재 도메인을 허용하지 않습니다. 데스크톱 내장 창 로그인을 사용하거나 플러그인 작성자에게 문의하세요.",
+  "短信人机验证（阿里号码认证）": "SMS 사람 인증(Alicom4)",
+  "人机验证（阿里云 V2/V3）": "사람 인증(Aliyun V2/V3)",
+  "人机验证（极验三代）": "사람 인증(Geetest v3)",
+  "人机验证（阿里号码认证）": "사람 인증(Alicom4)",
+  "人机验证（腾讯验证码）": "사람 인증(Tencent TCaptcha)",
+  "人机验证（极验四代）": "사람 인증(Geetest v4)",
+  "人机验证（网易易盾）": "사람 인증(NetEase YiDun)",
+  "人机验证（顶象）": "사람 인증(DingXiang)",
+  "人机验证（Cloudflare Turnstile）": "사람 인증(Cloudflare Turnstile)",
+  "人机验证（Google reCAPTCHA v2）": "사람 인증(Google reCAPTCHA v2)",
+  "人机验证（hCaptcha）": "사람 인증(hCaptcha)"
 }

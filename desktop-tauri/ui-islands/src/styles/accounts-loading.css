@@ -37,7 +37,7 @@
   height: 2px;
   overflow: hidden;
   pointer-events: none;
-  z-index: 6;
+  z-index: 7;
   background: color-mix(in srgb, var(--primary) 16%, transparent);
   opacity: 0;
   transition: opacity 220ms ease;
@@ -81,18 +81,21 @@
   animation-duration: 2.1s;
 }
 
-/* ─── 批量栏内的轻柔同步态胶囊（替代逐行左列转圈） ─── */
+/* ─── 批量栏内的轻柔同步态胶囊（替代逐行左列转圈；定高避免撑开批量栏引发布局跳动） ─── */
 .acct-sync-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 9px;
+  height: 22px;
+  padding: 0 9px;
+  box-sizing: border-box;
   border-radius: var(--r-pill);
   border: 1px solid var(--primary-bd);
   background: var(--primary-soft);
   color: var(--primary-fg);
   font-size: 11px;
   font-weight: 500;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   animation: acct-fade-in 180ms ease-out;

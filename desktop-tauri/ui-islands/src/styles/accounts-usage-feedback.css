@@ -381,7 +381,8 @@ button.uq-pill-main {
   transition: transform 0.15s ease;
 }
 
-button.uq-pill-main[aria-expanded='true'] .uq-pill-caret {
+button.uq-pill-main[aria-expanded='true'] .uq-pill-caret,
+button.uq-pool-main[aria-expanded='true'] .uq-pill-caret {
   transform: rotate(180deg);
 }
 
@@ -474,24 +475,36 @@ button.uq-empty-btn {
   cursor: pointer;
 }
 
-/* 主额度桶（pool 形态，如 ZCode / Trae 桶）的同高融合包裹 */
+/* 主额度桶（pool 形态，如 ZCode / Trae 桶）：与单行横条统一 224px 居中收口与实体圆角外观 */
 .uq-pool-shell {
   position: relative;
   isolation: isolate;
-  display: flex;
+  display: inline-flex;
   align-items: stretch;
-  width: calc(100% + 16px);
-  margin: 0 -8px;
+  vertical-align: middle;
+  width: 224px;
+  max-width: 100%;
+  margin: 0 auto;
   border: 1px solid var(--control-border);
-  border-radius: var(--r-xs);
+  border-radius: var(--r-sm);
   background: var(--control-bg);
   overflow: hidden;
+  font-variant-numeric: tabular-nums;
   transition: border-color 150ms ease, background-color 150ms ease, box-shadow 220ms ease;
+}
+
+.uq-pool-shell:not(.is-running):not(.is-failed):hover {
+  border-color: var(--control-border-hover);
+}
+
+.uq-pool-shell:has(button.uq-pool-main[aria-expanded='true']) {
+  border-color: var(--primary-bd);
+  background: var(--primary-soft);
 }
 
 .uq-pool-shell.is-running {
   border-color: var(--primary-bd);
-  background: color-mix(in srgb, var(--primary-soft) 24%, var(--control-bg));
+  background: color-mix(in srgb, var(--primary-soft) 28%, var(--control-bg));
 }
 
 .uq-pool-shell.is-failed {
@@ -501,31 +514,42 @@ button.uq-empty-btn {
 .uq-pool-main {
   position: relative;
   flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
   display: block;
-  padding: 4px 10px 5px;
+  padding: 5px 10px 6px;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   text-align: left;
+  transition: background-color 140ms ease;
 }
 
 button.uq-pool-main {
   cursor: pointer;
 }
 
-button.uq-pool-main:hover {
+.uq-pool-shell.is-failed button.uq-pool-main:hover {
   background: var(--control-hover);
 }
 
-button.uq-pool-main[aria-expanded='true'] {
+.uq-pool-shell.is-failed button.uq-pool-main[aria-expanded='true'] {
   background: var(--primary-soft);
 }
 
 .uq-pool-main .usage-meter {
   max-width: none;
   margin-inline: 0;
+}
+
+.uq-pool-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
 }
 
 .uq-pool-meta-inline {
@@ -596,37 +620,39 @@ button.uq-pool-main[aria-expanded='true'] {
 .uq-win-fail-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 0 5px;
-  margin-left: -5px;
-  border: 1px solid transparent;
-  border-radius: var(--r-xs);
-  background: transparent;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 9px;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--danger-bd) 75%, var(--hairline));
+  background: color-mix(in srgb, var(--danger-soft) 52%, transparent);
   color: var(--danger);
-  font-size: 10px;
+  font-size: 10.5px;
   font-weight: 500;
-  line-height: 1.5;
+  line-height: 1.25;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms ease;
 }
 
 .uq-win-fail-btn:hover,
 .uq-win-fail-btn[aria-expanded='true'],
 .uq-win-fail-btn.is-fresh {
-  background: var(--danger-soft);
-  border-color: var(--danger-bd);
+  background: color-mix(in srgb, var(--danger-soft) 92%, transparent);
 }
 
 /* 落地瞬时边缘光晕提示（1.6s 淡出，零尺寸变化） */
 .uq-pill-shell.is-flash-ok,
 .uq-pool-shell.is-flash-ok,
+.usage-window-card.is-flash-ok,
 .uq-win-grid-wrap.is-flash-ok {
   animation: uq-flash-ok 1.6s ease-out;
 }
 
 .uq-pill-shell.is-flash-err,
 .uq-pool-shell.is-flash-err,
+.usage-window-card.is-flash-err,
 .uq-win-grid-wrap.is-flash-err {
   animation: uq-flash-err 1.6s ease-out;
 }

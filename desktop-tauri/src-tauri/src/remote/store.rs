@@ -626,10 +626,6 @@ impl Runtime {
     }
 }
 
-pub fn base_of(id: &str) -> Result<String, String> {
-    Ok(lock()?.profile(id)?.base.clone())
-}
-
 pub fn base_and_entry_of(id: &str) -> Result<(String, String), String> {
     let guard = lock()?;
     let p = guard.profile(id)?;

@@ -1,18 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   buildAlicom4Page,
+  buildGeetest4Page,
   buildGeetestPage,
+  formatHostedCaptchaError,
+  isHostedFrameCaptchaEngine,
   loadAliyunCaptchaApi,
-  parseAlicom4Result,
-  parseGeetestResult,
+  parsePluginCaptchaResult,
   type Alicom4Config,
   type AliyunLoginConfig,
+  type Geetest4Config,
   type GeetestConfig,
+  type HostedCaptchaEngine,
 } from '../../../ui-shared/plugin-captcha-frames'
-import { useCaptchaPopupSession } from '../../../ui-shared/plugin-login-captcha-session'
+import { useCaptchaPopupSession, useHostedCaptchaPopupSession } from '../../../ui-shared/plugin-login-captcha-session'
 import { completeTaskCaptcha, pollTaskCaptcha, type MobileTaskCaptchaTask } from '../core/api-task-plugins'
 import { t } from '../core/i18n'
 import { BottomSheet } from '../ui/components'
+import { mobileHostedCaptchaFrameUrl } from './MobileCaptcha'
 
 const CLIENT_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
   ? `mob-tcap-${crypto.randomUUID()}`
@@ -29,11 +34,16 @@ function MobileFrameCaptchaSheet({
 }) {
   const doneRef = useRef(false)
   const { frame, nonce, open, ready, attempt, start, dismiss } = useCaptchaPopupSession({
-    parseResult: value => (task.engine === 'alicom4' ? parseAlicom4Result(value) : parseGeetestResult(value)),
+    parseResult: value => parsePluginCaptchaResult(task.engine, value),
     onChange: value => {
       if (doneRef.current || !value || typeof value !== 'object') return
       doneRef.current = true
       onVerified(value as Record<string, string>)
+    },
+    onDismiss: () => {
+      if (doneRef.current) return
+      doneRef.current = true
+      onCancel()
     },
   })
 
@@ -45,7 +55,9 @@ function MobileFrameCaptchaSheet({
   const page = open
     ? task.engine === 'alicom4'
       ? buildAlicom4Page(String((task.config as Alicom4Config).captchaId || ''), nonce)
-      : buildGeetestPage(task.config as GeetestConfig, nonce)
+      : task.engine === 'geetest4'
+        ? buildGeetest4Page(task.config as unknown as Geetest4Config, nonce)
+        : buildGeetestPage(task.config as unknown as GeetestConfig, nonce)
     : ''
 
   return (
@@ -102,6 +114,111 @@ function MobileFrameCaptchaSheet({
             />
           ) : null}
         </div>
+      </div>
+    </BottomSheet>
+  )
+}
+
+function MobileHostedTaskCaptchaSheet({
+  task,
+  onVerified,
+  onCancel,
+}: {
+  task: MobileTaskCaptchaTask & { engine: HostedCaptchaEngine }
+  onVerified: (result: Record<string, string>) => void
+  onCancel: () => void
+}) {
+  const doneRef = useRef(false)
+  const frameUrl = mobileHostedCaptchaFrameUrl(task.engine)
+  const { frame, src, open, ready, failed, errorCode, attempt, start, dismiss, onFrameLoad, onFrameError } =
+    useHostedCaptchaPopupSession({
+      engine: task.engine,
+      config: task.config,
+      frameUrl,
+      parseResult: value => parsePluginCaptchaResult(task.engine, value),
+      onChange: value => {
+        if (doneRef.current || !value || typeof value !== 'object') return
+        doneRef.current = true
+        onVerified(value as Record<string, string>)
+      },
+      onDismiss: () => {
+        if (doneRef.current) return
+        doneRef.current = true
+        onCancel()
+      },
+    })
+
+  useEffect(() => {
+    doneRef.current = false
+    start()
+  }, [task.requestId, start])
+
+  return (
+    <BottomSheet
+      open
+      title={task.title || t('定时任务人机验证')}
+      onClose={() => {
+        if (!doneRef.current) {
+          doneRef.current = true
+          dismiss()
+          onCancel()
+        }
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ fontSize: 12, color: 'var(--fc-text-secondary)' }}>
+          {task.pluginName}{task.jobName ? ` · ${task.jobName}` : ''}
+        </div>
+        {failed ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>
+              {formatHostedCaptchaError(task.engine, errorCode, t)}
+            </div>
+            <button type='button' className='fc-btn is-tonal' onClick={start}>
+              {t('重新验证')}
+            </button>
+          </div>
+        ) : (
+          <div
+            style={{
+              position: 'relative',
+              width: '100%',
+              height: 'min(480px, 68dvh)',
+              borderRadius: 12,
+              overflow: 'hidden',
+            }}
+          >
+            {!ready ? (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: 12.5,
+                  color: 'var(--fc-text-secondary)',
+                  background: 'var(--fc-block)',
+                  pointerEvents: 'none',
+                }}
+              >
+                {t('正在加载人机验证…')}
+              </div>
+            ) : null}
+            {open && src ? (
+              <iframe
+                key={attempt}
+                ref={frame}
+                title={task.title || t('人机验证')}
+                referrerPolicy='no-referrer'
+                style={{ display: 'block', width: '100%', height: '100%', border: 0, background: 'transparent' }}
+                src={src}
+                onLoad={onFrameLoad}
+                onError={onFrameError}
+              />
+            ) : null}
+          </div>
+        )}
       </div>
     </BottomSheet>
   )
@@ -251,7 +368,16 @@ export function MobileTaskCaptchaNotice() {
   }, [runAliyun])
 
   if (!active) return null
-  if (active.engine === 'geetest' || active.engine === 'alicom4') {
+  if (isHostedFrameCaptchaEngine(active.engine)) {
+    return (
+      <MobileHostedTaskCaptchaSheet
+        task={active as MobileTaskCaptchaTask & { engine: HostedCaptchaEngine }}
+        onVerified={result => void finishTask(active, 'verified', result)}
+        onCancel={() => void finishTask(active, 'cancelled')}
+      />
+    )
+  }
+  if (active.engine === 'geetest' || active.engine === 'alicom4' || active.engine === 'geetest4') {
     return (
       <MobileFrameCaptchaSheet
         task={active}

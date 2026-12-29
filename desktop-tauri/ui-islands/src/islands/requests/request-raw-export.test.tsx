@@ -427,4 +427,48 @@ describe('RawExportButton 与固定底栏位置', () => {
     expect(footerBtn).toBeTruthy()
     expect(bodyBtn).toBeUndefined()
   })
+
+  it('仅错误模式捕获的 errorAttempts 会随现有 raw 导出入口合并输出', () => {
+    const payload = buildRawTrafficExport({
+      traffic: {
+        id: 'req-err-only',
+        ts: 1700000000000,
+        captureMode: 'errors_only',
+        url: 'https://api.example.com/v1/chat',
+        provider: 'codex',
+        status: 400,
+        requestHeaders: { authorization: '[redacted]' },
+        requestBody: { model: 'gpt-5', tools: [{ bad: true }] },
+        responseHeaders: { 'content-type': 'application/json' },
+        responseBody: '{"error":{"message":"invalid tool schema"}}',
+        errorAttempts: [
+          {
+            attempt: 1,
+            ts: 1700000000000,
+            lastTs: 1700000001000,
+            occurrences: 2,
+            category: 'upstream_4xx',
+            reason: 'invalid tool schema',
+            provider: 'codex',
+            account: 'acc-1',
+            url: 'https://api.example.com/v1/chat',
+            requestHeaders: { authorization: '[redacted]' },
+            requestBody: { model: 'gpt-5', tools: [{ bad: true }] },
+            status: 400,
+            responseHeaders: { 'content-type': 'application/json' },
+            responseBody: '{"error":{"message":"invalid tool schema"}}',
+          },
+        ],
+      },
+      row: { id: 'req-err-only', status: 200 },
+      raw: 'gone',
+    })
+
+    expect(payload.capture_mode).toBe('errors_only')
+    expect(payload.downstream_loaded).toBe(false)
+    expect(payload.error_attempts).toHaveLength(1)
+    expect(payload.error_attempts?.[0].occurrences).toBe(2)
+    expect(payload.error_attempts?.[0].category).toBe('upstream_4xx')
+    expect(payload.error_attempts?.[0].response.body).toEqual({ error: { message: 'invalid tool schema' } })
+  })
 })

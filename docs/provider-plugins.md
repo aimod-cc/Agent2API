@@ -119,7 +119,7 @@ my-provider-plugin/
 | `accounts.cas.v1` / `accounts.identity.v1` | 安全读写本插件账号凭据（带原值比较写回）与账号身份 | `accounts.identity.v1` 依赖 `accounts.cas.v1` |
 | `catalog.v1` / `catalog.accounts.v1` | 写入全局或按账号隔离的模型目录 | `catalog.accounts.v1` 依赖 `catalog.v1`、`accounts.cas.v1` |
 | `login.forms.v1` / `login.interaction.v1` / `login.callback.v1` / `login.device.v1` / `login.sms.v1` | 声明式登录表单、交互式登录（支持离线文本 / 内联图片 / 白名单 URL 通用二维码）、网关回调（含 `callback_url`、`callback_origin` 与 3.6.8 之后新增的路径绑定 `callback_url_with_flow` → `/api/session/login/wasm-callback/{flow}`）、设备码与短信登录 | `login.interaction.v1`、`login.sms.v1` 依赖 `login.forms.v1`、`state.v1` |
-| `login.captcha.aliyun.v1` / `login.captcha.geetest.v1` / `login.captcha.alicom4.v1` / `login.sms.alicom4.v1` | 登录与短信流程中的跨端人机验证（阿里云 V2/V3、极验、Alicom4 自定义 `captchaId`） | `login.captcha.aliyun.v1` 依赖 `login.managed.v1` / `login.interaction.v1` / `login.sms.v1` 任一；`login.sms.alicom4.v1` 依赖 `login.sms.v1` |
+| `login.captcha.{aliyun,geetest,alicom4,tcaptcha,geetest4,yidun,dingxiang,turnstile,recaptcha,hcaptcha}.v1` / `login.sms.alicom4.v1` | 登录与短信流程中的跨端人机验证（10 款引擎：阿里云 V2/V3、极验三代/四代、阿里号码认证、腾讯验证码国内/国际版、网易易盾、顶象、Cloudflare Turnstile、Google reCAPTCHA v2、hCaptcha；除极验三代外均支持作为短信初始验证） | `login.captcha.aliyun.v1` 依赖 `login.managed.v1` / `login.interaction.v1` / `login.sms.v1` 任一；其余 `login.captcha.*.v1` 依赖 `login.interaction.v1` / `login.sms.v1` 任一；`login.sms.alicom4.v1` 依赖 `login.sms.v1` |
 | `login.managed.v1` / `login.loopback.v1` | 受控自定义本机 OAuth 回调端口（`wasm.json` `managed_login.custom_loopback_profiles`，最多 8 组，仅 `127.0.0.1`/`localhost`、端口 `0` 或 `1024–65535`、公网 HTTPS 授权源；3.6.8 之后支持 `callback_method: "get" \| "post_form"`、无 `state` 模式 `require_state: false`〔限 `ports: [0]`〕、自定义参数名 `state_param`/`code_param`/`redirect_param`/`redirect_in_query`、多阶段链式回调与双通道 `allow_poll_completion: true`；3.7.5 之后放宽至 16 个端口 / 48 个授权源，并改为仅精确拦截 6 个内置旧 ID 冲突） | `login.managed.v1` 依赖 `login.forms.v1`、`state.v1` |
 | `crypto.pow.v1` | 通用受控 PoW 计算服务（`crypto.pow.solve`，3.7.5 之后新增）：支持 `cap_sha256`、`sha256_prefix`、`keccak256_match`/`deepseek_hash_v1`（最大并发 4、60 秒、8,000,000 次哈希、难度上限 2,000,000） | — |
 | `login.webview-capture.v1` | 声明式桌面端内置浏览器抓登录（`wasm.json` `webview_capture`，3.7.5 之后新增）：禁止自定义脚本，仅声明 `target_origins`（须属 `origins`）、PSL 同站 `cookie_domains`、Cookie/localStorage 白名单与必填完成条件、`stable_ms`（≤ 10 秒） | `login.forms.v1` |
@@ -310,6 +310,25 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ---
 
 ## 六、协议变更记录
+
+### 2026-12（3.7.7 之后）：新增 7 款高频跨端人机验证引擎与受控宿主承载页
+
+- **变更内容**
+  - **新增 7 项通用登录/短信人机验证能力**：
+    - `login.captcha.tcaptcha.v1`（腾讯验证码 2.0：`appId`、可选 `aidEncrypted` 与 `region: "cn" | "global"` → 回传 `{ ticket, randstr }`）
+    - `login.captcha.geetest4.v1`（极验行为验证四代 `gt4.js`：`captchaId`、可选 `riskType` → 回传 `{ lot_number, captcha_output, pass_token, gen_time }`）
+    - `login.captcha.yidun.v1`（网易易盾 NECaptcha：`captchaId`、可选 `mode: "popup" | "embed" | "float" | "bind"` → 回传 `{ validate, token? }`）
+    - `login.captcha.dingxiang.v1`（顶象：`appId`、可选 `style: "popup" | "embed" | "inline" | "oneclick"` → 回传 `{ token }`）
+    - `login.captcha.turnstile.v1`（Cloudflare Turnstile：`siteKey`、可选 `action` / `cData` → 回传 `{ token }`）
+    - `login.captcha.recaptcha.v1`（Google reCAPTCHA v2：`siteKey`、可选 `mirror: "recaptcha.net" | "google"` 与 `size: "normal" | "compact"` → 回传 `{ token }`）
+    - `login.captcha.hcaptcha.v1`（hCaptcha：`siteKey`、可选 `size: "normal" | "compact"` → 回传 `{ token }`）
+  - **统一放宽前置依赖与短信初始验证**：全部非阿里云 `login.captcha.*.v1`（含原有 `geetest`、`alicom4` 与新增 7 款）均放宽为搭配 `login.interaction.v1` 或 `login.sms.v1` 任一即可，且除极验三代外均支持在 `sms.challenge` 中声明为短信初始人机验证，同时全面支持交互式登录步骤与短信动态挑战。
+  - **受控承载页隔离架构**：`tcaptcha`、`yidun`、`dingxiang`、`turnstile`、`recaptcha`、`hcaptcha` 经由主程序专用静态端点 `/api/plugin-captcha/frame/{engine}` 承载（按引擎严格 CSP、禁用 `connect-src 'self'`、`MessageChannel` 独占握手），避免空来源 `srcdoc` 触发风控或域名拒绝；对强绑官网域名的站点（如 Turnstile `110200`），可搭配桌面端 `login.webview-capture.v1` 兜底。
+  - **`agent2api-wasm-sdk` 同步更新**：补齐 `login::{Tcaptcha, Geetest4, Yidun, Dingxiang, Turnstile, Recaptcha, Hcaptcha}`、`Captcha::*` 构造器与 `login::sms::Challenge::*` 变体。
+- **生效版本**：主程序 `3.7.7` 之后的发布版本、更新后的 `agent2api-wasm-sdk` 及内置「Agent2API 插件制作」Skill（`1.0.16`）。
+- **兼容性与迁移**
+  - **既有官方与第三方插件 100% 向后兼容**：`protocol: 1`、`abi: 1` 及原有 `aliyun` / `geetest`（含无 `engine` 旧形态）/ `alicom4` / `login.sms.alicom4.v1` 保持不变，无需重编或修改。
+  - **使用新验证能力的插件 + 旧版主程序（`<= 3.7.7`）**：旧版主程序在能力预检阶段会拒绝未识别的 `login.captcha.*.v1` 并提示升级主程序，请在 `pack.json` 标注相应 `min_app_version` 并先升级主程序。
 
 ### 2026-12（3.7.6 之后）：`pack.json` 支持 `min_app_version`、两阶段 `wasm.json` 校验与目录版本级兼容预检
 

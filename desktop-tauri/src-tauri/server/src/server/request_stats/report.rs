@@ -667,8 +667,9 @@ fn insert_queue_fields(
     id: &str,
     stored_wait_ms: Option<i64>,
 ) {
-    if status == 0 && phase == "queued" {
+    if status == 0 {
         if let Some(live) = crate::server::core::upstream::account_queue::live_queue_state(id) {
+            object.insert("phase".into(), Value::String("queued".to_string()));
             object.insert("queueKind".into(), Value::String("local".to_string()));
             object.insert("queuePosition".into(), json!(live.position));
             object.insert("queueTotal".into(), json!(live.total));
@@ -676,7 +677,9 @@ fn insert_queue_fields(
             object.insert("queueReason".into(), Value::String(live.reason.to_string()));
             return;
         }
-        object.insert("queueKind".into(), Value::String("upstream".to_string()));
+        if phase == "queued" {
+            object.insert("queueKind".into(), Value::String("upstream".to_string()));
+        }
     }
     if let Some(ms) = stored_wait_ms.filter(|&v| v > 0) {
         object.insert("queueWaitMs".into(), json!(ms));

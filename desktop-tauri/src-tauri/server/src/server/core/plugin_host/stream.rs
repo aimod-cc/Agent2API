@@ -1075,6 +1075,8 @@ impl Stream for RpcStream {
                     // 归还等量额度：载荷 + 帧开销（与插件侧计费口径逐字一致，
                     // 差一个常量就会让窗口缓慢泄漏或溢出）
                     let _ = this.credit.send(bytes.len() + proto::FRAME_OVERHEAD_BYTES);
+                    let was_done = this.usage.done;
+                    let was_boundary = this.usage.ends_with_event_boundary();
                     let active = this.activity.feed(&bytes);
                     this.usage.feed(&bytes, &this.telemetry);
                     this.capture_frame_failure();
@@ -1088,6 +1090,9 @@ impl Stream for RpcStream {
                     }
                     if this.usage.done {
                         this.sync_done_grace();
+                        if was_done && was_boundary && !active && !this.raw {
+                            continue;
+                        }
                     } else if active {
                         this.reset_idle_timer();
                     } else if let (Some(timeout), Some(idle_sleep)) = (this.idle_timeout, this.idle_sleep.as_mut()) {

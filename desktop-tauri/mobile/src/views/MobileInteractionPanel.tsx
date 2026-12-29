@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { isAlicom4Config, isAliyunConfig, resolveLoginQrSrc } from '../../../ui-shared/plugin-captcha-frames'
+import { resolveLoginQrSrc } from '../../../ui-shared/plugin-captcha-frames'
 import {
   fetchLoginInteraction,
   submitDynamicCallback,
@@ -14,7 +14,7 @@ import { openExternalUrl } from '../core/servers'
 import { store } from '../core/store'
 import { CommonCard } from '../ui/components'
 import { PickerSheet, PickerTrigger } from '../ui/pickers'
-import { MobileAlicom4Captcha, MobileAliyunCaptcha, MobileGeetestCaptcha } from './MobileCaptcha'
+import { MobilePluginCaptcha } from './MobileCaptcha'
 import { MobileManagedStep } from './MobileManagedLogin'
 
 type Props = {
@@ -239,28 +239,12 @@ export function MobileInteractionPanel({ flow, statusMsg, onBusyChange, onCancel
           })}
 
           {genericInteraction.captcha ? (
-            isAliyunConfig(genericInteraction.captcha) ? (
-              <MobileAliyunCaptcha
-                key={`${genericInteraction.id}:${captchaGeneration}`}
-                config={genericInteraction.captcha}
-                disabled={busy}
-                onChange={setCaptcha}
-              />
-            ) : isAlicom4Config(genericInteraction.captcha) ? (
-              <MobileAlicom4Captcha
-                key={`${genericInteraction.id}:${captchaGeneration}`}
-                config={genericInteraction.captcha}
-                disabled={busy}
-                onChange={setCaptcha}
-              />
-            ) : (
-              <MobileGeetestCaptcha
-                key={`${genericInteraction.id}:${genericInteraction.captcha.challenge}:${captchaGeneration}`}
-                config={genericInteraction.captcha}
-                disabled={busy}
-                onChange={setCaptcha}
-              />
-            )
+            <MobilePluginCaptcha
+              key={`${genericInteraction.id}:${captchaGeneration}`}
+              config={genericInteraction.captcha}
+              disabled={busy}
+              onChange={setCaptcha}
+            />
           ) : null}
 
           {error ? <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>{error}</div> : null}

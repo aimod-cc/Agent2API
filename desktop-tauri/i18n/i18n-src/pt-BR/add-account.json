@@ -1157,5 +1157,19 @@
   "阿里云百炼 Token Plan 国内版": "Alibaba Cloud Model Studio Token Plan edição China",
   "阿里云百炼国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不要与按量付费 Key 混用）；Anthropic 兼容地址为 https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic": "Plano Token Plan do Alibaba Cloud Model Studio (site da China); use uma API Key dedicada do Token Plan (não misture com chaves por uso); endpoint compatível com Anthropic: https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
   "腾讯 Token Plan 国内版": "Tencent Token Plan edição China",
-  "腾讯云国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不是按量 TokenHub API Key 或 WorkBuddy 凭证）；Anthropic 兼容地址为 https://tokenhub.tencentmaas.com/plan/anthropic": "Plano Token Plan da Tencent Cloud China; use uma API Key dedicada do Token Plan (não uma API Key por uso do TokenHub ou credenciais do WorkBuddy); endpoint compatível com Anthropic: https://tokenhub.tencentmaas.com/plan/anthropic"
+  "腾讯云国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不是按量 TokenHub API Key 或 WorkBuddy 凭证）；Anthropic 兼容地址为 https://tokenhub.tencentmaas.com/plan/anthropic": "Plano Token Plan da Tencent Cloud China; use uma API Key dedicada do Token Plan (não uma API Key por uso do TokenHub ou credenciais do WorkBuddy); endpoint compatível com Anthropic: https://tokenhub.tencentmaas.com/plan/anthropic",
+  "人机验证超时，请重试。": "A verificação expirou. Tente novamente.",
+  "人机验证加载或验证失败，请检查网络、域名配置或浏览器拦截后重试。": "Falha ao carregar ou concluir a verificação. Verifique sua rede, domínio autorizado ou bloqueadores do navegador e tente novamente.",
+  "该站点未授权当前访问域名，请在桌面端改用内置窗口登录或联系插件作者。": "Este site não autorizou o domínio atual. Use o login na janela incorporada do desktop ou contate o autor do plugin.",
+  "短信人机验证（阿里号码认证）": "Verificação SMS (Alicom4)",
+  "人机验证（阿里云 V2/V3）": "Verificação humana (Aliyun V2/V3)",
+  "人机验证（极验三代）": "Verificação humana (Geetest v3)",
+  "人机验证（阿里号码认证）": "Verificação humana (Alicom4)",
+  "人机验证（腾讯验证码）": "Verificação humana (Tencent TCaptcha)",
+  "人机验证（极验四代）": "Verificação humana (Geetest v4)",
+  "人机验证（网易易盾）": "Verificação humana (NetEase YiDun)",
+  "人机验证（顶象）": "Verificação humana (DingXiang)",
+  "人机验证（Cloudflare Turnstile）": "Verificação humana (Cloudflare Turnstile)",
+  "人机验证（Google reCAPTCHA v2）": "Verificação humana (Google reCAPTCHA v2)",
+  "人机验证（hCaptcha）": "Verificação humana (hCaptcha)"
 }

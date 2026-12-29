@@ -25,7 +25,7 @@ pub(super) fn finish_stale(conn: &Connection, cutoff: i64, now: i64) -> rusqlite
             "SELECT {}, row_id FROM requests WHERE status = 0 AND ts < ?1", sql::REQUEST_COLUMNS,
         ))?;
         let rows = stmt
-            .query_map(params![cutoff], |row| Ok((row.get::<_, i64>(46)?, sql::decode_request(row)?)))?
+            .query_map(params![cutoff], |row| Ok((row.get::<_, i64>("row_id")?, sql::decode_request(row)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };

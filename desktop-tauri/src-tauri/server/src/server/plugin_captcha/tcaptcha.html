@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}</style>
+</head>
+<body>
+<script>
+(() => {
+  'use strict';
+  const channel = new URLSearchParams(location.search).get('channel');
+  let port = null, started = false, settled = false, instance = null;
+  const send = (type, value) => { if (port) port.postMessage({ type, value }); };
+  const mapLang = lang => {
+    if (lang === 'zh-Hant') return 'zh-hk';
+    if (lang === 'en') return 'en';
+    if (lang === 'ja') return 'ja';
+    if (lang === 'ko') return 'ko';
+    if (lang === 'pt-BR') return 'pt';
+    return 'zh-cn';
+  };
+  window.addEventListener('message', event => {
+    if (started || event.source !== parent || event.data?.type !== 'agent2api-plugin-captcha-connect'
+      || !channel || event.data.channel !== channel || !event.ports[0]) return;
+    started = true;
+    port = event.ports[0];
+    void run(event.data);
+  });
+  async function run({ config, language, theme }) {
+    try {
+      const appId = typeof config?.appId === 'string' ? config.appId.trim() : '';
+      if (!appId) throw new Error('config');
+      const src = config.region === 'global'
+        ? 'https://ca.turing.captcha.qcloud.com/TJCaptcha-global.js'
+        : 'https://turing.captcha.qcloud.com/TJCaptcha.js';
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        const timer = setTimeout(() => reject(new Error('timeout')), 25000);
+        script.src = src;
+        script.async = true;
+        script.onload = () => { clearTimeout(timer); resolve(); };
+        script.onerror = () => { clearTimeout(timer); reject(new Error('script')); };
+        document.head.appendChild(script);
+      });
+      if (typeof window.TencentCaptcha !== 'function') throw new Error('script');
+      const options = {
+        userLanguage: mapLang(language),
+        enableDarkMode: theme === 'dark' ? 'force' : false,
+        needFeedBack: false,
+      };
+      if (typeof config.aidEncrypted === 'string' && config.aidEncrypted.trim()) {
+        options.aidEncrypted = config.aidEncrypted.trim();
+      }
+      instance = new window.TencentCaptcha(appId, res => {
+        if (settled) return;
+        if (res && res.ret === 0 && res.ticket && res.randstr) {
+          settled = true;
+          send('verified', { ticket: String(res.ticket), randstr: String(res.randstr) });
+        } else if (res && res.ret === 2) {
+          settled = true;
+          send('close');
+        } else {
+          settled = true;
+          send('error', { code: res && res.errorCode ? String(res.errorCode).slice(0, 32) : '' });
+        }
+      }, options);
+      send('ready');
+      instance.show();
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        send('error', { code: err instanceof Error ? err.message : 'load' });
+      }
+    }
+  }
+  window.addEventListener('pagehide', () => {
+    try { instance?.destroy?.(); } catch {}
+    if (port) port.close();
+  });
+})();
+</script>
+</body>
+</html>

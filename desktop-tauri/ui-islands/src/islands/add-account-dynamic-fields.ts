@@ -1,6 +1,12 @@
 /** 桌面与移动端共用的动态登录元数据解析；只消费网关投影，不执行 provider。 */
 import { t } from '../i18n'
 import { pluginLoginText } from './add-account-login-text'
+import {
+  detectCaptchaEngine,
+  isValidPluginCaptchaConfig,
+  type PluginCaptchaConfig,
+  type PluginCaptchaEngine,
+} from '../../../ui-shared/plugin-captcha-frames'
 export { mergeLoginInstructions, pluginBrowserInstructions } from './add-account-login-text'
 
 export type Prompt = {
@@ -17,9 +23,9 @@ export type Prompt = {
 
 export type CallbackInput = 'url' | 'code'
 
-export type SmsInitialChallenge =
-  | { type: 'alicom4'; captchaId: string }
-  | { type: 'aliyun'; protocol?: 'v2' | 'v3'; prefix: string; sceneId: string; region: string }
+export type SmsInitialChallenge = PluginCaptchaConfig & {
+  type: Exclude<PluginCaptchaEngine, 'geetest'>
+}
 
 export type SmsConfig = {
   phoneLabel: string
@@ -160,22 +166,9 @@ function parseSms(value: unknown): SmsConfig {
   let challenge: SmsInitialChallenge | undefined
   if (raw.challenge !== undefined && raw.challenge !== null) {
     const ch = objectOf(raw.challenge)
-    if (ch?.type === 'alicom4' && typeof ch.captchaId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ch.captchaId)) {
-      challenge = { type: 'alicom4', captchaId: ch.captchaId }
-    } else if (
-      ch?.type === 'aliyun'
-      && (ch.protocol === undefined || ch.protocol === 'v2' || ch.protocol === 'v3')
-      && typeof ch.prefix === 'string' && ch.prefix.length > 0 && ch.prefix.length <= 256 && !/[\u0000-\u0020\u007f]/.test(ch.prefix)
-      && typeof ch.sceneId === 'string' && ch.sceneId.length > 0 && ch.sceneId.length <= 256 && !/[\u0000-\u0020\u007f]/.test(ch.sceneId)
-      && typeof ch.region === 'string' && ch.region.length > 0 && ch.region.length <= 32 && !/[\u0000-\u0020\u007f]/.test(ch.region)
-    ) {
-      challenge = {
-        type: 'aliyun',
-        ...(ch.protocol ? { protocol: ch.protocol } : {}),
-        prefix: ch.prefix,
-        sceneId: ch.sceneId,
-        region: ch.region,
-      }
+    const engine = ch ? detectCaptchaEngine(ch) : null
+    if (ch && engine && engine !== 'geetest' && ch.type === engine && isValidPluginCaptchaConfig(ch)) {
+      challenge = ch as SmsInitialChallenge
     } else {
       throw new Error(t('插件返回的短信登录声明无效'))
     }

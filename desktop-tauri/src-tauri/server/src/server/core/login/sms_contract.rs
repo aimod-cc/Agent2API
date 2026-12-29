@@ -51,10 +51,7 @@ impl SmsConfig {
             }
         }
         if let Some(challenge) = &self.challenge {
-            if !matches!(
-                challenge,
-                super::sms::Challenge::Alicom4 { .. } | super::sms::Challenge::Aliyun { .. }
-            ) {
+            if !challenge.supports_initial() {
                 return Err(GatewayError::with_status(502, "插件返回的短信初始人机验证不支持"));
             }
             challenge.validate()?;

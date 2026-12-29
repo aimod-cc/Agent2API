@@ -434,3 +434,44 @@ fn chunked_ingest_dedup_reasoning_backfill_and_file_state_normalization() {
         );
     }
 }
+
+#[test]
+fn isolated_desktop_records_map_account_name_even_outside_recent_window() {
+    let now_ms = 1_760_000_000_000i64;
+    let mut names = HashMap::new();
+    names.insert("bob@example.com".to_string(), "Bob 工作号".to_string());
+
+    let old_isolated = CollectorScanRecord {
+        source_key: "antigravity:desktop_isolated:conv-old:r:resp-1".into(),
+        request_id: String::new(),
+        provider: "antigravity".into(),
+        client: "Antigravity".into(),
+        root_kind: "desktop_isolated".into(),
+        account_id: "local-direct:antigravity:bob@example.com".into(),
+        account_name: "bob@example.com".into(),
+        account_email_hint: Some("Bob@Example.com".into()),
+        model: "gemini-3-pro".into(),
+        client_model: "gemini-3-pro".into(),
+        reasoning: "high".into(),
+        protocol: "gemini".into(),
+        ts: now_ms - RECENT_ACCOUNT_WINDOW_MS - 86_400_000,
+        duration_ms: 900,
+        first_response_ms: Some(150),
+        prompt_tokens: 600,
+        completion_tokens: 120,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
+        conversation_id: "conv-old".into(),
+        conversation_title: "多开历史对话".into(),
+        workspace_uri: String::new(),
+        db_path: String::new(),
+        transcript_path: String::new(),
+        step_index: 1,
+        response_id: "resp-1".into(),
+    };
+
+    let item = record_to_ingest_item("antigravity", "Antigravity", &names, old_isolated, now_ms)
+        .expect("old isolated record");
+    assert_eq!(item.entry.account_id, "local-direct:antigravity:bob@example.com");
+    assert_eq!(item.entry.account_name, "Bob 工作号");
+}

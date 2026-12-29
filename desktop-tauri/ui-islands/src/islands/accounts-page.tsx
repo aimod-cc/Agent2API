@@ -529,7 +529,7 @@ function AccountsPage() {
   const loadingSignals = useAccountLoadingSignals({
     loaded,
     hasError: Boolean(listErrorMessage),
-    busy: accountList.loading || store.listBusy,
+    busy: accountList.foregroundLoading || store.listBusy,
     pendingRows: pendingDetailCount,
   })
   const listSyncing = loadingSignals.visible || store.listBusy || accountList.loading

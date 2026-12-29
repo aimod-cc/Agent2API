@@ -327,8 +327,15 @@ function toPlainText(info: SystemInfo): string {
     [t('允许无 Key 裸跑'), onOff(security.allowNoKey)],
     [t('更新出网线路'), security.updateProxy ? t('已指定出口') : t('系统代理')],
   ])
+  const debugLabel = features.debugModeLevel === 'errors_only'
+    ? t('仅错误')
+    : features.debugModeLevel === 'all'
+      ? t('全部')
+      : features.debugModeLevel === 'off'
+        ? t('关')
+        : onOff(features.debugMode)
   section(t('开关'), [
-    [t('调试模式'), onOff(features.debugMode)],
+    [t('调试模式'), debugLabel],
     [t('关键词替换'), onOff(features.sanitizeFingerprints)],
     [t('隐私脱敏'), onOff(features.privacyRedaction)],
     [t('跨域访问'), onOff(features.cors)],
@@ -534,7 +541,13 @@ function SystemInfoPanel() {
     {
       title: t('开关'),
       rows: [
-        [t('调试模式'), onOff(features.debugMode)],
+        [t('调试模式'), features.debugModeLevel === 'errors_only'
+          ? t('仅错误')
+          : features.debugModeLevel === 'all'
+            ? t('全部')
+            : features.debugModeLevel === 'off'
+              ? t('关')
+              : onOff(features.debugMode)],
         [t('关键词替换'), onOff(features.sanitizeFingerprints)],
         [t('隐私脱敏'), onOff(features.privacyRedaction)],
         [t('跨域访问'), onOff(features.cors)],

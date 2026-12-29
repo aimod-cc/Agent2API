@@ -230,8 +230,10 @@ pub fn record_to_ingest_item_for_device(
 
     let within_recent = now_ms.saturating_sub(ts) <= RECENT_ACCOUNT_WINDOW_MS
         && ts <= now_ms.saturating_add(FUTURE_CLOCK_SKEW_MS);
+    // 多开独立窗口天然一号一目录、不会切号，历史记录也应按邮箱映射账号备注名。
+    let use_email_hint = within_recent || root_kind == "desktop_isolated";
 
-    let (account_id, account_name) = if within_recent {
+    let (account_id, account_name) = if use_email_hint {
         if let Some(email) = rec
             .account_email_hint
             .as_deref()
@@ -348,6 +350,7 @@ fn fallback_account(
     let account_name = if rec.account_name.trim().is_empty() {
         match kind_slug {
             "desktop" => "桌面版".to_string(),
+            "desktop_isolated" => "多开窗口".to_string(),
             "insiders" => "Insiders".to_string(),
             "cli" => "CLI".to_string(),
             "wsl" => "WSL 目录".to_string(),

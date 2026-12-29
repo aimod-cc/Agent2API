@@ -10,7 +10,10 @@ mod context;
 
 pub use context::Call;
 pub(crate) use challenge::{
-    check_alicom4_response, check_aliyun_response, valid_alicom4_captcha_id, valid_aliyun_config,
+    captcha_type_allowed, check_alicom4_response, check_aliyun_response, check_geetest4_response,
+    check_tcaptcha_response, check_token_response, check_yidun_response, valid_alicom4_captcha_id,
+    valid_aliyun_config, valid_dingxiang_config, valid_geetest4_config, valid_hcaptcha_config,
+    valid_recaptcha_config, valid_tcaptcha_config, valid_turnstile_config, valid_yidun_config,
     Challenge,
 };
 pub(crate) use context::device;
@@ -95,16 +98,8 @@ pub(crate) async fn start(
     let challenge = config.challenge.clone();
     if let Some(ch) = &challenge {
         if crate::server::core::plugin_host::wasm::owns(&provider) {
-            let allowed = match ch {
-                Challenge::Alicom4 { .. } => {
-                    crate::server::core::plugin_host::wasm::has_capability(&provider, "login.sms.alicom4.v1")
-                        || crate::server::core::plugin_host::wasm::has_capability(&provider, "login.captcha.alicom4.v1")
-                }
-                Challenge::Aliyun { .. } => {
-                    crate::server::core::plugin_host::wasm::has_capability(&provider, "login.captcha.aliyun.v1")
-                }
-                _ => false,
-            };
+            let allowed = ch.supports_initial()
+                && ch.allowed_by(|cap| crate::server::core::plugin_host::wasm::has_capability(&provider, cap));
             if !allowed {
                 return Err(GatewayError::with_status(502, "当前提供商未声明所需的短信初始人机验证能力"));
             }
@@ -497,5 +492,96 @@ mod tests {
                 "extra": "x"
             }))
             .is_err());
+    }
+
+    #[test]
+    fn sms_config_and_responses_accept_all_new_captcha_engines() {
+        let cases: Vec<(Challenge, Value, Value)> = vec![
+            (
+                Challenge::Tcaptcha {
+                    app_id: "190012345".into(),
+                    aid_encrypted: Some("enc_payload_01".into()),
+                    region: Some("global".into()),
+                },
+                json!({ "ticket": "t03_ticket_abc", "randstr": "@abc" }),
+                json!({ "ticket": "only_ticket" }),
+            ),
+            (
+                Challenge::Geetest4 {
+                    captcha_id: "gt4_id_01".into(),
+                    risk_type: Some("slide".into()),
+                },
+                json!({
+                    "lot_number": "lot",
+                    "captcha_output": "out",
+                    "pass_token": "pass",
+                    "gen_time": "1700000001"
+                }),
+                json!({ "lot_number": "lot" }),
+            ),
+            (
+                Challenge::Yidun {
+                    captcha_id: "yd_id_01".into(),
+                    mode: Some("popup".into()),
+                },
+                json!({ "validate": "yd_validate_abc", "token": "yd_tok" }),
+                json!({ "token": "missing_validate" }),
+            ),
+            (
+                Challenge::Dingxiang {
+                    app_id: "dx_app_01".into(),
+                    style: Some("popup".into()),
+                },
+                json!({ "token": "dx_token_xyz" }),
+                json!({ "token": "" }),
+            ),
+            (
+                Challenge::Turnstile {
+                    site_key: "0x4AAAAAAA_site_key".into(),
+                    action: Some("sms_login".into()),
+                    c_data: Some("sess_01".into()),
+                },
+                json!({ "token": "cf_turnstile_tok" }),
+                json!({ "token": "ok", "extra": 1 }),
+            ),
+            (
+                Challenge::Recaptcha {
+                    site_key: "6Lc_site_key".into(),
+                    mirror: Some("recaptcha.net".into()),
+                    size: Some("normal".into()),
+                },
+                json!({ "token": "g_recaptcha_tok" }),
+                json!({}),
+            ),
+            (
+                Challenge::Hcaptcha {
+                    site_key: "10000000-ffff-ffff-ffff-000000000001".into(),
+                    size: Some("compact".into()),
+                },
+                json!({ "token": "P1_hcaptcha_tok" }),
+                json!({ "token": "bad\nline" }),
+            ),
+        ];
+
+        for (ch, good_reply, bad_reply) in cases {
+            assert!(base_config(Some(ch.clone())).validate().is_ok());
+            assert!(ch.check(&good_reply).is_ok());
+            assert!(ch.check(&bad_reply).is_err());
+        }
+
+        assert!(base_config(Some(Challenge::Tcaptcha {
+            app_id: "bad id!".into(),
+            aid_encrypted: None,
+            region: None,
+        }))
+        .validate()
+        .is_err());
+        assert!(base_config(Some(Challenge::Recaptcha {
+            site_key: "6Lc_site_key".into(),
+            mirror: Some("evil.example".into()),
+            size: None,
+        }))
+        .validate()
+        .is_err());
     }
 }

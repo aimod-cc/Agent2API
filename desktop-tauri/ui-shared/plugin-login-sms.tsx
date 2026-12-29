@@ -3,17 +3,18 @@ import {
   Alert, AlertDescription, Button, Input, InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText, Label,
 } from '@ui'
 import { SearchableSelect } from './searchable-select'
-import { Alicom4Captcha, type Alicom4Config } from './plugin-login-alicom4'
-import { AliyunCaptcha, type AliyunLoginConfig } from './plugin-login-aliyun'
-import { Captcha, type GeetestConfig } from './plugin-login-captcha'
-import { formatSmsNotice, safeHttpsUrl } from './plugin-captcha-frames'
+import { PluginLoginCaptcha } from './plugin-login-captcha-unified'
+import {
+  detectCaptchaEngine,
+  formatSmsNotice,
+  safeHttpsUrl,
+  type PluginCaptchaConfig,
+} from './plugin-captcha-frames'
 import type { LoginRequest } from './plugin-login-interaction'
 import type { SmsConfig } from '../ui-islands/src/islands/add-account-dynamic-fields'
 
 export type SmsChallenge =
-  | ({ type: 'geetest' } & GeetestConfig)
-  | ({ type: 'alicom4' } & Alicom4Config)
-  | ({ type: 'aliyun' } & AliyunLoginConfig)
+  | (PluginCaptchaConfig & { type: NonNullable<ReturnType<typeof detectCaptchaEngine>> })
   | { type: 'external'; url: string }
 
 export type SmsInteraction = {
@@ -184,7 +185,8 @@ export function SmsLoginInteraction({
 
   const phoneLocked = Boolean(sms.phone)
   const external = sms.challenge?.type === 'external' ? safeHttpsUrl(sms.challenge.url) : ''
-  const requiresSolvedCaptcha = sms.challenge?.type === 'geetest' || sms.challenge?.type === 'alicom4' || sms.challenge?.type === 'aliyun'
+  const challengeEngine = sms.challenge && sms.challenge.type !== 'external' ? detectCaptchaEngine(sms.challenge) : null
+  const requiresSolvedCaptcha = Boolean(challengeEngine)
   const showChallenge = Boolean(sms.challenge && (!sms.sent || countdown <= 0))
   const sendDisabled = Boolean(busy) || (!flow && Boolean(startDisabled)) || countdown > 0 || !phone || (requiresSolvedCaptcha && !captcha)
   return <section className='plugin-login-sms' aria-label={t('手机验证码登录')}>
@@ -212,18 +214,14 @@ export function SmsLoginInteraction({
       </InputGroup>
     </div>
     {sms.message ? <Alert><AlertDescription>{formatSmsNotice(sms.message, t)}</AlertDescription></Alert> : null}
-    {showChallenge && sms.challenge ? (sms.challenge.type === 'alicom4' ? (
+    {showChallenge && sms.challenge ? (challengeEngine && challengeEngine !== 'geetest' ? (
       <div className='plugin-login-field'>
-        <Alicom4Captcha key={`${interaction.id}:${captchaGeneration}`} config={sms.challenge} disabled={Boolean(busy)} onChange={setCaptcha} t={t} />
-      </div>
-    ) : sms.challenge.type === 'aliyun' ? (
-      <div className='plugin-login-field'>
-        <AliyunCaptcha key={`${interaction.id}:${captchaGeneration}`} config={sms.challenge} disabled={Boolean(busy)} onChange={setCaptcha} t={t} />
+        <PluginLoginCaptcha key={`${interaction.id}:${captchaGeneration}`} config={sms.challenge as PluginCaptchaConfig} disabled={Boolean(busy)} onChange={setCaptcha} t={t} />
       </div>
     ) : (
       <Alert><AlertDescription className='flex flex-col gap-2'>
         <p>{t('需要先完成人机验证，短信尚未发送。完成后请再次获取验证码。')}</p>
-        {sms.challenge.type === 'geetest' ? <Captcha key={`${interaction.id}:${captchaGeneration}`} config={sms.challenge} disabled={Boolean(busy)} onChange={setCaptcha} t={t} />
+        {challengeEngine === 'geetest' ? <PluginLoginCaptcha key={`${interaction.id}:${captchaGeneration}`} config={sms.challenge as PluginCaptchaConfig} disabled={Boolean(busy)} onChange={setCaptcha} t={t} />
           : external ? <Button type='button' variant='outline' className='self-start' disabled={Boolean(busy)}
             onClick={() => void openChallenge(external)}>
             {t('打开人机验证')}</Button> : <p>{t('人机验证地址无效，请重新发起登录')}</p>}

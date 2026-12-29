@@ -341,7 +341,11 @@ export function cancelUsageQuery(
 
 /* ─── 动态添加账号 ───────────────────────────────────────── */
 
-import type { Alicom4Config, AliyunLoginConfig, GeetestConfig, LoginQr } from '../../../ui-shared/plugin-captcha-frames'
+import type {
+  LoginQr,
+  PluginCaptchaConfig,
+  PluginCaptchaEngine,
+} from '../../../ui-shared/plugin-captcha-frames'
 
 export type DynamicLoginPromptOption = {
   value: string
@@ -364,9 +368,7 @@ export type DynamicLoginField = {
 }
 
 export type SmsChallenge =
-  | ({ type: 'geetest' } & GeetestConfig)
-  | ({ type: 'alicom4' } & Alicom4Config)
-  | ({ type: 'aliyun' } & AliyunLoginConfig)
+  | (PluginCaptchaConfig & { type: PluginCaptchaEngine })
   | { type: 'external'; url: string }
 
 export type SmsConfig = {
@@ -379,9 +381,7 @@ export type SmsConfig = {
   codeMaxLength: number
   resendAfterSeconds: number
   expiresAfterSeconds: number
-  challenge?:
-    | { type: 'alicom4'; captchaId: string }
-    | ({ type: 'aliyun' } & AliyunLoginConfig)
+  challenge?: PluginCaptchaConfig & { type: Exclude<PluginCaptchaEngine, 'geetest'> }
 }
 
 export type DynamicLoginMethod = {
@@ -460,7 +460,7 @@ export type GenericInteractionStep = {
     optional: boolean
     options: Array<{ value: string; label: string }>
   }>
-  captcha?: GeetestConfig | Alicom4Config | AliyunLoginConfig | null
+  captcha?: PluginCaptchaConfig | null
   qr?: LoginQr | null
 }
 

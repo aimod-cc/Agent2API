@@ -560,6 +560,7 @@ fn concurrency_queue_drop_unblocks_next_and_infinite_wait_exits_on_shutdown() {
         concat!(module_path!(), "::concurrency_queue_drop_unblocks_next_and_infinite_wait_exits_on_shutdown"),
         || {
             crate::test_support::runtime().block_on(async {
+                let shutdown = tokio_util::sync::CancellationToken::new();
                 let (_guard, base_service) =
                     test_service_with_window("conc-drop-shutdown", Duration::from_secs(60));
                 assert!(crate::server::config::set_queue(crate::server::config::QueuePatch {
@@ -567,7 +568,6 @@ fn concurrency_queue_drop_unblocks_next_and_infinite_wait_exits_on_shutdown() {
                     account_max_requests: Some(16),
                     ..Default::default()
                 }));
-                let shutdown = tokio_util::sync::CancellationToken::new();
                 let service = base_service.with_shutdown(shutdown.clone());
                 let _acc = add_conc_account(&service, "drop-1", 1);
                 let routing_ctx = RequestRouting::capture_request(

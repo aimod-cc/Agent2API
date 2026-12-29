@@ -79,6 +79,7 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+  min-height: 46px;
   padding: 10px 16px;
   border-bottom: 1px solid var(--hairline);
   background: var(--surface);

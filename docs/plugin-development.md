@@ -150,6 +150,15 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 
 ## 五、协议与分发变更记录
 
+### 2026-12（3.7.7 之后）：新增 7 款高频跨端人机验证引擎与受控独立承载页
+
+- **变更内容**：
+  - **提供商插件（WASM）**：新增 7 项通用登录/短信人机验证能力：`login.captcha.tcaptcha.v1`（腾讯验证码 2.0 国内/国际版，支持可选 `aidEncrypted`）、`login.captcha.geetest4.v1`（极验行为验证四代 `gt4.js`）、`login.captcha.yidun.v1`（网易易盾）、`login.captcha.dingxiang.v1`（顶象）、`login.captcha.turnstile.v1`（Cloudflare Turnstile）、`login.captcha.recaptcha.v1`（Google reCAPTCHA v2，默认支持 `recaptcha.net` 镜像与 `google` 源切换）及 `login.captcha.hcaptcha.v1`（hCaptcha）。连同既有阿里云、极验三代、阿里号码认证共支持 **10 款人机验证引擎**；同时放宽非阿里云 `login.captcha.*.v1` 的前置依赖，允许搭配 `login.interaction.v1` 或 `login.sms.v1` 任一声明，且除极验三代外均支持作为短信初始验证（`sms.challenge`）与动态挑战。
+  - **受控宿主承载页（`/api/plugin-captcha/frame/{engine}`）**：为腾讯验证码、网易易盾、顶象、Cloudflare Turnstile、Google reCAPTCHA v2 与 hCaptcha 提供带真实 HTTP(S) 源的独立静态承载页，采用按引擎收紧的 CSP（禁止 `connect-src 'self'`）与独占 `MessageChannel` 握手，兼顾三端兼容与沙盒隔离；对强绑官网域名的站点（如 Turnstile `110200`），界面给出清晰提示并可继续通过桌面端 `login.webview-capture.v1` 兜底。
+  - **定时任务插件（JS 沙箱）**：`ctx.captcha.solve(options)` 同步扩展至全部 **10 款人机验证引擎**，桌面端、网页端、手机端全量一致支持。
+- **生效版本**：主程序 `3.7.7` 之后的发布版本、更新后的 `agent2api-wasm-sdk` 及内置「Agent2API 插件制作」Skill（`1.0.16`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**（`protocol: 1`、`abi: 1` 与既有阿里云/极验三代/Alicom4 能力与字段均不变）；采用上述 7 项新验证能力的插件在 `<= 3.7.7` 旧主程序上会被能力预检拦截并提示升级主程序，建议同时在 `pack.json` 或任务脚本头部标注对应 `min_app_version` / `minAppVersion`。
+
 ### 2026-12（3.7.6 之后）：三类插件支持 `min_app_version`、目录版本级兼容预检与两阶段清单校验
 
 - **变更内容**：

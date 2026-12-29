@@ -100,7 +100,7 @@ Place the JSON manifest block at the top of `script.js`:
 ### Permissions
 - `permissions.domains`: exact hostnames (e.g. `["api.example.com"]`) or `["*"]` when the user configures custom site URLs.
 - `permissions.notify`: set `true` only if the script calls `ctx.notify.send(...)`.
-- `permissions.captcha`: set `true` if the script calls `ctx.captcha.solve(...)` to pop up interactive CAPTCHA verification (Aliyun V2/V3, Geetest v3, or Alicom4) on desktop, web, or mobile; users can toggle this permission per plugin at any time.
+- `permissions.captcha`: set `true` if the script calls `ctx.captcha.solve(...)` to pop up interactive CAPTCHA verification (10 engines: Aliyun V2/V3, Geetest v3/v4, Alicom4, Tencent TCaptcha, NetEase YiDun, DingXiang, Cloudflare Turnstile, Google reCAPTCHA v2, or hCaptcha) on desktop, web, or mobile; users can toggle this permission per plugin at any time.
 
 ## 3. Entrypoints & `ctx` Sandbox API
 
@@ -114,10 +114,17 @@ Export two async functions:
 - `ctx.http.request({ method, url, headers, body, timeoutMs, followRedirects })`: Returns `{ status, headers, setCookies, body }`.
 - `ctx.storage`: Per-task encrypted KV store (`await ctx.storage.get(k)`, `set(k, v)`, `delete(k)`, `keys()`).
 - `ctx.notify.send(title, body, data?)`: Sends notification via host channels (requires `permissions.notify: true`).
-- `await ctx.captcha.solve(options)`: Requests an interactive CAPTCHA from any open desktop, web, or mobile client (requires `permissions.captcha: true` and user permission enabled). Supports:
+- `await ctx.captcha.solve(options)`: Requests an interactive CAPTCHA from any open desktop, web, or mobile client (requires `permissions.captcha: true` and user permission enabled). Supports 10 engines:
   - `{ engine: "aliyun", protocol?: "v2" | "v3", prefix, sceneId, region, title?, timeoutMs? }` → `{ ok: true, engine: "aliyun", param }`
   - `{ engine: "geetest", gt, challenge, success?, new_captcha?, title?, timeoutMs? }` → `{ ok: true, engine: "geetest", geetest_challenge, geetest_validate, geetest_seccode }`
   - `{ engine: "alicom4", captchaId, title?, timeoutMs? }` → `{ ok: true, engine: "alicom4", lot_number, captcha_output, pass_token, gen_time }`
+  - `{ engine: "tcaptcha", appId, aidEncrypted?, region?: "cn" | "global", title?, timeoutMs? }` → `{ ok: true, engine: "tcaptcha", ticket, randstr }`
+  - `{ engine: "geetest4", captchaId, riskType?, title?, timeoutMs? }` → `{ ok: true, engine: "geetest4", lot_number, captcha_output, pass_token, gen_time }`
+  - `{ engine: "yidun", captchaId, mode?: "popup" | "embed" | "float" | "bind", title?, timeoutMs? }` → `{ ok: true, engine: "yidun", validate, token? }`
+  - `{ engine: "dingxiang", appId, style?: "popup" | "embed" | "inline" | "oneclick", title?, timeoutMs? }` → `{ ok: true, engine: "dingxiang", token }`
+  - `{ engine: "turnstile", siteKey, action?, cData?, title?, timeoutMs? }` → `{ ok: true, engine: "turnstile", token }`
+  - `{ engine: "recaptcha", siteKey, mirror?: "recaptcha.net" | "google", size?: "normal" | "compact", title?, timeoutMs? }` → `{ ok: true, engine: "recaptcha", token }`
+  - `{ engine: "hcaptcha", siteKey, size?: "normal" | "compact", title?, timeoutMs? }` → `{ ok: true, engine: "hcaptcha", token }`
 - `ctx.crypto`: `sha256`, `hmacSha256`, `md5`, `sha1`, `randomHex`, `base64Encode`, `base64Decode`.
 - `ctx.sleep(ms)` and `ctx.log(msg)`.
 
@@ -183,6 +190,12 @@ export async function onSchedule(ctx) {
   - Keep `pack.json` (`"category": "scheduled_task"`, `"target": "task-script"`) and `script.js` / `plugin.js` at the repository root with matching `id` and `version`, attach `*-task-script.zip` to a non-draft GitHub Release, and add GitHub topic `agent2api-plugin` (or reference `"target": "task-script"` in a `schemaVersion: 2` custom plugin source).
 
 ## 6. Protocol & Distribution Changelog
+
+### After `3.7.7`: 7 New Interactive CAPTCHA Engines in `ctx.captcha.solve`
+
+- **What changed**: Expanded `ctx.captcha.solve(options)` from 3 engines to 10 engines by adding `tcaptcha` (Tencent TCaptcha CN/Global), `geetest4` (GeeTest v4), `yidun` (NetEase YiDun), `dingxiang` (DingXiang), `turnstile` (Cloudflare Turnstile), `recaptcha` (Google reCAPTCHA v2), and `hcaptcha` (hCaptcha) across desktop, web, and mobile clients. Origin-sensitive widgets run in dedicated host-served isolated pages (`/api/plugin-captcha/frame/{engine}`).
+- **Effective from**: First Agent2API release after `3.7.7` (built-in Skill `1.0.16`).
+- **Compatibility & migration**: 100% backward-compatible with all existing task scripts and `.zip` packages. Scripts calling `ctx.captcha.solve` with any of the 7 new engines require upgrading the host past `3.7.7` (and may declare `"minAppVersion"` accordingly).
 
 ### After `3.7.6`: Optional `minAppVersion` / `min_app_version` Compatibility Guard
 

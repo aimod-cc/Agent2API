@@ -154,7 +154,7 @@ export async function onSchedule(ctx) {
   - 即使声明了域名或 `"*"`，沙箱也**始终禁止**访问内网/环回/链路本地 IP（`127.0.0.0/8`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`::1` 等），且遇到 HTTP 3xx 重定向时每一跳都会重新校验白名单与公网地址。
 - `notify`（布尔值，默认 `false`）：声明插件是否需要调用系统通知渠道（用户在「设置 → 通知」中配置的 Webhook / Telegram / Bark）。
   - 插件声明 `"notify": true` 后，安装时系统会为该插件创建一个**显式的通知权限开关（默认开启）**；用户可随时在插件设置或任务配置中关闭，关闭后 `ctx.notify.send()` 会被静默拦截。
-- `captcha`（布尔值，默认 `false`）：声明插件是否允许在运行时请求桌面端 / 网页端 / 移动端弹出人机验证（支持阿里云 V2/V3、极验与极验 4 代）。
+- `captcha`（布尔值，默认 `false`）：声明插件是否允许在运行时请求桌面端 / 网页端 / 移动端弹出人机验证（支持阿里云 V2/V3、极验三代/四代、阿里号码认证、腾讯验证码、网易易盾、顶象、Cloudflare Turnstile、Google reCAPTCHA v2 与 hCaptcha 共 10 款引擎）。
   - 声明 `"captcha": true` 后，同样提供独立的插件级开关（默认开启），用户可随时关闭。
 
 ### 2.3 表单输入项 (`fields`)
@@ -256,7 +256,7 @@ return {
 | `ctx.http` | 沙箱 HTTP 客户端（自动走该任务配置的代理，并受域名白名单约束）：<br>• `await ctx.http.request(url, { method, headers, body })`<br>• `await ctx.http.get(url, init)` / `post(url, body, init)` / `put` / `patch` / `delete`<br>• `await ctx.http.getText(url, init)`<br>• `await ctx.http.getJson(url, init)`<br>• `await ctx.http.postJson(url, body, init)`<br>响应对象包含 `{ ok, status, statusText, url, headers, setCookies, body, text(), json() }`（其中 `setCookies` 为逐条原始 `Set-Cookie` 响应头数组，方便在多条 Cookie 响应中准确提取会话 Cookie），单次响应体上限 2 MB |
 | `ctx.storage` | **按任务隔离的加密持久化键值存储**（适合保存 Cookie、Token、上次检查的哈希等）：<br>• `await ctx.storage.get(key)` → 返回字符串或 `null`<br>• `await ctx.storage.set(key, value)`（对象会自动序列化为 JSON）<br>• `await ctx.storage.delete(key)`<br>• `await ctx.storage.keys()` → 返回所有键名数组<br>注：单任务最多 256 个键、总容量上限 256 KB，落盘前自动 AES-256-GCM 加密 |
 | `ctx.notify.send(title, body, data?)` | 调用系统已启用的通知渠道发送通知。仅当插件声明了 `permissions.notify: true` 且用户未关闭该插件的通知权限时实际发送；在编辑器试跑模式下不会真实外发 |
-| `await ctx.captcha.solve(options)` | 请求当前在线的桌面端、网页端或移动端弹出人机验证并等待结果（需声明 `permissions.captcha: true` 且用户未关闭）。支持三种引擎：<br>• 阿里云：`{ engine: 'aliyun', protocol: 'v2' \| 'v3', prefix, sceneId, region, title?, timeoutMs? }` → `{ ok: true, engine: 'aliyun', param }`<br>• 极验：`{ engine: 'geetest', gt, challenge, success, new_captcha, title?, timeoutMs? }` → `{ ok: true, engine: 'geetest', geetest_challenge, geetest_validate, geetest_seccode }`<br>• 极验 4 代 / 阿里号码认证：`{ engine: 'alicom4', captchaId, title?, timeoutMs? }` → `{ ok: true, engine: 'alicom4', lot_number, captcha_output, pass_token, gen_time }` |
+| `await ctx.captcha.solve(options)` | 请求当前在线的桌面端、网页端或移动端弹出人机验证并等待结果（需声明 `permissions.captcha: true` 且用户未关闭）。支持 10 款引擎：<br>• 阿里云：`{ engine: 'aliyun', protocol?: 'v2' \| 'v3', prefix, sceneId, region, title?, timeoutMs? }` → `{ ok: true, engine: 'aliyun', param }`<br>• 极验三代：`{ engine: 'geetest', gt, challenge, success?, new_captcha?, title?, timeoutMs? }` → `{ ok: true, engine: 'geetest', geetest_challenge, geetest_validate, geetest_seccode }`<br>• 阿里号码认证：`{ engine: 'alicom4', captchaId, title?, timeoutMs? }` → `{ ok: true, engine: 'alicom4', lot_number, captcha_output, pass_token, gen_time }`<br>• 腾讯验证码：`{ engine: 'tcaptcha', appId, aidEncrypted?, region?: 'cn' \| 'global', title?, timeoutMs? }` → `{ ok: true, engine: 'tcaptcha', ticket, randstr }`<br>• 极验四代：`{ engine: 'geetest4', captchaId, riskType?, title?, timeoutMs? }` → `{ ok: true, engine: 'geetest4', lot_number, captcha_output, pass_token, gen_time }`<br>• 网易易盾：`{ engine: 'yidun', captchaId, mode?: 'popup' \| 'embed' \| 'float' \| 'bind', title?, timeoutMs? }` → `{ ok: true, engine: 'yidun', validate, token? }`<br>• 顶象：`{ engine: 'dingxiang', appId, style?: 'popup' \| 'embed' \| 'inline' \| 'oneclick', title?, timeoutMs? }` → `{ ok: true, engine: 'dingxiang', token }`<br>• Cloudflare Turnstile：`{ engine: 'turnstile', siteKey, action?, cData?, title?, timeoutMs? }` → `{ ok: true, engine: 'turnstile', token }`<br>• Google reCAPTCHA v2：`{ engine: 'recaptcha', siteKey, mirror?: 'recaptcha.net' \| 'google', size?: 'normal' \| 'compact', title?, timeoutMs? }` → `{ ok: true, engine: 'recaptcha', token }`<br>• hCaptcha：`{ engine: 'hcaptcha', siteKey, size?: 'normal' \| 'compact', title?, timeoutMs? }` → `{ ok: true, engine: 'hcaptcha', token }` |
 | `ctx.crypto` | 常用摘要与编解码工具：<br>• `ctx.crypto.md5(str)` / `sha1(str)` / `sha256(str)`<br>• `ctx.crypto.hmacSha256(key, msg)`<br>• `ctx.crypto.base64Encode(str)` / `base64Decode(str)`<br>• `ctx.crypto.randomHex(bytes)` |
 | `await ctx.sleep(ms)` | 可中断延时等待（单次不超过任务剩余超时时间，用户点「停止」会立刻唤醒终止） |
 | `ctx.log(...args)` / `console.log(...)` | 写入本次执行日志，可在任务的「运行记录」中查看（单次日志上限 64 KB） |
@@ -470,6 +470,12 @@ export async function onAction(action, ctx) {
 ---
 
 ## 8. 协议与分发变更记录
+
+### 2026-12（3.7.7 之后）：`ctx.captcha.solve` 扩展至 10 款高频人机验证引擎
+
+- **变更内容**：`await ctx.captcha.solve(options)` 在原有阿里云 V2/V3、极验三代与阿里号码认证基础上，新增 7 款高频人机验证引擎：`tcaptcha`（腾讯验证码国内/国际版）、`geetest4`（极验四代）、`yidun`（网易易盾）、`dingxiang`（顶象）、`turnstile`（Cloudflare Turnstile）、`recaptcha`（Google reCAPTCHA v2）与 `hcaptcha`（hCaptcha），桌面端、网页端与移动端统一支持；对校验来源域名的引擎通过主程序受控独立承载页（`/api/plugin-captcha/frame/{engine}`）隔离渲染。
+- **生效版本**：主程序 `3.7.7` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.16`）。
+- **兼容性与迁移**：**100% 向后兼容既有脚本与 `.zip` 包**；调用上述 7 款新引擎的脚本需升级主程序后运行（建议在脚本头部标注对应 `minAppVersion`）。
 
 ### 2026-12（3.7.6 之后）：支持可选 `minAppVersion` / `min_app_version` 最低版本校验
 

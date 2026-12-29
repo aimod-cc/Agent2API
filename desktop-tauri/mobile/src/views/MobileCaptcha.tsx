@@ -1,19 +1,36 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   buildAlicom4Page,
+  buildGeetest4Page,
   buildGeetestPage,
+  detectCaptchaEngine,
+  formatHostedCaptchaError,
+  isHostedFrameCaptchaEngine,
   isValidAlicom4Config,
   isValidAliyunConfig,
+  isValidPluginCaptchaConfig,
   loadAliyunCaptchaApi,
   parseAlicom4Result,
   parseGeetestResult,
+  parsePluginCaptchaResult,
   type Alicom4Config,
   type AliyunLoginConfig,
+  type Geetest4Config,
   type GeetestConfig,
+  type HostedCaptchaEngine,
+  type PluginCaptchaConfig,
 } from '../../../ui-shared/plugin-captcha-frames'
-import { useCaptchaPopupSession } from '../../../ui-shared/plugin-login-captcha-session'
+import { useCaptchaPopupSession, useHostedCaptchaPopupSession } from '../../../ui-shared/plugin-login-captcha-session'
+import { resolveUrl } from '../core/client'
 import { t } from '../core/i18n'
+import { activeEntryPath } from '../core/servers'
 import { BottomSheet } from '../ui/components'
+
+export function mobileHostedCaptchaFrameUrl(engine: HostedCaptchaEngine): string {
+  const base = resolveUrl(`/api/plugin-captcha/frame/${engine}`)
+  const entry = activeEntryPath().trim().replace(/^\/+|\/+$/g, '')
+  return entry ? `${base}?entry=${encodeURIComponent(entry)}` : base
+}
 
 function MobileCaptchaSheet({
   buildPage,
@@ -230,4 +247,145 @@ export function MobileAliyunCaptcha({
       {error ? <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>{error}</div> : null}
     </div>
   )
+}
+
+function MobileHostedCaptchaButton({
+  engine,
+  config,
+  disabled = false,
+  onChange,
+}: {
+  engine: HostedCaptchaEngine
+  config: Record<string, unknown>
+  disabled?: boolean
+  onChange: (value: unknown) => void
+}) {
+  const frameUrl = mobileHostedCaptchaFrameUrl(engine)
+  const {
+    frame,
+    src,
+    open,
+    ready,
+    verified,
+    failed,
+    errorCode,
+    attempt,
+    start,
+    dismiss,
+    onFrameLoad,
+    onFrameError,
+  } = useHostedCaptchaPopupSession({
+    engine,
+    config,
+    frameUrl,
+    parseResult: value => parsePluginCaptchaResult(engine, value),
+    onChange,
+  })
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <button
+        type='button'
+        className={`fc-btn ${verified ? 'is-tonal' : ''}`}
+        disabled={disabled}
+        style={verified ? { color: 'var(--fc-success)', width: '100%' } : { width: '100%' }}
+        onClick={start}
+      >
+        {verified ? t('人机验证已通过') : t('打开人机验证')}
+      </button>
+      {failed ? (
+        <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>
+          {formatHostedCaptchaError(engine, errorCode, t)}
+        </div>
+      ) : null}
+      <BottomSheet open={open} title={t('人机验证')} onClose={dismiss}>
+        <div
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: 'min(480px, 68dvh)',
+            borderRadius: 12,
+            overflow: 'hidden',
+          }}
+        >
+          {!ready ? (
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: 12.5,
+                color: 'var(--fc-text-secondary)',
+                background: 'var(--fc-block)',
+                pointerEvents: 'none',
+              }}
+            >
+              {t('正在进行人机验证…')}
+            </div>
+          ) : null}
+          {open && src ? (
+            <iframe
+              key={attempt}
+              ref={frame}
+              title={t('人机验证')}
+              referrerPolicy='no-referrer'
+              style={{ display: 'block', width: '100%', height: '100%', border: 0, background: 'transparent' }}
+              src={src}
+              onLoad={onFrameLoad}
+              onError={onFrameError}
+            />
+          ) : null}
+        </div>
+      </BottomSheet>
+    </div>
+  )
+}
+
+export function MobilePluginCaptcha({
+  config,
+  disabled = false,
+  onChange,
+}: {
+  config: PluginCaptchaConfig
+  disabled?: boolean
+  onChange: (value: unknown) => void
+}) {
+  const engine = detectCaptchaEngine(config)
+  if (!engine || !isValidPluginCaptchaConfig(config)) {
+    return (
+      <div style={{ fontSize: 12.5, color: 'var(--fc-danger)' }}>
+        {t('人机验证地址无效，请重新发起登录')}
+      </div>
+    )
+  }
+  if (engine === 'aliyun') {
+    return <MobileAliyunCaptcha config={config as AliyunLoginConfig} disabled={disabled} onChange={onChange} />
+  }
+  if (isHostedFrameCaptchaEngine(engine)) {
+    return (
+      <MobileHostedCaptchaButton
+        engine={engine}
+        config={config as unknown as Record<string, unknown>}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    )
+  }
+  if (engine === 'alicom4') {
+    return <MobileAlicom4Captcha config={config as Alicom4Config} disabled={disabled} onChange={onChange} />
+  }
+  if (engine === 'geetest4') {
+    const cfg = config as Geetest4Config
+    return (
+      <MobileCaptchaSheet
+        buildPage={nonce => buildGeetest4Page(cfg, nonce)}
+        parseResult={value => parsePluginCaptchaResult('geetest4', value)}
+        disabled={disabled}
+        onChange={onChange}
+      />
+    )
+  }
+  return <MobileGeetestCaptcha config={config as GeetestConfig} disabled={disabled} onChange={onChange} />
 }

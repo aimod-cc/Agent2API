@@ -295,7 +295,7 @@ export function GroupBandRow({ group, collapsed, colSpan, pageCount, loadingCoun
   return (
     <TableRow className='grp-band' data-provider={group.provider} data-index={virtualIndex} ref={measure}>
       <TableCell colSpan={colSpan} onClick={onBandClick}
-        style={stickyTop === undefined ? undefined : { position: 'sticky', top: stickyTop, zIndex: 1, background: 'var(--surface)' }}>
+        style={stickyTop === undefined ? undefined : { position: 'sticky', top: stickyTop, zIndex: 4, background: 'var(--surface)' }}>
         <div className='grp-band-inner'>
           <span className={`queue-grip${groupLocked ? ' locked' : ''}`} role='button' tabIndex={-1}
             aria-label={t('拖动调整整组顺序')}
@@ -501,8 +501,7 @@ export function StatusCell({ account }: { account: AccountRecord }) {
  * 正常时是绿点「正常」。
  *
  * 「已限流」分段把限制器的跳过档也算进来（isLimitedNow 的口径），这一列必须同口径：
- * 没有模型限额但被限制器拦下的账号不亮绿点，给一枚黄色「余额不足 / Token 限额」
- * 说明它为何归入已限流（跳过的细节仍由余额列的徽章承载，这里不复述）。
+ * 没有模型限额但被限制器拦下的账号不亮绿点，在限流列直接给出精简短标签（余额列不再重复挂载）。
  *
  * 三家形态的判据都是「有没有生效中的限额记录」，不为任何一家开特例 ——
  * 记录怎么来（429 / 限额码 / 上游的 Retry-After）是转发层的事，界面只认这一份。
@@ -515,7 +514,7 @@ export function LimitsCell({ account, onClear }: {
   const cooldown = upstreamCooldownOf(account)
   const suspendedReason = upstreamSuspendedReasonOf(account)
   if (suspendedReason) {
-    return <Badge variant='destructive' shape='tag' title={suspendedReason}>{t('上游限制 · 已禁用')}</Badge>
+    return <Badge variant='destructive' shape='tag' className='limiter-badge' title={suspendedReason}>{t('上游受限')}</Badge>
   }
   if (!entries.length && !cooldown) {
     if (Array.isArray(account.limiterGroups) && limiterHit(account, undefined, 'any')) {
@@ -523,7 +522,7 @@ export function LimitsCell({ account, onClear }: {
     }
     if (balanceBlockedOf(account, usageEntryOf(account))) {
       return (
-        <Badge variant='warning' shape='tag'
+        <Badge variant='warning' shape='tag' className='limiter-badge'
           title={t('余额低于限制器的阈值，转发时会跳过该账号（余额回升自动恢复）')}>
           {t('余额不足')}
         </Badge>
@@ -531,14 +530,14 @@ export function LimitsCell({ account, onClear }: {
     }
     if (tokenBlockedOf(account, tokenUsageOf(account))) {
       return (
-        <Badge variant='warning' shape='tag'
+        <Badge variant='warning' shape='tag' className='limiter-badge'
           title={t('本周期 Token 消耗达到限制器的上限，转发时会跳过该账号（窗口重置自动恢复）')}>
           {t('Token 限额')}
         </Badge>
       )
     }
     return (
-      <Badge variant='success' shape='tag' title={t('当前没有任何模型处于限流中')}>
+      <Badge variant='success' shape='tag' className='limiter-badge' title={t('当前没有任何模型处于限流中')}>
         <BadgeDot />{t('正常')}
       </Badge>
     )
@@ -1055,7 +1054,7 @@ type UsageFlatRow = {
 }
 
 /** 没有剩余比例时只显示读数，不用空轨道代替未知值。 */
-function UsageFlatRowView({ row }: { row: UsageFlatRow }) {
+function UsageFlatRowView({ row, trailing }: { row: UsageFlatRow; trailing?: React.ReactNode }) {
   const value = row.percentText || row.view
   return (
     <span className={`usage-meter ${row.tone}`} title={row.title}>
@@ -1063,6 +1062,7 @@ function UsageFlatRowView({ row }: { row: UsageFlatRow }) {
         {row.name ? <span className='usage-meter-name'>{row.name}</span> : null}
         {row.win ? <span className='usage-meter-win'>{row.win}</span> : null}
         <span className='usage-meter-val'>{value}</span>
+        {trailing}
       </span>
       {row.percent !== null ? (
         <Meter value={row.percent} variant={row.over || row.tone === 'bad' ? 'destructive' : row.tone === 'ok' ? 'success' : row.tone === 'warn' ? 'warning' : 'muted'}
@@ -1259,19 +1259,6 @@ function UsageReadingCell({ account, entry, feedback }: {
   const expiring = creditExpirySummaryOf(creditRows.flatMap(row => row.expiry ? [row.expiry] : []), now)
   const expiryText = creditExpiryText(expiring, t, numberText, creditExpiryUnitOf(entry))
   const summary = expiryText.detail ? { ...rawSummary, title: [rawSummary.title, expiryText.detail].filter(Boolean).join(' · ') } : rawSummary
-  const blockedBadge = Array.isArray(account.limiterGroups) ? (
-    <LimiterStatus account={account} onOpen={() => openSettingsDialog(account.id)} />
-  ) : balanceBlockedOf(account, entry) ? (
-    <Badge variant='warning' shape='tag'
-      title={t('余额低于限制器的阈值，转发时会跳过该账号（余额回升自动恢复）')}>
-      {t('余额不足 · 已跳过')}
-    </Badge>
-  ) : tokenBlockedOf(account, tokenUsageOf(account)) ? (
-    <Badge variant='warning' shape='tag'
-      title={t('本周期 Token 消耗达到限制器的上限，转发时会跳过该账号（窗口重置自动恢复）')}>
-      {t('Token 限额 · 已跳过')}
-    </Badge>
-  ) : null
   const tokenSub = prominentTokenLimit(account)
   const pending = hasReading ? pendingPlans(entry) : []
   const pendingBadge = pending.length ? (
@@ -1358,7 +1345,6 @@ function UsageReadingCell({ account, entry, feedback }: {
     return (
       <UsageWindowsCell entry={entry} rows={windows} updatedAt={usageUpdatedAtOf(account)} now={now} creditDetail={detail} topBadge={localActiveBadge} feedback={feedback}>
         {resetCreditsBadge}
-        {blockedBadge}
         {pendingBadge}
         {tokenSub}
       </UsageWindowsCell>
@@ -1367,7 +1353,7 @@ function UsageReadingCell({ account, entry, feedback }: {
   if (supportsUsageDetail(account)) {
     const detail = hasReading ? usageDetailOf(entry) : null
     if (detail) {
-      return <UsageDetailCell summary={summary} detail={detail} feedback={feedback} blockedBadge={blockedBadge} tokenSub={tokenSub} />
+      return <UsageDetailCell summary={summary} detail={detail} feedback={feedback} tokenSub={tokenSub} />
     }
     return (
       <span className='usage-sum-wrap flex min-h-8 flex-col items-center justify-center gap-1'>
@@ -1381,7 +1367,6 @@ function UsageReadingCell({ account, entry, feedback }: {
           feedback={feedback}
         />
         {localActiveBadge}
-        {blockedBadge}
         {pendingBadge}
         {tokenSub}
       </span>
@@ -1405,7 +1390,6 @@ function UsageReadingCell({ account, entry, feedback }: {
           />
         )}
         {localActiveBadge}
-        {blockedBadge}
         {pendingBadge}
         {tokenSub}
       </span>
@@ -1420,12 +1404,29 @@ function UsageReadingCell({ account, entry, feedback }: {
     title: summary.title,
   }
   const isRunning = feedback.phase === 'running' || feedback.phase === 'starting'
+  const poolStatusActive = isRunning
+    || feedback.phase === 'queued'
+    || feedback.configChanged
+    || feedback.cancelled
+    || feedback.flashOk
   return (
     <span className='usage-cell' title={summary.title}>
       {creditDetail ? (
         <CreditDetailButton variant='pool' {...creditDetail}>
-          <UsageFlatRowView row={poolRow} />
-          {expiryText.badge ? <span className='usage-pool-soon'>{expiryText.badge}</span> : null}
+          <UsageFlatRowView
+            row={poolRow}
+            trailing={expiryText.badge || poolStatusActive ? null : <span className='uq-pill-caret' aria-hidden='true'>▾</span>}
+          />
+          {expiryText.badge || poolStatusActive ? (
+            <span className='uq-pool-foot'>
+              {expiryText.badge ? (
+                <span className={cn('uq-pill-soon', expiring.todayCount > 0 && 'is-today')}>{expiryText.badge}</span>
+              ) : <span />}
+              <span className='uq-pill-right'>
+                <UsageInlineRightStatus feedback={feedback} showCaret separator={false} />
+              </span>
+            </span>
+          ) : null}
         </CreditDetailButton>
       ) : (
         <div
@@ -1439,6 +1440,14 @@ function UsageReadingCell({ account, entry, feedback }: {
         >
           <div className='uq-pool-main'>
             <UsageFlatRowView row={poolRow} />
+            {poolStatusActive ? (
+              <span className='uq-pool-foot'>
+                <span />
+                <span className='uq-pill-right'>
+                  <UsageInlineRightStatus feedback={feedback} showCaret={false} separator={false} />
+                </span>
+              </span>
+            ) : null}
           </div>
           {feedback.hasFailure ? (
             <UsageFailurePopover feedback={feedback} variant='segment' hasReading />
@@ -1450,18 +1459,16 @@ function UsageReadingCell({ account, entry, feedback }: {
           ) : null}
         </div>
       )}
-      {blockedBadge}
       {pendingBadge}
       {tokenSub}
     </span>
   )
 }
 
-function UsageDetailCell({ summary, detail, feedback, blockedBadge, tokenSub }: {
+function UsageDetailCell({ summary, detail, feedback, tokenSub }: {
   summary: { text: string; kind: string; title: string }
   detail: UsageDetail
   feedback: UsageFeedbackState
-  blockedBadge: React.ReactNode
   /** Token 限制器的周期读数（余额格第二行；配了规则才有） */
   tokenSub: React.ReactNode
 }) {
@@ -1545,7 +1552,6 @@ function UsageDetailCell({ summary, detail, feedback, blockedBadge, tokenSub }: 
           </div>
         ) : null}
       </div>
-      {blockedBadge}
       {tokenSub}
     </span>
   )

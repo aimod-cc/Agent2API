@@ -484,12 +484,21 @@ export function savePrivacyQuickSettings(patch: {
   return apiCall('/api/privacy', { method: 'PUT', body: patch })
 }
 
-export function fetchDebugMode(signal?: AbortSignal): Promise<{ debugMode?: boolean }> {
+export type DebugModeLevel = 'off' | 'errors_only' | 'all'
+
+export function fetchDebugMode(
+  signal?: AbortSignal,
+): Promise<{ debugMode?: boolean; mode?: DebugModeLevel }> {
   return apiCall('/api/debug', { signal })
 }
 
-export function saveDebugMode(enabled: boolean): Promise<{ debugMode?: boolean }> {
-  return apiCall('/api/debug', { method: 'PUT', body: { debugMode: enabled } })
+export function saveDebugMode(
+  mode: DebugModeLevel | boolean,
+): Promise<{ debugMode?: boolean; mode?: DebugModeLevel }> {
+  return apiCall('/api/debug', {
+    method: 'PUT',
+    body: typeof mode === 'string' ? { mode } : { debugMode: mode },
+  })
 }
 
 export type StorageSummary = {

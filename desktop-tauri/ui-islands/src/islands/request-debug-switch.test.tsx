@@ -44,16 +44,19 @@ describe('RequestDebugSwitch 与 renderDebug 轻量响应', () => {
     delete (window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop
   })
 
-  it('轻量或保存响应缺少 count/limit 时保留既有缓存数值', () => {
-    renderDebug({ debugMode: true, count: 42, limit: 500 })
+  it('轻量或保存响应缺少 count/limit 时保留既有缓存数值并支持三档模式', () => {
+    renderDebug({ debugMode: true, mode: 'all', count: 42, limit: 500 })
     expect(getSnapshot().debug).toEqual({ status: 'ready', mode: 'all', on: true, count: 42, limit: 500 })
+
+    renderDebug({ debugMode: true, mode: 'errors_only' })
+    expect(getSnapshot().debug).toEqual({ status: 'ready', mode: 'errors_only', on: true, count: 42, limit: 500 })
 
     renderDebug({ debugMode: false })
     expect(getSnapshot().debug).toEqual({ status: 'ready', mode: 'off', on: false, count: 42, limit: 500 })
   })
 
-  it('已有 ready 状态时打开详情开关立即可交互且静默走 lightweight 校准', async () => {
-    renderDebug({ debugMode: true, count: 12, limit: 500 })
+  it('已有 ready 状态时打开详情三档分段控件立即可交互且静默走 lightweight 校准', async () => {
+    renderDebug({ debugMode: true, mode: 'errors_only', count: 12, limit: 500 })
 
     let resolveGet: ((value: unknown) => void) | undefined
     const getDebug = vi.fn(
@@ -71,15 +74,16 @@ describe('RequestDebugSwitch 与 renderDebug 轻量响应', () => {
       )
     })
 
-    const sw = container.querySelector('[role="switch"]')
-    expect(sw?.getAttribute('aria-checked')).toBe('true')
-    expect(sw?.getAttribute('aria-disabled')).not.toBe('true')
+    const radios = Array.from(container.querySelectorAll('[role="radio"]'))
+    expect(radios.map(el => el.textContent?.trim())).toEqual(['关闭', '仅错误', '全部'])
+    expect(radios[1]?.getAttribute('aria-checked')).toBe('true')
     expect(container.querySelector('[aria-label="正在读取…"]')).toBeNull()
     expect(getDebug).toHaveBeenCalledWith({ lightweight: true })
 
     await act(async () => {
-      resolveGet?.({ debugMode: false })
+      resolveGet?.({ debugMode: false, mode: 'off' })
     })
-    expect(container.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false')
+    const updated = Array.from(container.querySelectorAll('[role="radio"]'))
+    expect(updated[0]?.getAttribute('aria-checked')).toBe('true')
   })
 })

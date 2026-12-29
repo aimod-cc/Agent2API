@@ -144,6 +144,7 @@
   "在路由页查看": "Ver na página de roteamento",
   "处理中": "Processando",
   "复制已加载原文": "Copiar texto bruto carregado",
+  "多开窗口": "Janela multi-instância",
   "失败 {status}": "Falha {status}",
   "失败请求不计算生成速度": "A velocidade de geração não é calculada para requisições com falha",
   "失败请求不记录用量": "Requisições com falha não registram uso",
@@ -454,5 +455,15 @@
   "（请求仍在转发中）": "(a requisição ainda está sendo encaminhada)",
   "（账号：{account}）": "(conta: {account})",
   "，{n}毫秒后重试": ", retry em {n}ms",
-  "，{n}秒后重试": ", retry em {n}s"
+  "，{n}秒后重试": ", retry em {n}s",
+  "排队中 · 第{pos}位": "Na fila · #{pos}",
+  "本地账号并发满，按到达顺序排队中（第 {pos}/{total} 位）；客户端断开时自动移出队列": "Concorrência local da conta cheia; na fila FIFO ({pos}/{total}). Removido automaticamente se o cliente desconectar.",
+  "本地账号并发满，按到达顺序排队等待空闲槽位；客户端断开时自动移出队列": "Concorrência local da conta cheia; aguardando vaga em ordem FIFO. Removido automaticamente se o cliente desconectar.",
+  "排队 {time}": "Fila {time}",
+  "本地排队 {time}": "Fila local {time}",
+  "本地排队 {time}（{pct}%）": "Fila local {time} ({pct}%)",
+  "上游处理与返回 {time}（{pct}%）": "Processamento upstream {time} ({pct}%)",
+  "上游首字等待 {time}（{pct}%）": "TTFT upstream {time} ({pct}%)",
+  "本地账号排队中（第 {pos}/{total} 位 · 已等待 {time}）": "Na fila local (#{pos}/{total} · aguardou {time})",
+  "本地账号排队等待中（已等待 {time}）": "Aguardando na fila local (aguardou {time})"
 }

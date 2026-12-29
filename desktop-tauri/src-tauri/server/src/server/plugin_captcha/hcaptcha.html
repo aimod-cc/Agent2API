@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}body{display:flex;align-items:center;justify-content:center;padding:12px;box-sizing:border-box}#widget{display:flex;align-items:center;justify-content:center}</style>
+</head>
+<body>
+<div id="widget"></div>
+<script>
+(() => {
+  'use strict';
+  const channel = new URLSearchParams(location.search).get('channel');
+  let port = null, started = false, settled = false;
+  const send = (type, value) => { if (port) port.postMessage({ type, value }); };
+  const mapLang = lang => {
+    if (lang === 'zh-Hans') return 'zh-CN';
+    if (lang === 'zh-Hant') return 'zh-TW';
+    if (['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'pt-BR'].includes(lang)) return lang;
+    return 'zh-CN';
+  };
+  window.addEventListener('message', event => {
+    if (started || event.source !== parent || event.data?.type !== 'agent2api-plugin-captcha-connect'
+      || !channel || event.data.channel !== channel || !event.ports[0]) return;
+    started = true;
+    port = event.ports[0];
+    void run(event.data);
+  });
+  async function run({ config, language, theme }) {
+    try {
+      const siteKey = typeof config?.siteKey === 'string' ? config.siteKey.trim() : '';
+      if (!siteKey) throw new Error('config');
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout')), 25000);
+        window.__a2aHcaptchaReady = () => { clearTimeout(timer); resolve(); };
+        const script = document.createElement('script');
+        script.src = `https://js.hcaptcha.com/1/api.js?render=explicit&onload=__a2aHcaptchaReady&hl=${encodeURIComponent(mapLang(language))}`;
+        script.async = true;
+        script.defer = true;
+        script.onerror = () => { clearTimeout(timer); reject(new Error('script')); };
+        document.head.appendChild(script);
+      });
+      if (!window.hcaptcha || typeof window.hcaptcha.render !== 'function') throw new Error('script');
+      window.hcaptcha.render('widget', {
+        sitekey: siteKey,
+        theme: theme === 'dark' ? 'dark' : 'light',
+        size: config.size === 'compact' ? 'compact' : 'normal',
+        callback: token => {
+          if (settled) return;
+          settled = true;
+          send('verified', { token: String(token) });
+        },
+        'error-callback': code => {
+          if (!settled) { settled = true; send('error', { code: String(code || '').slice(0, 32) }); }
+        },
+      });
+      send('ready');
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        send('error', { code: err instanceof Error ? err.message : 'load' });
+      }
+    }
+  }
+  window.addEventListener('pagehide', () => {
+    if (port) port.close();
+  });
+})();
+</script>
+</body>
+</html>

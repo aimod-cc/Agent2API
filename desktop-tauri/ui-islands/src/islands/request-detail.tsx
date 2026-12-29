@@ -135,6 +135,7 @@ function RequestDetail({
   const [actionHint, setActionHint] = React.useState('')
   const [terminate, setTerminate] = React.useState<TerminateState>('idle')
   const { debug: debugSetting } = useSettings()
+  const debugMode = debugSetting.status === 'ready' ? debugSetting.mode : null
   const debugOn = debugSetting.status === 'ready' ? debugSetting.on : null
   const running = isRunning(detailRow)
 
@@ -299,7 +300,9 @@ function RequestDetail({
       setDebug({ data })
       setRawHint(data.truncated
         ? t('这条报文由旧版本截断保存，缺失内容无法恢复')
-        : t('内容按原样保存，请求头中的凭据字段已替换为 [redacted]'))
+        : data.captureMode === 'errors_only'
+          ? t('仅错误模式捕获的真实错误尝试，凭据字段已替换为 [redacted]')
+          : t('内容按原样保存，请求头中的凭据字段已替换为 [redacted]'))
     } catch (error) {
       if (isStale()) return
       setRawHint('')
@@ -531,6 +534,7 @@ function RequestDetail({
                     localDirect={detailRow?.origin === 'local_direct'}
                     running={running}
                     debugOn={debugOn}
+                    debugMode={debugMode}
                     active={active === 'preview'}
                     requestKey={requestKey}
                     scrollContainerRef={bodyRef}
@@ -542,7 +546,7 @@ function RequestDetail({
             {showRawTab && visitedTabs.has('raw') ? (
               <section hidden={active !== 'raw'} className='min-w-0 shrink-0'>
                 <DetailErrorBoundary key={`raw:${requestKey}`} scope='pane' getCopyText={getFallbackCopyText}>
-                  <RawPane state={debug} running={running} debugOn={debugOn} onRetry={refreshDebug} />
+                  <RawPane state={debug} running={running} debugOn={debugOn} debugMode={debugMode} onRetry={refreshDebug} />
                 </DetailErrorBoundary>
               </section>
             ) : null}

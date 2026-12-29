@@ -15,7 +15,10 @@ pub const CAPABILITIES: &[&str] = &[
     "clock.v1", "random.v1", "locks.v1", "catalog.v1", "chat.stream.v1",
     "login.forms.v1", "checkin.rolling.v1", "errors.v1", "accounts.identity.v1",
     "catalog.accounts.v1", "state.v1", "resources.v1", "images.v1", "tasks.v1",
-    "login.interaction.v1", "login.callback.v1", "login.captcha.geetest.v1", "login.captcha.alicom4.v1", "native.helpers.v1",
+    "login.interaction.v1", "login.callback.v1", "login.captcha.geetest.v1", "login.captcha.alicom4.v1",
+    "login.captcha.tcaptcha.v1", "login.captcha.geetest4.v1", "login.captcha.yidun.v1",
+    "login.captcha.dingxiang.v1", "login.captcha.turnstile.v1", "login.captcha.recaptcha.v1",
+    "login.captcha.hcaptcha.v1", "native.helpers.v1",
     "settings.schema.v1", "login.sms.v1", "login.sms.alicom4.v1", "login.device.v1", "resources.fetch-public.v1", "protocol.convert.v1",
     "http.account-origin.v1", "runtime.platform.v1", "verification.account.v1", "verification.claim.v1",
     "runtime.architecture.v1", "runtime.client-fingerprint.v1", "request.context.v1",
@@ -450,13 +453,26 @@ pub(crate) fn read_bytes_for_version(
         ("login.sms.v1", &["login.forms.v1", "http.v1"][..]),
         ("login.sms.alicom4.v1", &["login.sms.v1"][..]),
         ("login.device.v1", &["login.sms.v1"][..]),
-        ("login.captcha.geetest.v1", &["login.interaction.v1"][..]),
-        ("login.captcha.alicom4.v1", &["login.interaction.v1"][..]),
         ("login.managed.v1", &["login.forms.v1", "state.v1"][..]),
         ("login.loopback.v1", &["login.managed.v1"][..]),
     ] {
         if requires(capability) && dependencies.iter().any(|dependency| !requires(dependency)) {
             return Err(format!("Wasm 能力 {capability} 缺少依赖声明"));
+        }
+    }
+    for captcha_cap in [
+        "login.captcha.geetest.v1",
+        "login.captcha.alicom4.v1",
+        "login.captcha.tcaptcha.v1",
+        "login.captcha.geetest4.v1",
+        "login.captcha.yidun.v1",
+        "login.captcha.dingxiang.v1",
+        "login.captcha.turnstile.v1",
+        "login.captcha.recaptcha.v1",
+        "login.captcha.hcaptcha.v1",
+    ] {
+        if requires(captcha_cap) && !(requires("login.interaction.v1") || requires("login.sms.v1")) {
+            return Err(format!("Wasm 能力 {captcha_cap} 需要搭配交互式登录或短信登录能力声明"));
         }
     }
     if requires("login.captcha.aliyun.v1")

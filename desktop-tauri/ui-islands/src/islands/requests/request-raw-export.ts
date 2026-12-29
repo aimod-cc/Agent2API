@@ -1,4 +1,4 @@
-import type { DebugTraffic, RawState } from '../request-raw-panes'
+import type { DebugTraffic, ErrorAttemptTraffic, RawState } from '../request-raw-panes'
 import type { RequestRow } from './request-detail-pane'
 
 export const PRETTY_JSON_LIMIT_BYTES = 1024 * 1024
@@ -47,10 +47,33 @@ export type RawTrafficRedaction = {
   note: string
 }
 
+export type RawTrafficExportErrorAttempt = {
+  attempt: number
+  ts: number | null
+  last_ts: number | null
+  occurrences: number
+  category: string
+  reason: string
+  provider: string | null
+  account: string | null
+  request: {
+    url: string | null
+    headers: unknown
+    body: unknown
+  }
+  response: {
+    status: number | null
+    headers: unknown
+    body: unknown
+    stream_raw: string | null
+  }
+}
+
 export type RawTrafficExportPayload = {
   schema_version: 1
   request_id: string
   exported_at: string
+  capture_mode?: string
   redaction: RawTrafficRedaction
   downstream_loaded: boolean
   truncated: boolean
@@ -68,6 +91,7 @@ export type RawTrafficExportPayload = {
     body: unknown
     stream_raw: string | null
   }
+  error_attempts?: RawTrafficExportErrorAttempt[]
   gateway_error: {
     status: number | string | null
     error: unknown
@@ -295,6 +319,48 @@ export function serializeRawTrafficJson(payload: RawTrafficExportPayload): strin
   return `${body}\n`
 }
 
+function formatErrorAttemptForExport(item: ErrorAttemptTraffic, index: number): RawTrafficExportErrorAttempt {
+  const reqHeaders = tryParseJson(item.requestHeaders)
+  const reqBody = tryParseJson(item.requestBody)
+  const resHeaders = tryParseJson(item.responseHeaders)
+  let resBody: unknown = null
+  let streamRaw: string | null = null
+  if (typeof item.responseBody === 'string') {
+    if (item.responseBody.trim() !== '') {
+      if (isSsePayload(item.responseBody, resHeaders)) {
+        streamRaw = item.responseBody
+      } else {
+        resBody = tryParseJson(item.responseBody)
+      }
+    }
+  } else if (item.responseBody !== null && item.responseBody !== undefined) {
+    resBody = item.responseBody
+  }
+  const ts = normalizeStatus(item.ts)
+  const lastTs = normalizeStatus(item.lastTs)
+  return {
+    attempt: normalizeStatus(item.attempt) ?? (index + 1),
+    ts,
+    last_ts: lastTs ?? ts,
+    occurrences: Math.max(1, normalizeStatus(item.occurrences) ?? 1),
+    category: String(item.category ?? '').trim() || 'non_retryable_error',
+    reason: String(item.reason ?? '').trim(),
+    provider: item.provider ? String(item.provider) : null,
+    account: item.account ? String(item.account) : null,
+    request: {
+      url: item.url ? String(item.url) : null,
+      headers: reqHeaders,
+      body: reqBody,
+    },
+    response: {
+      status: normalizeStatus(item.status),
+      headers: resHeaders,
+      body: resBody,
+      stream_raw: streamRaw,
+    },
+  }
+}
+
 export function buildRawTrafficExport({
   traffic,
   row,
@@ -310,6 +376,14 @@ export function buildRawTrafficExport({
   const requestHeaders = tryParseJson(traffic.requestHeaders)
   const requestBody = tryParseJson(traffic.requestBody)
   const responseHeaders = tryParseJson(traffic.responseHeaders)
+  const captureMode = typeof traffic.captureMode === 'string' && traffic.captureMode.trim() !== ''
+    ? traffic.captureMode.trim()
+    : undefined
+  const errorAttempts = Array.isArray(traffic.errorAttempts)
+    ? traffic.errorAttempts
+      .filter((item): item is ErrorAttemptTraffic => isRecord(item))
+      .map((item, idx) => formatErrorAttemptForExport(item, idx))
+    : []
 
   let responseBody: unknown = null
   let streamRaw: string | null = null
@@ -383,6 +457,7 @@ export function buildRawTrafficExport({
     schema_version: 1,
     request_id: requestId,
     exported_at: formatLocalIso(now),
+    ...(captureMode ? { capture_mode: captureMode } : {}),
     redaction,
     downstream_loaded: hasDownstream,
     truncated: truncatedSources.length > 0,
@@ -400,6 +475,7 @@ export function buildRawTrafficExport({
       body: responseBody,
       stream_raw: streamRaw,
     },
+    ...(errorAttempts.length > 0 ? { error_attempts: errorAttempts } : {}),
     gateway_error: gatewayError,
   }
 

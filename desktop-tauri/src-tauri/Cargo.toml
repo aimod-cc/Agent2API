@@ -25,7 +25,10 @@ homepage = "https://github.com/aimod-cc/Agent2API"
 # 插件仓库的 SDK 与实现可单独按版本引用本契约。
 [workspace]
 members = ["protocol", "server"]
-default-members = [".", "server"]
+# 默认只编桌面端（内置 agent2api-server 库），避免 tauri build / tauri dev
+# 顺带编译打包用不到的独立 agent2api-server 可执行文件；服务端、Docker 与测试
+# 均已显式使用 -p agent2api-server 或 --workspace。
+default-members = ["."]
 
 [lib]
 name = "workbuddy_proxy_desktop_lib"

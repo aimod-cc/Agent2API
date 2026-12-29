@@ -221,9 +221,9 @@ function main() {
     const dockerCheckRes = runSpawn('node', ['scripts/check-docker-context.mjs'], { cwd: ROOT })
     if (dockerCheckRes.status !== 0) throw new Error('容器构建上下文校验未通过，已拦截发版准备')
 
-    console.log('\n→ 刷新 Cargo.lock 并校验主程序与测试代码编译（cargo check --tests）…')
-    const cargoRes = runSpawn('cargo', ['check', '--manifest-path', 'desktop-tauri/src-tauri/Cargo.toml', '--tests'], { cwd: ROOT })
-    if (cargoRes.status !== 0) throw new Error('cargo check --tests 失败')
+    console.log('\n→ 刷新 Cargo.lock 并校验主程序与测试代码编译（cargo check --workspace --tests）…')
+    const cargoRes = runSpawn('cargo', ['check', '--manifest-path', 'desktop-tauri/src-tauri/Cargo.toml', '--workspace', '--tests'], { cwd: ROOT })
+    if (cargoRes.status !== 0) throw new Error('cargo check --workspace --tests 失败')
 
     console.log('\n→ 运行全链路启动、存量数据整理与管理面板核心接口冒烟测试…')
     const smokeRes = runSpawn('node', ['scripts/cargo-test.mjs', '--lib', 'server::native_gateway_tests::full_lifecycle_bootstrap_maintenance_and_panel_smoke'], { cwd: ROOT })

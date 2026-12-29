@@ -37,12 +37,126 @@ pub(crate) struct Interaction {
     pub qr: Option<Qr>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Captcha {
     Geetest(Geetest),
     Alicom4(Alicom4),
     Aliyun(Aliyun),
+    Tcaptcha(Tcaptcha),
+    Geetest4(Geetest4),
+    Yidun(Yidun),
+    Dingxiang(Dingxiang),
+    Turnstile(Turnstile),
+    Recaptcha(Recaptcha),
+    Hcaptcha(Hcaptcha),
+}
+
+impl<'de> Deserialize<'de> for Captcha {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = Value::deserialize(deserializer)?;
+        let Some(object) = value.as_object() else {
+            return Err(serde::de::Error::custom("captcha must be an object"));
+        };
+        let engine = object.get("engine").and_then(Value::as_str);
+        match engine {
+            None => serde_json::from_value(value).map(Self::Geetest).map_err(serde::de::Error::custom),
+            Some("geetest") => {
+                let mut cloned = object.clone();
+                cloned.remove("engine");
+                serde_json::from_value(Value::Object(cloned)).map(Self::Geetest).map_err(serde::de::Error::custom)
+            }
+            Some("alicom4") => serde_json::from_value(value).map(Self::Alicom4).map_err(serde::de::Error::custom),
+            Some("aliyun") => serde_json::from_value(value).map(Self::Aliyun).map_err(serde::de::Error::custom),
+            Some("tcaptcha") => serde_json::from_value(value).map(Self::Tcaptcha).map_err(serde::de::Error::custom),
+            Some("geetest4") => serde_json::from_value(value).map(Self::Geetest4).map_err(serde::de::Error::custom),
+            Some("yidun") => serde_json::from_value(value).map(Self::Yidun).map_err(serde::de::Error::custom),
+            Some("dingxiang") => serde_json::from_value(value).map(Self::Dingxiang).map_err(serde::de::Error::custom),
+            Some("turnstile") => serde_json::from_value(value).map(Self::Turnstile).map_err(serde::de::Error::custom),
+            Some("recaptcha") => serde_json::from_value(value).map(Self::Recaptcha).map_err(serde::de::Error::custom),
+            Some("hcaptcha") => serde_json::from_value(value).map(Self::Hcaptcha).map_err(serde::de::Error::custom),
+            Some(_) => Err(serde::de::Error::custom("unsupported captcha engine")),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tcaptcha {
+    pub engine: String,
+    #[serde(rename = "appId")]
+    pub app_id: String,
+    #[serde(default, rename = "aidEncrypted", skip_serializing_if = "Option::is_none")]
+    pub aid_encrypted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Geetest4 {
+    pub engine: String,
+    #[serde(rename = "captchaId")]
+    pub captcha_id: String,
+    #[serde(default, rename = "riskType", skip_serializing_if = "Option::is_none")]
+    pub risk_type: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Yidun {
+    pub engine: String,
+    #[serde(rename = "captchaId")]
+    pub captcha_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Dingxiang {
+    pub engine: String,
+    #[serde(rename = "appId")]
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Turnstile {
+    pub engine: String,
+    #[serde(rename = "siteKey")]
+    pub site_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(default, rename = "cData", skip_serializing_if = "Option::is_none")]
+    pub c_data: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Recaptcha {
+    pub engine: String,
+    #[serde(rename = "siteKey")]
+    pub site_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hcaptcha {
+    pub engine: String,
+    #[serde(rename = "siteKey")]
+    pub site_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -143,6 +257,86 @@ impl Interactions {
                     return Err(super::error("阿里云登录验证码声明无效"));
                 }
             }
+            Some(Captcha::Tcaptcha(captcha)) => {
+                if !options.allows("login.captcha.tcaptcha.v1")
+                    || captcha.engine != "tcaptcha"
+                    || !crate::server::core::login::sms::valid_tcaptcha_config(
+                        &captcha.app_id,
+                        captcha.aid_encrypted.as_deref(),
+                        captcha.region.as_deref(),
+                    )
+                {
+                    return Err(super::error("腾讯登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Geetest4(captcha)) => {
+                if !options.allows("login.captcha.geetest4.v1")
+                    || captcha.engine != "geetest4"
+                    || !crate::server::core::login::sms::valid_geetest4_config(
+                        &captcha.captcha_id,
+                        captcha.risk_type.as_deref(),
+                    )
+                {
+                    return Err(super::error("极验四代登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Yidun(captcha)) => {
+                if !options.allows("login.captcha.yidun.v1")
+                    || captcha.engine != "yidun"
+                    || !crate::server::core::login::sms::valid_yidun_config(
+                        &captcha.captcha_id,
+                        captcha.mode.as_deref(),
+                    )
+                {
+                    return Err(super::error("网易易盾登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Dingxiang(captcha)) => {
+                if !options.allows("login.captcha.dingxiang.v1")
+                    || captcha.engine != "dingxiang"
+                    || !crate::server::core::login::sms::valid_dingxiang_config(
+                        &captcha.app_id,
+                        captcha.style.as_deref(),
+                    )
+                {
+                    return Err(super::error("顶象登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Turnstile(captcha)) => {
+                if !options.allows("login.captcha.turnstile.v1")
+                    || captcha.engine != "turnstile"
+                    || !crate::server::core::login::sms::valid_turnstile_config(
+                        &captcha.site_key,
+                        captcha.action.as_deref(),
+                        captcha.c_data.as_deref(),
+                    )
+                {
+                    return Err(super::error("Turnstile 登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Recaptcha(captcha)) => {
+                if !options.allows("login.captcha.recaptcha.v1")
+                    || captcha.engine != "recaptcha"
+                    || !crate::server::core::login::sms::valid_recaptcha_config(
+                        &captcha.site_key,
+                        captcha.mirror.as_deref(),
+                        captcha.size.as_deref(),
+                    )
+                {
+                    return Err(super::error("reCAPTCHA 登录验证码声明无效"));
+                }
+            }
+            Some(Captcha::Hcaptcha(captcha)) => {
+                if !options.allows("login.captcha.hcaptcha.v1")
+                    || captcha.engine != "hcaptcha"
+                    || !crate::server::core::login::sms::valid_hcaptcha_config(
+                        &captcha.site_key,
+                        captcha.size.as_deref(),
+                    )
+                {
+                    return Err(super::error("hCaptcha 登录验证码声明无效"));
+                }
+            }
             None => {}
         }
         if let Some(qr) = &interaction.qr {
@@ -196,6 +390,41 @@ impl Interactions {
             Some(Captcha::Aliyun(_)) => {
                 if !crate::server::core::login::sms::check_aliyun_response(&params["captcha"]) {
                     return Err(super::error("请完成当前步骤的阿里云人机验证"));
+                }
+            }
+            Some(Captcha::Tcaptcha(_)) => {
+                if !crate::server::core::login::sms::check_tcaptcha_response(&params["captcha"]) {
+                    return Err(super::error("请完成当前步骤的腾讯人机验证"));
+                }
+            }
+            Some(Captcha::Geetest4(_)) => {
+                if !crate::server::core::login::sms::check_geetest4_response(&params["captcha"]) {
+                    return Err(super::error("请完成当前步骤的极验四代人机验证"));
+                }
+            }
+            Some(Captcha::Yidun(_)) => {
+                if !crate::server::core::login::sms::check_yidun_response(&params["captcha"]) {
+                    return Err(super::error("请完成当前步骤的网易易盾人机验证"));
+                }
+            }
+            Some(Captcha::Dingxiang(_)) => {
+                if !crate::server::core::login::sms::check_token_response(&params["captcha"], 4096) {
+                    return Err(super::error("请完成当前步骤的顶象人机验证"));
+                }
+            }
+            Some(Captcha::Turnstile(_)) => {
+                if !crate::server::core::login::sms::check_token_response(&params["captcha"], 4096) {
+                    return Err(super::error("请完成当前步骤的 Turnstile 人机验证"));
+                }
+            }
+            Some(Captcha::Recaptcha(_)) => {
+                if !crate::server::core::login::sms::check_token_response(&params["captcha"], 8192) {
+                    return Err(super::error("请完成当前步骤的 reCAPTCHA 人机验证"));
+                }
+            }
+            Some(Captcha::Hcaptcha(_)) => {
+                if !crate::server::core::login::sms::check_token_response(&params["captcha"], 8192) {
+                    return Err(super::error("请完成当前步骤的 hCaptcha 人机验证"));
                 }
             }
             None if params.get("captcha").is_some_and(|value| !value.is_null()) => return Err(super::error("当前步骤不接受验证码结果")),
@@ -263,4 +492,68 @@ fn validate_qr(qr: &Qr, options: &super::manifest::Options) -> Result<(), proto:
         return Err(super::error("登录二维码图片地址必须为已授权 HTTPS 来源或微信官方二维码域"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn interaction_captcha_deserializes_all_engines_without_ambiguity() {
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "gt": "g1", "challenge": "c1", "success": true, "new_captcha": true
+            })).unwrap(),
+            Captcha::Geetest(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "alicom4", "captchaId": "id_1"
+            })).unwrap(),
+            Captcha::Alicom4(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "geetest4", "captchaId": "id_2", "riskType": "slide"
+            })).unwrap(),
+            Captcha::Geetest4(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "tcaptcha", "appId": "190012345", "region": "global"
+            })).unwrap(),
+            Captcha::Tcaptcha(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "yidun", "captchaId": "yd_1", "mode": "popup"
+            })).unwrap(),
+            Captcha::Yidun(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "dingxiang", "appId": "dx_1", "style": "embed"
+            })).unwrap(),
+            Captcha::Dingxiang(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "turnstile", "siteKey": "0x4AAA"
+            })).unwrap(),
+            Captcha::Turnstile(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "recaptcha", "siteKey": "6Lc_1", "mirror": "recaptcha.net"
+            })).unwrap(),
+            Captcha::Recaptcha(_)
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Captcha>(json!({
+                "engine": "hcaptcha", "siteKey": "10000000-ffff-ffff-ffff-000000000001"
+            })).unwrap(),
+            Captcha::Hcaptcha(_)
+        ));
+    }
 }

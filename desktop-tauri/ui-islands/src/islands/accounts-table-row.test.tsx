@@ -2,7 +2,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { AccountsListBody } from './accounts-list-body'
+import { ACCOUNTS_VIRTUAL_THRESHOLD, AccountsListBody } from './accounts-list-body'
 import { AccountTableRow, type AccountRowColumn } from './accounts-table-row'
 import type { AccountGroup } from './accounts-domain'
 import type { AccountRecord } from './accounts-shared'
@@ -105,7 +105,7 @@ describe('AccountTableRow 与虚拟列表渲染稳定性', () => {
     expect(container.textContent).toContain('账号-0')
   })
 
-  it('66 个账号启用虚拟滚动时 AccountsListBody 与 AccountTableRow 稳定渲染且只挂载可视窗口', async () => {
+  it('超过虚拟滚动阈值时 AccountsListBody 与 AccountTableRow 稳定渲染且只挂载可视窗口', async () => {
     HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
       if (this.tagName === 'TR') {
         const height = this.classList.contains('grp-band') ? 52 : 96
@@ -120,7 +120,8 @@ describe('AccountTableRow 与虚拟列表渲染稳定性', () => {
       return originalGetBoundingClientRect.call(this)
     }
 
-    const accounts = Array.from({ length: 66 }, (_, index) => makeAccount(`acc-${index + 1}`, 'workbuddy', index))
+    const totalAccounts = ACCOUNTS_VIRTUAL_THRESHOLD + 6
+    const accounts = Array.from({ length: totalAccounts }, (_, index) => makeAccount(`acc-${index + 1}`, 'workbuddy', index))
     installStubs(accounts)
 
     const group: AccountGroup = {
@@ -130,7 +131,7 @@ describe('AccountTableRow 与虚拟列表渲染稳定性', () => {
       members: accounts,
       queueMembers: accounts,
       rank: 1,
-      enabled: 65,
+      enabled: totalAccounts - 1,
       disabled: 0,
       limited: 1,
     }

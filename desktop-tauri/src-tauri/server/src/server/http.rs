@@ -124,6 +124,7 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         // 用户还没有任何凭证（开关关闭时回 400，前端跳过校验）
         .route("/api/panel/captcha", get(api::panel::captcha_challenge))
         .route("/api/panel/turnstile", get(super::panel_captcha::widget))
+        .route("/api/plugin-captcha/frame/{engine}", get(super::plugin_captcha::frame))
         // 会话传输探测（登录页连打两发）：同为 public —— 探测在登录之前，
         // 只种/读一枚 60 秒寿命的探针 cookie，不建立会话、不校验值
         // （见 api::panel::cookie_probe）
@@ -2081,7 +2082,7 @@ async fn enforce_panel_safe_entry(request: Request, next: Next) -> Response {
     if safe_entry::has_valid_pass(
         request.headers(),
         request.uri().query(),
-        path == "/api/panel/turnstile",
+        path == "/api/panel/turnstile" || path.starts_with("/api/plugin-captcha/frame/"),
     ) {
         return next.run(request).await;
     }
@@ -3654,7 +3655,7 @@ mod body_limit_tests {
                         .unwrap();
                     assert_eq!(header_ok.status(), StatusCode::OK);
 
-                    // 6. Turnstile iframe 携带 ?entry= 放行（普通接口不接受 ?entry=）
+                    // 6. Turnstile / 插件验证承载页 iframe 携带 ?entry= 放行（普通接口不接受 ?entry=）
                     let turnstile_ok = combined
                         .clone()
                         .oneshot(
@@ -3667,6 +3668,60 @@ mod body_limit_tests {
                         .await
                         .unwrap();
                     assert_ne!(turnstile_ok.status(), StatusCode::NOT_FOUND);
+
+                    let plugin_frame_denied = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/plugin-captcha/frame/tcaptcha")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(plugin_frame_denied.status(), StatusCode::NOT_FOUND);
+
+                    let plugin_frame_ok = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/plugin-captcha/frame/tcaptcha?entry=secret-gate-99")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(plugin_frame_ok.status(), StatusCode::OK);
+                    assert_eq!(
+                        plugin_frame_ok.headers().get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()),
+                        Some("no-store")
+                    );
+                    assert_eq!(
+                        plugin_frame_ok.headers().get(header::REFERRER_POLICY).and_then(|v| v.to_str().ok()),
+                        Some("no-referrer")
+                    );
+                    assert!(
+                        plugin_frame_ok
+                            .headers()
+                            .get(header::CONTENT_SECURITY_POLICY)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|csp| !csp.contains("'self'"))
+                    );
+
+                    let plugin_frame_unknown = combined
+                        .clone()
+                        .oneshot(
+                            Request::builder()
+                                .method(Method::GET)
+                                .uri("/api/plugin-captcha/frame/unknown?entry=secret-gate-99")
+                                .body(Body::empty())
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(plugin_frame_unknown.status(), StatusCode::NOT_FOUND);
 
                     let status_query_denied = combined
                         .clone()

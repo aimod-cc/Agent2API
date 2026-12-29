@@ -4,9 +4,25 @@ import { TableBody, TableCell, TableRow } from '@ui'
 import { providerOf, type AccountGroup } from './accounts-domain'
 import { GroupBandRow } from './accounts-panels'
 import { shared, type AccountRecord } from './accounts-shared'
-import { getStore, patch } from './accounts-store'
-import { syncBalancesSnapshot } from './accounts-usage'
+import { getStore, patch, subscribe } from './accounts-store'
+import { accountUsageRevision, syncBalancesSnapshot } from './accounts-usage'
+import { usageEntryOf } from './accounts-usage-cache'
 import { AccountsLoadMoreSkeleton, type SkeletonColumn } from './accounts-loading-skeleton'
+
+/** 常规与中等规模列表直接原生渲染（避免表格虚拟滚动的高度重算与拉回）；超过该项数再启用虚拟滚动。 */
+export const ACCOUNTS_VIRTUAL_THRESHOLD = 160
+
+function estimateAccountRowHeight(account: AccountRecord): number {
+  const entry = usageEntryOf(account)
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    const data = entry as Record<string, unknown>
+    if (Array.isArray(data.windows) && data.windows.length > 0) return 62
+    if (Array.isArray(data.wallets) && data.wallets.some(wallet => wallet && typeof wallet === 'object' && Number((wallet as Record<string, unknown>).total) > 0)) {
+      return 58
+    }
+  }
+  return 47
+}
 
 export type AccountsBodyProps = {
   groups: AccountGroup[]
@@ -55,9 +71,10 @@ export function AccountsListBody(props: AccountsBodyProps) {
       key: account.id, group, account, rank: ranks.get(account.id) || 1,
     })))]
   }), [groups, byProvider, collapsed, ranks])
-  // 常规 50 条分页直接原生渲染（避免合并边框表格在虚拟滚动下出现高度漂移与空白）；
-  // 连续滚动模式或超大分页（>80 项）再启用虚拟滚动。
-  const virtual = continuous ? items.length > 50 : items.length > 80
+  // 中小规模列表（≤160 项）直接原生渲染，零估算高度偏差与回拉，并一次拉齐本页余额；
+  // 超长列表（>160 项）再启用虚拟滚动保障性能。
+  const virtual = items.length > ACCOUNTS_VIRTUAL_THRESHOLD
+  const usageRev = React.useSyncExternalStore(subscribe, () => (virtual ? accountUsageRevision() : 0))
   const [headerHeight, setHeaderHeight] = React.useState(32)
   React.useLayoutEffect(() => {
     const header = scrollRef.current?.querySelector('thead')
@@ -120,37 +137,53 @@ export function AccountsListBody(props: AccountsBodyProps) {
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
     count: items.length,
     getScrollElement: () => scrollRef.current,
-    // 使用接近真实单行高度的保守估值（避免高估导致可视区下方提前露出空白占位）。
-    estimateSize: index => items[index]?.account ? 48 : 40,
+    // 按真实分组带（33px）与账号行（47px / 卡片行 58~62px）精准估值，避免估算偏差导致滚动补偿跳动。
+    estimateSize: index => {
+      const account = items[index]?.account
+      return account ? estimateAccountRowHeight(account) : 33
+    },
     getItemKey: index => items[index]?.key || index,
     rangeExtractor: range => {
       const focused = focusedKey ? items.findIndex(item => item.key === focusedKey) : -1
-      let heading = range.startIndex
-      while (heading > 0 && items[heading]?.account) heading--
       const indexes = defaultRangeExtractor(range)
+      const extra: number[] = []
+      let startHeading = range.startIndex
+      while (startHeading > 0 && items[startHeading]?.account) startHeading--
+      if (startHeading >= 0 && startHeading < items.length) extra.push(startHeading)
+      if (indexes.length > 0) {
+        let overscanHeading = indexes[0]
+        while (overscanHeading > 0 && items[overscanHeading]?.account) overscanHeading--
+        if (overscanHeading >= 0 && overscanHeading < items.length) extra.push(overscanHeading)
+      }
       const dragged = draggedKey ? items.findIndex(item => item.key === draggedKey) : -1
-      return [...new Set([...indexes, heading, ...(focused < 0 ? [] : [focused]), ...(dragged < 0 ? [] : [dragged])])].sort((left, right) => left - right)
+      return [...new Set([...indexes, ...extra, ...(focused < 0 ? [] : [focused]), ...(dragged < 0 ? [] : [dragged])])].sort((left, right) => left - right)
     },
     measureElement: element => {
       const height = element.getBoundingClientRect().height
       if (height > 0) return height
       const raw = element.getAttribute('data-index')
       const idx = raw !== null ? Number(raw) : -1
-      return items[idx]?.account ? 48 : 40
+      const account = items[idx]?.account
+      return account ? estimateAccountRowHeight(account) : 33
     },
     overscan: 12,
     scrollMargin: headerHeight,
     scrollPaddingStart: headerHeight,
     enabled: virtual,
   })
+  // 滚动中或向上滚动时不让虚拟器强行改写 scrollTop 拉回视口；仅静止时对视口上方异步行高变化做锚定补偿。
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    if (instance.isScrolling || instance.scrollDirection === 'backward') return false
+    return item.end <= (instance.scrollOffset ?? 0)
+  }
   const visible: VisibleItem[] = virtual ? virtualizer.getVirtualItems() : items.map((item, index) => ({ key: item.key, index, start: 0, end: 0, size: 0 }))
   const visibleKey = visible.map(item => item.key).join('|')
   const headings = React.useMemo(() => new Map(items.flatMap((item, index) => !item.account ? [[item.group.provider, index] as const] : [])), [items])
   const last = visible.at(-1)
   React.useLayoutEffect(() => {
-    // @tanstack/virtual-core 在滚动中会跳过 measureElement，且 Chromium 对 border-collapse
-    // 表格的 <tr> ResizeObserver 不可靠；这里在可视项变化及滚动停止时主动同步实测行高。
-    if (!virtual) return
+    // @tanstack/virtual-core 在滚动中会跳过 measureElement，且 Chromium 对表格 <tr> ResizeObserver 不可靠；
+    // 仅在非滚动中同步实测行高（含余额异步落盘引起的行高变化），避免滚动过程中连续改写 scrollTop。
+    if (!virtual || virtualizer.isScrolling) return
     const host = scrollRef.current
     if (!host) return
     const rows = host.querySelectorAll<HTMLTableRowElement>('tr[data-index]')
@@ -166,11 +199,11 @@ export function AccountsListBody(props: AccountsBodyProps) {
         virtualizer.resizeItem(index, height)
       }
     }
-  }, [virtual, visibleKey, virtualizer.isScrolling, items.length, scrollRef, virtualizer])
+  }, [virtual, visibleKey, virtualizer.isScrolling, usageRev, items.length, scrollRef, virtualizer])
   React.useEffect(() => {
     if (!virtual) return
     virtualizer.measure()
-  }, [groups.map(group => group.provider).join('|'), collapsed, columns])
+  }, [virtual, collapsed, columns])
   React.useEffect(() => {
     if (!loading && continuous && accounts.length < total && (!virtual || !last || last.index >= items.length - 12)) void loadMore()
   }, [loading, continuous, accounts.length, total, virtual, last?.index, items.length, loadMore])
@@ -210,7 +243,6 @@ export function AccountsListBody(props: AccountsBodyProps) {
     {sections.map(({ group, rows, gap }) => <React.Fragment key={group.provider}>
       {gap > 0 ? <Spacer height={gap} columns={columns} /> : null}
       <TableBody className='acct-group' data-provider={group.provider}>
-      {!items[rows[0].index]?.account ? null : <GroupBandRow group={group} collapsed={false} colSpan={columns} loadingCount={loadingByProvider.get(group.provider) || 0} stickyTop={headerHeight} groupLocked={groupLocked} groupLockTitle={groupLockTitle} showDailyBurn={showDailyBurn} onOpenGroupOrder={onOpenGroupOrder} />}
       {rows.map((row, index) => {
         const item = items[row.index]
         const gap = virtual && index > 0 ? Math.max(0, row.start - rows[index - 1].end) : 0

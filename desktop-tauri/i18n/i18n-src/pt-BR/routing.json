@@ -1551,5 +1551,10 @@
   "默认自动参与；新增可用提供商无需再添加路由，明确停用项保持不变。": "A participação é automática por padrão. Novos provedores disponíveis não precisam de configuração extra de rotas; os desativados explicitamente permanecem desativados.",
   "默认规则": "Regras padrão",
   "默认路由": "Roteamento padrão",
-  "（不补位）": " (sem reposição)"
+  "（不补位）": " (sem reposição)",
+  "等待超时": "Tempo esgotado na fila",
+  "队列已满": "Fila cheia",
+  "已关闭排队": "Fila desativada",
+  "客户端断开": "Cliente desconectado",
+  "网关停机": "Gateway encerrando"
 }

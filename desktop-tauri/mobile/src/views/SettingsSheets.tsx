@@ -12,6 +12,7 @@ import {
   saveAutoContinue,
   saveCompatSwitch,
   saveDebugMode,
+  type DebugModeLevel,
   savePrivacyQuickSettings,
   saveRetrySettings,
   saveTimeoutSettings,
@@ -767,10 +768,16 @@ const LOG_LEVELS: ReadonlyArray<{ id: LogLevelFilter; label: string }> = [
   { id: 'error', label: 'ERROR' },
 ]
 
+const DEBUG_MODE_CHOICES: Array<{ id: DebugModeLevel; label: string }> = [
+  { id: 'off', label: '关闭' },
+  { id: 'errors_only', label: '仅错误' },
+  { id: 'all', label: '全部' },
+]
+
 export function LogsSheet({ onClose }: { onClose: () => void }) {
   const [level, setLevel] = useState<LogLevelFilter>('all')
   const [logs, setLogs] = useState<LogEntry[]>([])
-  const [debugMode, setDebugMode] = useState(false)
+  const [debugMode, setDebugMode] = useState<DebugModeLevel>('off')
 
   const load = async (lvl = level) => {
     try {
@@ -788,7 +795,13 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     fetchDebugMode()
-      .then(res => setDebugMode(Boolean(res.debugMode)))
+      .then(res => {
+        if (res.mode === 'off' || res.mode === 'errors_only' || res.mode === 'all') {
+          setDebugMode(res.mode)
+        } else {
+          setDebugMode(res.debugMode ? 'all' : 'off')
+        }
+      })
       .catch(() => {})
   }, [])
 
@@ -802,25 +815,38 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
           <ListGroup>
             <ListItem
               icon='terminal'
-              title='调试日志模式 (Debug)'
-              subtitle='输出详细的协议转换与上游交互日志'
-              trailing={
-                <CommonSwitch
-                  checked={debugMode}
-                  onChange={async next => {
-                    setDebugMode(next)
-                    try {
-                      await saveDebugMode(next)
-                      store.toast(next ? '已开启调试日志' : '已关闭调试日志', 'success')
-                    } catch (err) {
-                      setDebugMode(!next)
-                      store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
-                    }
-                  }}
-                />
+              title='调试模式'
+              subtitle={
+                debugMode === 'errors_only'
+                  ? '仅记录真实错误尝试的原始报文，正常请求不落盘'
+                  : debugMode === 'all'
+                    ? '记录全部请求的上下游原始报文与详细日志'
+                    : '关闭，不保存原始报文'
               }
             />
           </ListGroup>
+          <ConnectedButtonGroup
+            options={DEBUG_MODE_CHOICES}
+            value={debugMode}
+            onChange={async next => {
+              const prev = debugMode
+              setDebugMode(next)
+              try {
+                await saveDebugMode(next)
+                store.toast(
+                  next === 'all'
+                    ? '调试模式已设为「全部」'
+                    : next === 'errors_only'
+                      ? '调试模式已设为「仅错误」'
+                      : '调试模式已关闭',
+                  'success',
+                )
+              } catch (err) {
+                setDebugMode(prev)
+                store.toast(err instanceof Error ? err.message : '保存失败', 'danger')
+              }
+            }}
+          />
           <ConnectedButtonGroup options={LOG_LEVELS} value={level} onChange={setLevel} />
         </>
       }

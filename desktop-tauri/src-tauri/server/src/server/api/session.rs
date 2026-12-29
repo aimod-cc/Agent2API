@@ -405,16 +405,10 @@ async fn read_login_methods(
             sms.validate()?;
             if let Some(challenge) = &sms.challenge {
                 if crate::server::core::plugin_host::wasm::owns(adapter.provider_id()) {
-                    let allowed = match challenge {
-                        crate::server::core::login::sms::Challenge::Alicom4 { .. } => {
-                            crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.sms.alicom4.v1")
-                                || crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.captcha.alicom4.v1")
-                        }
-                        crate::server::core::login::sms::Challenge::Aliyun { .. } => {
-                            crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), "login.captcha.aliyun.v1")
-                        }
-                        _ => false,
-                    };
+                    let allowed = challenge.supports_initial()
+                        && challenge.allowed_by(|cap| {
+                            crate::server::core::plugin_host::wasm::has_capability(adapter.provider_id(), cap)
+                        });
                     if !allowed {
                         return Err(GatewayError::with_status(502, "插件未声明短信人机验证能力"));
                     }

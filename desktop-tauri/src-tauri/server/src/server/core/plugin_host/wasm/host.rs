@@ -390,24 +390,15 @@ impl Host {
         let sms_captcha = sms_action && result["status"] == "captcha";
         let _sms_completed = (sms_verify && !sms_captcha).then(|| LoginCleanup { shared: runtime.shared.clone(),
             flow: sms.map(|call| call.flow().to_string()).unwrap_or_default() });
-        if sms_captcha && result["challenge"]["type"] == "geetest"
-            && !runtime.shared.options.allows("login.captcha.geetest.v1")
-        {
-            return Err(proto::WireError::with_code("插件未声明人机验证能力", "forbidden"));
-        }
-        if sms_captcha && result["challenge"]["type"] == "alicom4"
-            && !(runtime.shared.options.allows("login.sms.alicom4.v1")
-                || runtime.shared.options.allows("login.captcha.alicom4.v1"))
-        {
-            return Err(proto::WireError::with_code("插件未声明人机验证能力", "forbidden"));
-        }
-        if sms_captcha && result["challenge"]["type"] == "aliyun"
-            && !runtime.shared.options.allows("login.captcha.aliyun.v1")
-        {
-            return Err(proto::WireError::with_code("插件未声明阿里云人机验证能力", "forbidden"));
-        }
-        if sms_captcha && result["challenge"]["type"] == "external" {
-            runtime.shared.options.check_url(result["challenge"]["url"].as_str().unwrap_or(""), false)?;
+        if sms_captcha {
+            let kind = result["challenge"]["type"].as_str().unwrap_or("");
+            if kind == "external" {
+                runtime.shared.options.check_url(result["challenge"]["url"].as_str().unwrap_or(""), false)?;
+            } else if !crate::server::core::login::sms::captcha_type_allowed(kind, |cap| {
+                runtime.shared.options.allows(cap)
+            }) {
+                return Err(proto::WireError::with_code("插件未声明人机验证能力", "forbidden"));
+            }
         }
         if sms_verify && !sms_captcha {
             validate_identity(&runtime.shared.options, &result)?;

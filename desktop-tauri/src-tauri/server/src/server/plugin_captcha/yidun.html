@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}body{display:flex;align-items:center;justify-content:center}#captcha{display:flex;align-items:center;justify-content:center;width:100%;min-height:60px}</style>
+</head>
+<body>
+<div id="captcha"></div>
+<script>
+(() => {
+  'use strict';
+  const channel = new URLSearchParams(location.search).get('channel');
+  let port = null, started = false, settled = false, instance = null;
+  const send = (type, value) => { if (port) port.postMessage({ type, value }); };
+  const mapLang = lang => {
+    if (lang === 'zh-Hant') return 'zh-TW';
+    if (lang === 'en') return 'en';
+    if (lang === 'ja') return 'ja';
+    if (lang === 'ko') return 'ko';
+    if (lang === 'pt-BR') return 'pt';
+    return 'zh-CN';
+  };
+  window.addEventListener('message', event => {
+    if (started || event.source !== parent || event.data?.type !== 'agent2api-plugin-captcha-connect'
+      || !channel || event.data.channel !== channel || !event.ports[0]) return;
+    started = true;
+    port = event.ports[0];
+    void run(event.data);
+  });
+  async function run({ config, language, theme }) {
+    try {
+      const captchaId = typeof config?.captchaId === 'string' ? config.captchaId.trim() : '';
+      if (!captchaId) throw new Error('config');
+      const mode = ['popup', 'embed', 'float', 'bind'].includes(config.mode) ? config.mode : 'popup';
+      await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        const timer = setTimeout(() => reject(new Error('timeout')), 25000);
+        script.src = 'https://cstaticdun.126.net/load.min.js';
+        script.async = true;
+        script.onload = () => { clearTimeout(timer); resolve(); };
+        script.onerror = () => { clearTimeout(timer); reject(new Error('script')); };
+        document.head.appendChild(script);
+      });
+      if (typeof window.initNECaptcha !== 'function') throw new Error('script');
+      window.initNECaptcha({
+        captchaId,
+        element: '#captcha',
+        mode,
+        width: '320px',
+        protocol: 'https',
+        lang: mapLang(language),
+        theme: theme === 'dark' ? 'dark' : 'light',
+        onVerify(err, data) {
+          if (settled || err) return;
+          if (data && typeof data.validate === 'string' && data.validate) {
+            settled = true;
+            const out = { validate: data.validate };
+            if (typeof data.token === 'string' && data.token) out.token = data.token;
+            send('verified', out);
+          }
+        },
+        onClose() {
+          if (!settled) {
+            settled = true;
+            send('close');
+          }
+        },
+      }, ins => {
+        instance = ins;
+        send('ready');
+        if (mode === 'popup' || mode === 'bind') {
+          try {
+            if (typeof ins.verify === 'function') ins.verify();
+            else if (typeof ins.popUp === 'function') ins.popUp();
+          } catch {
+            if (!settled) { settled = true; send('error', { code: 'open' }); }
+          }
+        }
+      }, err => {
+        if (!settled) {
+          settled = true;
+          send('error', { code: err && err.code ? String(err.code).slice(0, 32) : 'init' });
+        }
+      });
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        send('error', { code: err instanceof Error ? err.message : 'load' });
+      }
+    }
+  }
+  window.addEventListener('pagehide', () => {
+    try { instance?.destroy?.(); } catch {}
+    if (port) port.close();
+  });
+})();
+</script>
+</body>
+</html>

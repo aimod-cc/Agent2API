@@ -144,6 +144,7 @@
   "在路由页查看": "View on the Routing page",
   "处理中": "Processing",
   "复制已加载原文": "Copy loaded raw text",
+  "多开窗口": "Multi-instance window",
   "失败 {status}": "Failed {status}",
   "失败请求不计算生成速度": "Generation speed is not calculated for failed requests",
   "失败请求不记录用量": "Usage is not recorded for failed requests",
@@ -454,5 +455,15 @@
   "（请求仍在转发中）": "(request is still being forwarded)",
   "（账号：{account}）": "(Account: {account})",
   "，{n}毫秒后重试": ", retry in {n}ms",
-  "，{n}秒后重试": ", retry in {n}s"
+  "，{n}秒后重试": ", retry in {n}s",
+  "排队中 · 第{pos}位": "Queued · #{pos}",
+  "本地账号并发满，按到达顺序排队中（第 {pos}/{total} 位）；客户端断开时自动移出队列": "Local account concurrency is full; queued in FIFO order ({pos}/{total}). Automatically removed if the client disconnects.",
+  "本地账号并发满，按到达顺序排队等待空闲槽位；客户端断开时自动移出队列": "Local account concurrency is full; waiting in FIFO order for a free slot. Automatically removed if the client disconnects.",
+  "排队 {time}": "Queued {time}",
+  "本地排队 {time}": "Local queue {time}",
+  "本地排队 {time}（{pct}%）": "Local queue {time} ({pct}%)",
+  "上游处理与返回 {time}（{pct}%）": "Upstream processing {time} ({pct}%)",
+  "上游首字等待 {time}（{pct}%）": "Upstream TTFT {time} ({pct}%)",
+  "本地账号排队中（第 {pos}/{total} 位 · 已等待 {time}）": "Queued locally (#{pos}/{total} · waited {time})",
+  "本地账号排队等待中（已等待 {time}）": "Waiting in local queue (waited {time})"
 }

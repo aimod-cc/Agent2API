@@ -1,10 +1,12 @@
 import * as React from 'react'
 import { Alert, Button, Input, Label, Spinner } from '@ui'
 import { SearchableSelect } from './searchable-select'
-import { Captcha } from './plugin-login-captcha'
-import { Alicom4Captcha, type Alicom4Config } from './plugin-login-alicom4'
-import { AliyunCaptcha, type AliyunLoginConfig } from './plugin-login-aliyun'
-import { isAlicom4Config, isAliyunConfig, resolveLoginQrSrc, type LoginQr } from './plugin-captcha-frames'
+import { PluginLoginCaptcha } from './plugin-login-captcha-unified'
+import {
+  resolveLoginQrSrc,
+  type LoginQr,
+  type PluginCaptchaConfig,
+} from './plugin-captcha-frames'
 import { SmsLoginInteraction, type SmsInteraction } from './plugin-login-sms'
 import { ManagedLoginInteraction, managedStepKey, readManagedInteraction, type ManagedInteraction, type ManagedLoginScope } from './plugin-login-managed'
 import type { SmsConfig } from '../ui-islands/src/islands/add-account-dynamic-fields'
@@ -16,7 +18,7 @@ type Interaction = {
   type?: 'form'
   id: string; title: string; message: string
   fields: Array<{ key: string; label: string; type: 'text' | 'select'; secret: boolean; optional: boolean; options: Array<{ value: string; label: string }> }>
-  captcha?: { gt: string; challenge: string; success: boolean; new_captcha: boolean } | Alicom4Config | AliyunLoginConfig | null
+  captcha?: PluginCaptchaConfig | null
   qr?: LoginQr | null
 }
 
@@ -251,11 +253,13 @@ export function PluginLoginInteraction({ flow, request, t, openExternal, openEmb
         }} />}
     </Label>)}
     {interaction.captcha ? (
-      isAliyunConfig(interaction.captcha)
-        ? <AliyunCaptcha key={`${interaction.id}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
-        : isAlicom4Config(interaction.captcha)
-          ? <Alicom4Captcha key={`${interaction.id}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
-          : <Captcha key={`${interaction.id}:${interaction.captcha.challenge}:${captchaGeneration}`} config={interaction.captcha} disabled={busy} onChange={setCaptcha} t={t} />
+      <PluginLoginCaptcha
+        key={`${interaction.id}:${captchaGeneration}`}
+        config={interaction.captcha}
+        disabled={busy}
+        onChange={setCaptcha}
+        t={t}
+      />
     ) : null}
     {error ? <Alert variant='destructive'>{error}</Alert> : null}
     {needsSubmit ? <Button type='button' disabled={busy || Boolean(interaction.captcha && !captcha)} onClick={() => void submit()}>{t('继续')}</Button> : null}

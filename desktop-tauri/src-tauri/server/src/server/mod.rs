@@ -154,6 +154,7 @@ mod shutdown;
 pub use core::runtime_capacity::{active_work_counts, ActiveWorkCounts};
 pub use shutdown::ServerHandle;
 mod panel_captcha;
+mod plugin_captcha;
 pub mod request_stats;
 mod static_files;
 pub mod trusted_proxies;
