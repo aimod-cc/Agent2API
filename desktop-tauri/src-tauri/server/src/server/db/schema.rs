@@ -434,7 +434,8 @@ pub fn is_reserved(key: &str) -> bool {
 /// ── 版本 53：调试报文支持三档模式与真实错误尝试记录 ────────────
 /// `debug_traffic` 增加 `capture_mode`（`all` / `errors_only`）与
 /// `error_attempts`（JSON 数组，保存单次请求内捕获并去重的真实错误尝试原文及计数）。
-pub const SCHEMA_VERSION: i64 = 53;
+/// ── 版本 54：视频异步任务登记表（`video_tasks`） ────────────
+pub const SCHEMA_VERSION: i64 = 54;
 
 /// 版本 1 的全部表与索引：改造前所有 JSON / JSONL 文件的对应形态。
 ///
@@ -1198,6 +1199,7 @@ fn apply_version(
         51 => v51_upgrade_report_perf(conn),
         52 => conn.execute_batch(include_str!("schema_v52_log_cleared_indexes.sql")),
         53 => v53_upgrade_debug_traffic_error_attempts(conn),
+        54 => conn.execute_batch(include_str!("schema_video_tasks.sql")),
         _ => Ok(()),
     }
 }

@@ -47,6 +47,9 @@ use super::errors::strict;
 #[path = "rpc_images.rs"]
 mod images;
 
+#[path = "rpc_videos.rs"]
+mod video_rpc;
+
 /// 过滤插件返回的 `until`：若恰好是当前北京自然日的次日零点（`00:00:00`），
 /// 说明平台按自然日重置而非真正的滚动冷却窗口，按普通每日签到处理以避免零点扎堆。
 fn effective_rolling_until(now_ms: i64, raw_until: Option<i64>, is_wasm: bool) -> Option<i64> {
@@ -203,6 +206,7 @@ pub struct RpcAdapter {
     sms_login: bool,
     stop_on_error: bool,
     image_editing: bool,
+    video_generation: bool,
     image_models: Vec<Value>,
     web_search: Option<crate::server::core::providers::adapter::WebSearchCapability>,
     /// `finish_reason` 拒答集合（握手时取回）。
@@ -244,6 +248,7 @@ impl RpcAdapter {
             capabilities: info.capabilities.clone(),
             image_generation: false,
             image_editing: false,
+            video_generation: false,
             image_models: info.default_models.iter()
                 .filter(|model| crate::server::core::providers::images::model_is_image(model))
                 .cloned().collect(),
@@ -315,6 +320,13 @@ impl RpcAdapter {
         if !self.image_generation {
             self.image_models.clear();
         }
+        let video = self.control("videos.capabilities", Value::Object(self.base())).await;
+        let video_caps = video.unwrap_or(Value::Null);
+        self.video_generation = video_caps
+            .get("generation")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && self.host.options.wasm.as_ref().is_none_or(|options| options.allows("videos.v1"));
         if self.host.options.wasm.is_some() || self.host.options.script {
             let mut params = self.with_account("");
             if let Some(object) = params.as_object_mut() {
@@ -758,6 +770,10 @@ impl ProviderAdapter for RpcAdapter {
         self.metadata().image_editing
     }
 
+    fn supports_video_generation(&self) -> bool {
+        self.metadata().video_generation
+    }
+
     fn web_search_capability(
         &self,
     ) -> Option<crate::server::core::providers::adapter::WebSearchCapability> {
@@ -778,6 +794,24 @@ impl ProviderAdapter for RpcAdapter {
                 self.script_images(account_id, body, client_headers, proxy, operation, telemetry).await
             } else {
                 self.wasm_images(account_id, body, client_headers, proxy, operation, telemetry).await
+            }
+        })
+    }
+
+    fn forward_videos<'a>(
+        &'a self,
+        account_id: &'a str,
+        body: &'a Value,
+        client_headers: &'a HeaderMap,
+        proxy: Option<ResolvedProxy>,
+        operation: crate::server::core::providers::videos::VideoOperation,
+        telemetry: &'a Arc<RequestTelemetry>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>> {
+        Box::pin(async move {
+            if self.metadata().host.options.wasm.is_some() {
+                self.wasm_videos(account_id, body, client_headers, proxy, operation, telemetry).await
+            } else {
+                Err(GatewayError::with_status(501, "脚本插件未实现标准视频通道"))
             }
         })
     }

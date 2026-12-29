@@ -129,6 +129,7 @@ pub mod health;
 // `core::import_ccswitch`）
 pub mod import_sources;
 pub mod images;
+pub mod videos;
 mod image_assets;
 mod image_output;
 pub mod keys_api;

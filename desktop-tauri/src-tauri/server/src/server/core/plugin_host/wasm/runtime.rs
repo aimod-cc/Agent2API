@@ -453,6 +453,9 @@ impl Runtime {
             if matches!(method, "images.generate" | "images.edit") && !self.shared.options.allows("images.v1") {
                 return Err(proto::WireError::with_code("插件未声明标准图片能力", "forbidden"));
             }
+            if matches!(method, "videos.generate" | "videos.retrieve") && !self.shared.options.allows("videos.v1") {
+                return Err(proto::WireError::with_code("插件未声明标准视频能力", "forbidden"));
+            }
             if method == "tasks.run" && !self.shared.options.allows("tasks.v1") {
                 return Err(proto::WireError::with_code("插件未声明后台任务能力", "forbidden"));
             }

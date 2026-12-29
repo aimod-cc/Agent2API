@@ -634,11 +634,27 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
+    fn supports_video_generation(&self) -> bool {
+        false
+    }
+
     fn web_search_capability(&self) -> Option<WebSearchCapability> {
         None
     }
 
     fn forwards_images(&self) -> bool { false }
+
+    fn forward_videos<'a>(
+        &'a self,
+        _account_id: &'a str,
+        _body: &'a Value,
+        _client_headers: &'a HeaderMap,
+        _proxy: Option<ResolvedProxy>,
+        _operation: super::videos::VideoOperation,
+        _telemetry: &'a Arc<RequestTelemetry>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ForwardOutcome, GatewayError>> + Send + 'a>> {
+        Box::pin(async { Err(GatewayError::with_status(501, "提供商尚未实现标准视频通道")) })
+    }
 
     fn forward_images<'a>(
         &'a self,

@@ -77,6 +77,7 @@ pub mod custom;
 pub mod decisions;
 pub mod embeddings;
 pub mod images;
+pub mod videos;
 pub mod loomy;
 /// MonkeyCode 的两个站点：`monkeycode/` 里只剩**地区身份**
 /// （`monkeycode` / `monkeycode-intl` 是两家 provider）与展示名。

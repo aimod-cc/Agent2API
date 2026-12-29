@@ -14,7 +14,7 @@ pub const CAPABILITIES: &[&str] = &[
     "http.v1", "http.timeout.v1", "websocket.v1", "accounts.cas.v1", "settings.v1", "sessions.v1",
     "clock.v1", "random.v1", "locks.v1", "catalog.v1", "chat.stream.v1",
     "login.forms.v1", "checkin.rolling.v1", "errors.v1", "accounts.identity.v1",
-    "catalog.accounts.v1", "state.v1", "resources.v1", "images.v1", "tasks.v1",
+    "catalog.accounts.v1", "state.v1", "resources.v1", "images.v1", "videos.v1", "tasks.v1",
     "login.interaction.v1", "login.callback.v1", "login.captcha.geetest.v1", "login.captcha.alicom4.v1",
     "login.captcha.tcaptcha.v1", "login.captcha.geetest4.v1", "login.captcha.yidun.v1",
     "login.captcha.dingxiang.v1", "login.captcha.turnstile.v1", "login.captcha.recaptcha.v1",

@@ -98,6 +98,7 @@
 | `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | Handle large payloads & inbound chat images outside WASM linear memory (single message ≤ 128 MiB, per-call resource pool ≤ 128 MiB; open to all providers); fetch public image URLs without leaking account cookies or hitting private IPs |
 | `tasks.v1` / `desktop.launch.v1` | Register plugin-scoped scheduled background tasks; switch or launch local desktop/CLI credentials (`desktop_launch`) |
 | `runtime.platform.v1` / `runtime.install_root.v1` / `runtime.version.v1` / `request.context.v1` / `client_headers.v1` | Query host runtime metadata, per-request context, and safe client header metadata |
+| `images.v1` / `videos.v1` | Standard image generation/editing and asynchronous video generation/retrieval (`/v1/images/*`, `/v1/videos*` after `3.7.8`; video plugins implement `videos.capabilities` / `videos.generate` / `videos.retrieve` and declare `videos.v1`) |
 | `locks.v1` / `state.v1` / `sessions.v1` / `settings.v1` / `settings.schema.v1` / `clock.v1` / `random.v1` / `errors.v1` | Per-account locks, persisted state/sessions, plugin settings UI, clock, RNG, structured errors |
 | Optional `admin.action`: `web-search.capabilities` / `web-search.search` / `web-fetch.fetch` | Expose account-based web search and/or batched web page fetching (fetch added after `3.7.5`, decoupled from `search`) without new `requires` flags; obeys `KeyScope` provider allowlists across Skill, REST, and MCP |
 
@@ -181,6 +182,16 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### 2026-12（3.7.8 之后）：新增 `videos.v1` 标准异步视频生成与查询宿主能力
+
+- **变更内容**：
+  - `wasm.json` 的 `requires` 新增通用能力 `videos.v1`；声明该能力并实现 `videos.capabilities`（至少返回 `{ "generation": true }`）、`videos.generate` 与 `videos.retrieve` 的提供商插件可承接标准视频任务。
+  - 主程序新增 OpenAI 兼容路由 `POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content` 与 `POST /v1/videos/{id}/cancel`（未声明取消能力时返回 501），并在本地 SQLite `video_tasks` 表登记公开任务 id → 提供商 / 账号 / 上游 task_id 映射。
+  - 模型目录以 `kind: "video"`、`output_modalities: ["video"]`、`supports_video_generation` 或 `supports_image_to_video` 标记视频模型；`POST /v1/videos` 接收 `model`、`prompt` 及提供商自定义参数，`videos.generate` 返回 `{ id, object: "video", status, ... }`，`videos.retrieve` 以 `{ video_id }` 查询并返回 `{ status, url?, videos?, credit?, error? }`；主程序合并任务行字段、按任务所属 API Key 与模型权限校验，并可经 `/content` 下载公网 HTTPS 视频。
+  - `videos.generate` 上游结果不确定时返回 `video_output_uncertain`，查询失败返回 `video_retrieve_failed`；主程序不自动重发提交，避免重复扣费。
+- **生效版本**：主程序 `3.7.8` 之后的发布版本与内置「Agent2API 插件制作」Skill（`1.0.18`）。
+- **兼容性与迁移**：未声明 `videos.v1` 的既有插件 **100% 向后兼容**，不需要修改；声明 `videos.v1` 的新版插件在 `<= 3.7.8` 的旧主程序上会被清单校验拒绝，安装前需先升级主程序。非视频模型仍走原有对话 / 图片链路，互不影响。
 
 ### After `3.7.8` — Multi-Engine Check-In / Claim CAPTCHA (`verification.claim.v1`)
 

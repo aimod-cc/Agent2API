@@ -129,7 +129,7 @@ my-provider-plugin/
 | `settings.v1` / `settings.schema.v1` | 插件设置读写与可视化设置表单 | `settings.schema.v1` 依赖 `settings.v1` |
 | `clock.v1` / `random.v1` / `locks.v1` / `state.v1` / `sessions.v1` | 时钟、安全随机数、互斥锁、插件持久化状态与短期会话 | — |
 | `runtime.platform.v1` / `runtime.install_root.v1` / `runtime.version.v1` / `request.context.v1` / `client_headers.v1` | 获取宿主运行平台/版本、单次请求上下文与受控客户端请求头信息 | — |
-| `images.v1` / `errors.v1` / `protocol.convert.v1` | 图片生成/编辑、结构化错误分类与协议转换辅助 | — |
+| `images.v1` / `videos.v1` / `errors.v1` / `protocol.convert.v1` | 图片生成/编辑、标准异步视频生成/查询（`/v1/videos`，`3.7.8` 之后）、结构化错误分类与协议转换辅助 | — |
 
 > **安全红线（仅官方保留）**：涉及读取本机既有凭据或 Cookie 文件（`desktop.credentials.v1`、`resources.cookie-file.v1`）、受控官方 CLI 桥接（`antigravity.acp.v1`）、特定厂商私有协议及硬件设备指纹的专属能力仍受宿主白名单保护，仅对对应官方提供商开放，第三方插件声明会被拒绝。
 
@@ -240,6 +240,7 @@ fn handle(method: &str, mut params: Value) -> Result<Value> {
         "retry_advice" => Ok(Value::Null),
         "cooldown_models" => Ok(json!({ "models": [] })),
         "images.capabilities" => Ok(json!({ "generation": false, "editing": false })),
+        "videos.capabilities" => Ok(json!({ "generation": false, "image_to_video": false })),
         _ => Err(Error::unsupported()),
     }
 }
@@ -258,6 +259,7 @@ fn handle(method: &str, mut params: Value) -> Result<Value> {
 | 签到与领取 | `checkin.claim`、`claim.status`、`claim` | 查询状态严禁附带偷偷领取副作用 |
 | 动态登录 | `admin.action`（`auth.methods`）及对应登录交互方法 | 桌面端、网页端、手机端按声明自动渲染界面 |
 | 账号搜索与网页抓取 | `admin.action`（`web-search.capabilities`、`web-search.search`、`web-fetch.fetch`） | 可选能力，无需新增 `requires`；`3.7.5` 之后支持单独或同时声明网页搜索与批量网页抓取（`fetch: true` + `max_fetch_urls`） |
+| 视频生成与查询 | `videos.capabilities`、`videos.generate`、`videos.retrieve` | 需在 `wasm.json` 声明 `videos.v1`；`3.7.8` 之后主程序经 `/v1/videos`、`/v1/videos/{id}` 路由到插件并登记本地任务表，插件返回任务状态、视频地址与可选 `usage` |
 
 > 更多完整实战示例（含流式 SSE 解析、大正文资源通道、错误规则、网页工具模拟等）可直接参考 [Agent2Providers/wasm](https://github.com/ProvidersPlugin/Agent2Providers/tree/beta/wasm) 与 [Agent2WebProviders/wasm](https://github.com/ProvidersPlugin/Agent2WebProviders/tree/beta/wasm)。
 
@@ -310,6 +312,16 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ---
 
 ## 六、协议变更记录
+
+### 2026-12（3.7.8 之后）：新增 `videos.v1` 标准异步视频生成与查询宿主能力
+
+- **变更内容**：
+  - `wasm.json` 的 `requires` 新增通用能力 `videos.v1`；声明该能力并实现 `videos.capabilities`（至少返回 `{ "generation": true }`）、`videos.generate` 与 `videos.retrieve` 的提供商插件可承接标准视频任务。
+  - 主程序新增 OpenAI 兼容路由 `POST /v1/videos`、`GET /v1/videos/{id}`、`GET /v1/videos/{id}/content` 与 `POST /v1/videos/{id}/cancel`（未声明取消能力时返回 501），并在本地 SQLite `video_tasks` 表登记公开任务 id → 提供商 / 账号 / 上游 task_id 映射。
+  - 模型目录以 `kind: "video"`、`output_modalities: ["video"]`、`supports_video_generation` 或 `supports_image_to_video` 标记视频模型；`POST /v1/videos` 接收 `model`、`prompt` 及提供商自定义参数，`videos.generate` 返回 `{ id, object: "video", status, ... }`，`videos.retrieve` 以 `{ video_id }` 查询并返回 `{ status, url?, videos?, credit?, error? }`；主程序合并任务行字段、按任务所属 API Key 与模型权限校验，并可经 `/content` 下载公网 HTTPS 视频。
+  - `videos.generate` 上游结果不确定时返回 `video_output_uncertain`，查询失败返回 `video_retrieve_failed`；主程序不自动重发提交，避免重复扣费。
+- **生效版本**：主程序 `3.7.8` 之后的发布版本与内置「Agent2API 插件制作」Skill（`1.0.18`）。
+- **兼容性与迁移**：未声明 `videos.v1` 的既有插件 **100% 向后兼容**，不需要修改；声明 `videos.v1` 的新版插件在 `<= 3.7.8` 的旧主程序上会被清单校验拒绝，安装前需先升级主程序。非视频模型仍走原有对话 / 图片链路，互不影响。
 
 ### 2026-12（3.7.8 之后）：`verification.claim.v1` 签到/领取人机验证扩展至全部 10 款跨端内置引擎
 
