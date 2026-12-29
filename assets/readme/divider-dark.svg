@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="24" viewBox="0 0 1200 24" role="presentation">
+  <defs>
+    <linearGradient id="div-dark-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#30363d" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#30363d" stop-opacity="0.95"/>
+    </linearGradient>
+    <linearGradient id="div-dark-r" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#30363d" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#30363d" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <style>
+    @media (prefers-reduced-motion: reduce) { * { animation: none; } }
+  </style>
+  <rect x="0" y="11.5" width="564" height="1" fill="url(#div-dark-l)"/>
+  <rect x="636" y="11.5" width="564" height="1" fill="url(#div-dark-r)"/>
+  <rect x="576" y="2" width="48" height="20" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+  <g transform="translate(591, 3) scale(0.75)" fill="none" stroke="#3B82F6" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5.23 9.24h10.71M15.94 6.72 18.77 9.24 15.94 11.76M18.77 14.76H8.06M8.06 12.24 5.23 14.76 8.06 17.28"/>
+  </g>
+</svg>

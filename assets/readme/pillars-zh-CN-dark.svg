@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="308" viewBox="0 0 1200 308" role="img" aria-label="六大核心能力">
+  <style>
+    @media (prefers-reduced-motion: reduce) { * { animation: none; } }
+  </style>
+  
+  <g transform="translate(0, 0)">
+    <rect x="0.75" y="0.75" width="386.5" height="142.5" rx="18" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="22" width="40" height="40" rx="12" fill="#007AFF26"/>
+    <g transform="translate(30, 30)" fill="none" stroke="#007AFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 9h12M15 6l3 3-3 3M18 15H6M9 12l-3 3 3 3"/>
+    </g>
+    <text x="74" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="16" font-weight="700" fill="#f0f6fc">统一模型接口</text>
+    <text x="22" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">OpenAI Chat / Responses / Images 与</text>
+    <text x="22" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">Anthropic Messages，内置网页工具模拟</text>
+  </g>
+  <g transform="translate(406, 0)">
+    <rect x="0.75" y="0.75" width="386.5" height="142.5" rx="18" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="22" width="40" height="40" rx="12" fill="#06B6D426"/>
+    <g transform="translate(30, 30)" fill="none" stroke="#06B6D4" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 17l5-5 4 4 7-8M16 8h4v4"/>
+    </g>
+    <text x="74" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="16" font-weight="700" fill="#f0f6fc">多账号智能路由</text>
+    <text x="22" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">优先级编排、负载均衡与会话粘性，</text>
+    <text x="22" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">遇到 429 自动故障切换并记录回放轨迹</text>
+  </g>
+  <g transform="translate(812, 0)">
+    <rect x="0.75" y="0.75" width="386.5" height="142.5" rx="18" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="22" width="40" height="40" rx="12" fill="#10B98126"/>
+    <g transform="translate(30, 30)" fill="none" stroke="#10B981" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M6 5h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM9 10l2.5 2L9 14M13 14h3"/>
+    </g>
+    <text x="74" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="16" font-weight="700" fill="#f0f6fc">Agent 客户端接管</text>
+    <text x="22" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">自动识别本机 AI 客户端，多套配置导入、</text>
+    <text x="22" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">写入前差异预览与一键切换回滚</text>
+  </g>
+  <g transform="translate(0, 162)">
+    <rect x="0.75" y="0.75" width="386.5" height="142.5" rx="18" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="22" width="40" height="40" rx="12" fill="#8B5CF626"/>
+    <g transform="translate(30, 30)" fill="none" stroke="#8B5CF6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 5h6v6H5zM13 5h6v6h-6zM5 13h6v6H5zM16 13v6M13 16h6"/>
+    </g>
+    <text x="74" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="16" font-weight="700" fill="#f0f6fc">独立插件沙箱</text>
+    <text x="22" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">提供商、定时任务与本地采集按需安装，</text>
+    <text x="22" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">区域与额度隔离，敏感权限需明确授权</text>
+  </g>
+  <g transform="translate(406, 162)">
+    <rect x="0.75" y="0.75" width="386.5" height="142.5" rx="18" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="22" width="40" height="40" rx="12" fill="#F59E0B26"/>
+    <g transform="translate(30, 30)" fill="none" stroke="#F59E0B" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 3l7 3v5c0 4.8-3 8.2-7 10-4-1.8-7-5.2-7-10V6l7-3ZM9.5 12l1.8 1.8 3.5-3.6"/>
+    </g>
+    <text x="74" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="16" font-weight="700" fill="#f0f6fc">代理池与分权密钥</text>
+    <text x="22" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">单账号绑定独立出网代理，按客户端限制</text>
+    <text x="22" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">可用模型、并发与额度，支持登录人机验证</text>
+  </g>
+  <g transform="translate(812, 162)">
+    <rect x="0.75" y="0.75" width="386.5" height="142.5" rx="18" fill="#161b22" stroke="#30363d" stroke-width="1"/>
+    <rect x="22" y="22" width="40" height="40" rx="12" fill="#EC489926"/>
+    <g transform="translate(30, 30)" fill="none" stroke="#EC4899" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M5 19V9M10 19V5M15 19v-7M20 19v-4"/>
+    </g>
+    <text x="74" y="48" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="16" font-weight="700" fill="#f0f6fc">全景报表与自动维护</text>
+    <text x="22" y="92" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">365 天活跃热力图、缓存命中率与余额监控，</text>
+    <text x="22" y="114" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Malgun Gothic', sans-serif" font-size="13" fill="#b6c2cf">按各家窗口自动签到并支持未签补签</text>
+  </g>
+</svg>
