@@ -265,6 +265,7 @@ fn client_view_with(
         "activeId": active_profile(&live).map(|p| &p.id), "applied": applied,
     });
     view["modelFields"] = model_config::declared_fields(def, &detection.path);
+    view["installDirOverride"] = json!(detection.install_dir_override);
     view["supportsEffort"] = json!(def.effort && !(def.id == "kimi-code" && paths::kimi_legacy(&detection.path)));
     view["configTargets"] = json!(detection.config_targets);
     view["configLayout"] = json!(if def.id == "dsh" { if dsh_paths::is_patch(&detection.path) { "profile" } else { "legacy" } } else { "" });

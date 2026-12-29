@@ -182,6 +182,7 @@ mod tests {
                     _ => "/tmp/agent/config.json",
                 }),
                 override_path: String::new(),
+                install_dir_override: String::new(),
                 detected: true,
                 evidence: Vec::new(),
                 version: String::new(),

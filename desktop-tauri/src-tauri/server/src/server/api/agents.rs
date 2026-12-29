@@ -119,7 +119,12 @@ pub async fn save_profiles(State(state): State<ServerState>, body: Bytes) -> Res
         let def = definition(&payload)?;
         // 路径偏好不改变客户端自身的配置加载位置。
         if text(&payload, "action") == "path" {
-            agents::paths::save_override(def, text(&payload, "configPath"))?;
+            let install_dir = payload.get("installDir").map(|_| text(&payload, "installDir"));
+            agents::paths::save_override_with_install_dir(
+                def,
+                text(&payload, "configPath"),
+                install_dir,
+            )?;
             return Ok(agents::snapshot(state.port));
         }
         if text(&payload, "action") == "config-save" {

@@ -20,6 +20,7 @@ type Bridge = {
   restoreClientAgentClient?: (payload: Record<string, unknown>) => Promise<AgentPayload>
   importClientAgentClient?: (payload: Record<string, unknown>) => Promise<AgentPayload>
   pickAgentConfigFile?: (defaultPath?: string) => Promise<{ canceled?: boolean; unsupported?: boolean; path?: string }>
+  pickFolder?: (defaultDir?: string | null) => Promise<{ canceled?: boolean; unsupported?: boolean; path?: string }>
 }
 
 const SNAPSHOT_CACHE_KEY_SERVER = 'wb-agent-panel-snapshot-v1'
@@ -269,6 +270,12 @@ export async function pickConfigFile(defaultPath?: string) {
   return await picker(defaultPath)
 }
 
+export async function pickFolder(defaultPath?: string) {
+  const picker = host().workbuddyDesktop?.pickFolder
+  if (!picker) return { canceled: true, unsupported: true }
+  return await picker(defaultPath ?? null)
+}
+
 async function mutation(clientId: string, call: (scope: AgentScope) => Promise<AgentPayload>): Promise<AgentPayload> {
   if (state.busy) throw new Error(t('另一项配置操作尚未完成'))
   const scope = state.scope
@@ -298,10 +305,15 @@ export async function removeConfiguration(client: AgentClient, profile: AgentPro
     liveId: profile.liveId || '', revision: client.revision, nativeRevision: client.nativeRevision, configPath: client.configPath }))
 }
 
-export async function savePath(client: AgentClient, configPath: string): Promise<void> {
+export async function savePath(client: AgentClient, configPath: string, installDir?: string): Promise<void> {
   const call = activeBridge().saveAgentProfiles
   if (!call) throw new Error(t('当前环境不支持保存'))
-  await mutation(client.id, () => call({ clientId: client.id, action: 'path', configPath }))
+  await mutation(client.id, () => call({
+    clientId: client.id,
+    action: 'path',
+    configPath,
+    ...(installDir !== undefined ? { installDir } : {}),
+  }))
 }
 
 export async function importFromClient(client: AgentClient): Promise<void> {

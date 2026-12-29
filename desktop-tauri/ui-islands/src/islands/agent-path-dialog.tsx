@@ -1,13 +1,14 @@
 import * as React from 'react'
 import { Alert, Button, Dialog, DialogBody, DialogContent, DialogFooter, DialogHeader, DialogTitle, Field, FieldDescription, FieldLabel, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@ui'
 import { t } from '../i18n'
-import { errorMessage, getAgentStore, isLocalTarget, isRemoteDesktop, pickConfigFile, savePath, subscribeAgentStore } from './agent-state'
+import { errorMessage, getAgentStore, isLocalTarget, isRemoteDesktop, pickConfigFile, pickFolder, savePath, subscribeAgentStore } from './agent-state'
 import { dshTargetLabel } from './agent-dsh'
 import { AgentIcon } from './agent-actions'
 import type { AgentClient } from './agent-types'
 
 export function PathDialog({client,onClose}: {client:AgentClient;onClose:()=>void}) {
   const [path,setPath] = React.useState(client.pathOverride || client.configTargets?.[0]?.path || client.configPath)
+  const [installDir,setInstallDir] = React.useState(client.installDirOverride || '')
   const selectedTarget = client.configTargets?.find(target => target.path === path)
   const [saving,setSaving] = React.useState(false)
   const [picking,setPicking] = React.useState(false)
@@ -16,9 +17,11 @@ export function PathDialog({client,onClose}: {client:AgentClient;onClose:()=>voi
   const canBrowse = isLocalTarget(store.scope)
   const remoteServerScope = isRemoteDesktop() && store.scope === 'server'
   const pathInputId = React.useId()
-  const save = async (nextPath:string) => {
+  const installDirInputId = React.useId()
+  const isDsh = client.id === 'dsh'
+  const save = async (nextPath:string, nextInstallDir?:string) => {
     setSaving(true);setError('')
-    try { await savePath(client,nextPath);onClose() }
+    try { await savePath(client,nextPath,isDsh ? (nextInstallDir ?? installDir) : undefined);onClose() }
     catch(error) {setError(errorMessage(error));setSaving(false)}
   }
   const browse = async () => {
@@ -28,6 +31,20 @@ export function PathDialog({client,onClose}: {client:AgentClient;onClose:()=>voi
       const picked = await pickConfigFile(path || client.resolvedPath || client.configPath)
       if (!picked?.canceled && !picked?.unsupported && picked?.path) {
         setPath(picked.path)
+      }
+    } catch (error) {
+      setError(errorMessage(error))
+    } finally {
+      setPicking(false)
+    }
+  }
+  const browseInstallDir = async () => {
+    if (saving || picking) return
+    setPicking(true); setError('')
+    try {
+      const picked = await pickFolder(installDir || undefined)
+      if (!picked?.canceled && !picked?.unsupported && picked?.path) {
+        setInstallDir(picked.path)
       }
     } catch (error) {
       setError(errorMessage(error))
@@ -60,10 +77,21 @@ export function PathDialog({client,onClose}: {client:AgentClient;onClose:()=>voi
           </div>
           <FieldDescription>{t('只改变本页读取与写入的目标文件，不修改客户端自身启动设置。')}</FieldDescription>
         </Field>
+        {isDsh && <Field>
+          <FieldLabel htmlFor={installDirInputId}>{t('DSH 安装目录（选填）')}</FieldLabel>
+          <div className='flex items-center gap-2'>
+            <Input id={installDirInputId} className='flex-1' type='text' autoComplete='off' spellCheck={false} value={installDir}
+              onChange={event => setInstallDir(event.currentTarget.value)} disabled={saving || picking} />
+            {canBrowse && <Button type='button' variant='outline' size='sm' disabled={saving || picking} onClick={() => void browseInstallDir()}>
+              <AgentIcon name='folder' />{picking ? t('选择中…') : t('选择文件夹')}
+            </Button>}
+          </div>
+          <FieldDescription>{t('仅当 DSH 安装在非默认盘且自动检测失败时填写（选择包含 resources 的程序目录）。')}</FieldDescription>
+        </Field>}
         {error&&<Alert variant='destructive'>{error}</Alert>}
       </DialogBody>
-      <DialogFooter><Button variant='ghost' disabled={saving || picking} onClick={()=>void save('')}>{t('恢复自动检测')}</Button><span className='mr-auto'/>
-        <Button variant='outline' disabled={saving || picking} onClick={onClose}>{t('取消')}</Button><Button disabled={saving || picking} onClick={()=>void save(path)}>{t('保存路径')}</Button></DialogFooter>
+      <DialogFooter><Button variant='ghost' disabled={saving || picking} onClick={()=>void save('', '')}>{t('恢复自动检测')}</Button><span className='mr-auto'/>
+        <Button variant='outline' disabled={saving || picking} onClick={onClose}>{t('取消')}</Button><Button disabled={saving || picking} onClick={()=>void save(path, installDir)}>{t('保存路径')}</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 }

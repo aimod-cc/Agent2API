@@ -48,6 +48,28 @@ impl Composition {
     }
 
     fn load_with(path: &Path, replacement: Option<&str>) -> Result<Self, String> {
+        let parent = path.parent().ok_or("DSH 配置没有父目录")?;
+        let home = dsh_paths::home_for(path);
+        if parent == home {
+            return Self::load_with_installs(path, replacement, &[]);
+        }
+        let binary = super::paths::find_binary(super::find("dsh").ok_or("DSH 客户端未登记")?);
+        let local = installation::profile(parent);
+        let cli_install = installation::cli(binary.as_deref());
+        let desktop_install = installation::desktop();
+        let installs = if dsh_paths::profile_name(path) == "desktop" {
+            [&desktop_install, &cli_install, &local]
+        } else {
+            [&cli_install, &local, &desktop_install]
+        };
+        Self::load_with_installs(path, replacement, &installs)
+    }
+
+    fn load_with_installs(
+        path: &Path,
+        replacement: Option<&str>,
+        installs: &[&installation::Installation],
+    ) -> Result<Self, String> {
         let mut result = Self {
             entries: BTreeMap::new(),
             inputs: Vec::new(),
@@ -65,37 +87,38 @@ impl Composition {
                 .pointer("/dsh/profile/bundles")
                 .and_then(Value::as_array)
                 .ok_or("DSH profile 缺少插件组合清单")?;
-            let binary = super::paths::find_binary(super::find("dsh").ok_or("DSH 客户端未登记")?);
-            let local = installation::profile(parent);
-            let install = if dsh_paths::profile_name(path) == "desktop" {
-                installation::desktop()
-            } else {
-                installation::cli(binary.as_deref())
-            };
-            let install = if install.version.is_empty() {
-                local
-            } else {
-                install
-            };
             for bundle in bundles {
                 let name = bundle.as_str().ok_or("DSH 插件组合名称不是字符串")?;
                 if !valid_package(name) {
                     return Err("DSH 插件组合名称不是可安全读取的包名".into());
                 }
-                let mut candidates = Vec::new();
-                if let Some(path) = installation::package_file(&install, name) {
-                    candidates.push(path);
-                }
-                if let Some(patches) = installation::bundled_files(&install, name) {
-                    for (source, text) in patches {
-                        result.apply_layer(&source, &text)?;
+                let mut found_manifest = None;
+                let mut loaded_bundled = false;
+                for install in installs {
+                    if let Some(manifest) =
+                        installation::package_file(install, name).filter(|path| path.is_file())
+                    {
+                        found_manifest = Some(manifest);
+                        break;
                     }
+                    if let Some(patches) = installation::bundled_files(install, name) {
+                        for (source, text) in patches {
+                            result.apply_layer(&source, &text)?;
+                        }
+                        loaded_bundled = true;
+                        break;
+                    }
+                }
+                if loaded_bundled {
                     continue;
                 }
-                for dir in parent.ancestors().take(4) {
-                    candidates.push(dir.join("node_modules").join(name).join("package.json"));
-                }
-                let manifest = candidates.into_iter().find(|path| path.is_file());
+                let manifest = found_manifest.or_else(|| {
+                    parent
+                        .ancestors()
+                        .take(4)
+                        .map(|dir| dir.join("node_modules").join(name).join("package.json"))
+                        .find(|path| path.is_file())
+                });
                 if let Some(manifest) = manifest {
                     let bytes = result.input(&manifest)?;
                     let package: Value =
@@ -137,7 +160,7 @@ impl Composition {
                     continue;
                 } else {
                     return Err(format!(
-                        "无法读取 DSH 插件组合 {name} 的配置，已停止以免覆盖继承设置"
+                        "无法读取 DSH 插件组合 {name} 的配置，已停止以免覆盖继承设置；如 DSH 安装在非默认目录，请在「指定配置路径」中填写 DSH 安装目录后重试"
                     ));
                 }
             }
@@ -440,4 +463,95 @@ pub fn mcp_entries(composition: &Composition) -> Result<Vec<(String, Value)>, St
         entries.push((id.clone(), config));
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn parses_js_tagged_yaml_in_builtin_and_profile_layers() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "agent2api-dsh-patch-{}-{nanos}",
+            std::process::id()
+        ));
+        let install_dir = root.join("install");
+        let base_dir = install_dir.join("resources/app/dsh/node_modules/@deepseek-ai/dsh-base");
+        let dsh_pkg = install_dir.join("resources/app/dsh/node_modules/@deepseek-ai/dsh/package.json");
+        let dsh_home = root.join("home");
+        let profile_dir = dsh_home.join("profiles/custom-test");
+        fs::create_dir_all(&base_dir).unwrap();
+        fs::create_dir_all(dsh_pkg.parent().unwrap()).unwrap();
+        fs::create_dir_all(&profile_dir).unwrap();
+
+        fs::write(&dsh_pkg, r#"{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5"}"#).unwrap();
+        fs::write(
+            base_dir.join("package.json"),
+            r#"{"name":"@deepseek-ai/dsh-base","version":"0.2.2-rc.5","dsh":{"bundle":{"patch":"./cordis.patch.yml"}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            base_dir.join("cordis.patch.yml"),
+            r#"- insert:
+  - id: cache
+    name: "@deepseek-ai/dsh-cache"
+    config:
+      dir: !!js dshHomePath('cache')
+  - id: llm-pi-ai
+    name: "@deepseek-ai/dsh-llm-pi-ai"
+    config:
+      providers: {}
+  - id: agent-default-model
+    name: "@deepseek-ai/dsh-agent-default-model"
+    config:
+      provider: builtin
+      model: default-m
+"#,
+        )
+        .unwrap();
+
+        fs::write(
+            profile_dir.join("package.json"),
+            r#"{"name":"custom-test-profile","dsh":{"profile":{"bundles":["@deepseek-ai/dsh-base"]}}}"#,
+        )
+        .unwrap();
+        let profile_patch = profile_dir.join("cordis.patch.yml");
+        fs::write(
+            &profile_patch,
+            r#"- id: cache
+  config:
+    dir: !!js dshHomePath('cache')
+- id: llm-pi-ai
+  config:
+    providers:
+      trae:
+        displayName: Trae
+        api: openai-completions
+        baseURL: http://127.0.0.1:3065/v1
+        models:
+          - id: gpt-5
+"#,
+        )
+        .unwrap();
+
+        let doc = PatchDocument::parse(&fs::read_to_string(&profile_patch).unwrap())
+            .expect("PatchDocument should parse !!js tags");
+        assert_eq!(doc.rows().unwrap().len(), 2);
+
+        let install = installation::desktop_at(&install_dir)
+            .expect("should detect unpacked desktop install");
+        let comp = Composition::load_with_installs(&profile_patch, None, &[&install])
+            .expect("Composition should load with !!js");
+        let settings = comp.settings().expect("settings should ignore unrelated !!js entries");
+        assert_eq!(settings[PROVIDERS]["providers"]["trae"]["displayName"], "Trae");
+        assert_eq!(settings[DEFAULT_MODEL]["model"], "default-m");
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

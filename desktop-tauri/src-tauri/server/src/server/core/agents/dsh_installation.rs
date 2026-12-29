@@ -37,8 +37,13 @@ fn manifest(path: &Path) -> Option<Value> {
 }
 
 fn package(path: PathBuf, expected: &str) -> Option<Installation> {
+    package_any(path, &[expected])
+}
+
+fn package_any(path: PathBuf, expected: &[&str]) -> Option<Installation> {
     let value = manifest(&path)?;
-    if value.get("name").and_then(Value::as_str) != Some(expected) {
+    let name = value.get("name").and_then(Value::as_str)?;
+    if !expected.contains(&name) {
         return None;
     }
     Some(Installation {
@@ -143,6 +148,19 @@ pub fn package_file(installation: &Installation, name: &str) -> Option<PathBuf> 
         for path in [
             parent.join("node_modules").join(name).join("package.json"),
             parent.join(name).join("package.json"),
+            parent.join("dsh/node_modules").join(name).join("package.json"),
+            parent
+                .join("resources/app/dsh/node_modules")
+                .join(name)
+                .join("package.json"),
+            parent
+                .join("resources/app.asar.unpacked/dsh/node_modules")
+                .join(name)
+                .join("package.json"),
+            parent
+                .join("resources/runtime/dsh/node_modules")
+                .join(name)
+                .join("package.json"),
         ] {
             if path.is_file() {
                 return Some(path);
@@ -170,47 +188,139 @@ pub fn desktop() -> Installation {
 
 fn find_desktop() -> Installation {
     for root in desktop_roots() {
-        let resources = if root.extension().is_some_and(|ext| ext == "app") {
-            root.join("Contents/Resources")
-        } else {
-            root.join("resources")
-        };
-        for path in [
-            resources.join("app/dsh/package.json"),
-            resources.join("app.asar.unpacked/dsh/package.json"),
-            resources.join("runtime/dsh/package.json"),
-        ] {
-            if let Some(found) = package(path, "@deepseek-ai/dsh") {
-                return found;
-            }
-        }
-        let archive = resources.join("app.asar");
-        for entry in [
-            "dsh/node_modules/@deepseek-ai/dsh/package.json",
-            "dsh/package.json",
-            "package.json",
-        ] {
-            if let Some(value) = asar_json(&archive, entry) {
-                let name = value.get("name").and_then(Value::as_str).unwrap_or("");
-                if !matches!(name, "@deepseek-ai/dsh" | "@deepseek-ai/dsh-desktop") {
-                    continue;
-                }
-                if let Some(version) = version(&value) {
-                    return Installation {
-                        version,
-                        source: archive,
-                        package_root: None,
-                    };
-                }
-            }
+        if let Some(found) = desktop_at(&root) {
+            return found;
         }
     }
     Installation::default()
 }
 
+/// 从指定目录、`.app` 包、可执行文件或其 `resources`/`app`/`dsh` 子目录识别桌面版 DSH 安装信息。
+pub fn desktop_at(root: &Path) -> Option<Installation> {
+    let base = if root
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && root.is_file()
+    {
+        root.parent()?
+    } else {
+        root
+    };
+    let mut resource_dirs = Vec::new();
+    let file_name = base
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_ascii_lowercase());
+    if base.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")) {
+        resource_dirs.push(base.join("Contents/Resources"));
+    } else if matches!(file_name.as_deref(), Some("resources")) {
+        resource_dirs.push(base.to_path_buf());
+    } else if matches!(file_name.as_deref(), Some("app" | "app.asar.unpacked" | "runtime" | "dsh")) {
+        if let Some(parent) = base.parent() {
+            if parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("resources"))
+            {
+                resource_dirs.push(parent.to_path_buf());
+            } else if let Some(grand) = parent.parent() {
+                if grand
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("resources"))
+                {
+                    resource_dirs.push(grand.to_path_buf());
+                }
+            }
+        }
+        resource_dirs.push(base.join("resources"));
+    } else {
+        resource_dirs.push(base.join("resources"));
+        resource_dirs.push(base.join("Contents/Resources"));
+    }
+
+    let dsh_names = ["@deepseek-ai/dsh"];
+    let dsh_or_desktop = ["@deepseek-ai/dsh", "@deepseek-ai/dsh-desktop"];
+    let dsh_base = ["@deepseek-ai/dsh-base"];
+    for resources in &resource_dirs {
+        for (rel, expected) in [
+            ("app/dsh/node_modules/@deepseek-ai/dsh/package.json", &dsh_names[..]),
+            ("app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh/package.json", &dsh_names[..]),
+            ("runtime/dsh/node_modules/@deepseek-ai/dsh/package.json", &dsh_names[..]),
+            ("app/dsh/package.json", &dsh_or_desktop[..]),
+            ("app.asar.unpacked/dsh/package.json", &dsh_or_desktop[..]),
+            ("runtime/dsh/package.json", &dsh_or_desktop[..]),
+            ("app/dsh/node_modules/@deepseek-ai/dsh-base/package.json", &dsh_base[..]),
+            ("app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-base/package.json", &dsh_base[..]),
+            ("runtime/dsh/node_modules/@deepseek-ai/dsh-base/package.json", &dsh_base[..]),
+        ] {
+            if let Some(found) = package_any(resources.join(rel), expected) {
+                return Some(found);
+            }
+        }
+    }
+
+    for resources in &resource_dirs {
+        let archive = resources.join("app.asar");
+        for entry in [
+            "dsh/node_modules/@deepseek-ai/dsh/package.json",
+            "dsh/package.json",
+            "package.json",
+            "dsh/node_modules/@deepseek-ai/dsh-base/package.json",
+        ] {
+            if let Some(value) = asar_json(&archive, entry) {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or("");
+                if !matches!(
+                    name,
+                    "@deepseek-ai/dsh" | "@deepseek-ai/dsh-desktop" | "@deepseek-ai/dsh-base"
+                ) {
+                    continue;
+                }
+                if let Some(version) = version(&value) {
+                    return Some(Installation {
+                        version,
+                        source: archive,
+                        package_root: None,
+                    });
+                }
+            }
+        }
+    }
+
+    for resources in &resource_dirs {
+        if let Some(found) = package_any(resources.join("app/package.json"), &dsh_or_desktop) {
+            return Some(found);
+        }
+    }
+
+    for (rel, expected) in [
+        ("node_modules/@deepseek-ai/dsh/package.json", &dsh_names[..]),
+        ("dsh/node_modules/@deepseek-ai/dsh/package.json", &dsh_names[..]),
+        ("package.json", &dsh_or_desktop[..]),
+        ("node_modules/@deepseek-ai/dsh-base/package.json", &dsh_base[..]),
+        ("dsh/node_modules/@deepseek-ai/dsh-base/package.json", &dsh_base[..]),
+    ] {
+        if let Some(found) = package_any(base.join(rel), expected) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn desktop_roots() -> Vec<PathBuf> {
     let home = super::paths::home();
     let mut roots = Vec::new();
+    if let Some(dir) = super::paths::install_dir_override("dsh") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            roots.push(PathBuf::from(trimmed));
+        }
+    }
+    for key in ["DSH_DESKTOP_DIR", "DSH_INSTALL_DIR"] {
+        if let Some(dir) = std::env::var_os(key).filter(|value| !value.is_empty()) {
+            roots.push(PathBuf::from(dir));
+        }
+    }
     #[cfg(windows)]
     roots.extend(super::dsh_windows::desktop_roots());
     if cfg!(windows) {
@@ -484,4 +594,82 @@ fn run_version(binary: &Path) -> Option<String> {
     text.split_whitespace()
         .find(|word| modern(word).is_some())
         .map(|word| word.trim_start_matches('v').to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "agent2api-dsh-install-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn desktop_at_finds_unpacked_nested_dsh_package_and_base_bundle() {
+        let root = temp_dir("nested");
+        let shell_pkg = root.join("resources/app/dsh/package.json");
+        let dsh_pkg = root.join("resources/app/dsh/node_modules/@deepseek-ai/dsh/package.json");
+        let base_pkg =
+            root.join("resources/app/dsh/node_modules/@deepseek-ai/dsh-base/package.json");
+        fs::create_dir_all(dsh_pkg.parent().unwrap()).unwrap();
+        fs::create_dir_all(base_pkg.parent().unwrap()).unwrap();
+        fs::write(&shell_pkg, r#"{"name":"dsh-wrapper","version":"0.2.2-rc.5"}"#).unwrap();
+        fs::write(&dsh_pkg, r#"{"name":"@deepseek-ai/dsh","version":"0.2.2-rc.5"}"#).unwrap();
+        fs::write(
+            &base_pkg,
+            r#"{"name":"@deepseek-ai/dsh-base","version":"0.2.2-rc.5","dsh":{"bundle":{"patch":"./cordis.patch.yml"}}}"#,
+        )
+        .unwrap();
+
+        let install = desktop_at(&root).expect("should detect nested unpacked dsh");
+        assert_eq!(install.version, "0.2.2-rc.5");
+        assert_eq!(install.source, dsh_pkg);
+        assert_eq!(
+            package_file(&install, "@deepseek-ai/dsh-base").as_deref(),
+            Some(base_pkg.as_path())
+        );
+
+        let install_from_resources =
+            desktop_at(&root.join("resources")).expect("should detect from resources dir");
+        assert_eq!(install_from_resources.version, "0.2.2-rc.5");
+
+        let install_from_dsh =
+            desktop_at(&root.join("resources/app/dsh")).expect("should detect from app/dsh dir");
+        assert_eq!(install_from_dsh.version, "0.2.2-rc.5");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_at_falls_back_to_dsh_base_when_dsh_pkg_absent() {
+        let root = temp_dir("base-only");
+        let base_pkg =
+            root.join("resources/app/dsh/node_modules/@deepseek-ai/dsh-base/package.json");
+        fs::create_dir_all(base_pkg.parent().unwrap()).unwrap();
+        fs::write(
+            &base_pkg,
+            r#"{"name":"@deepseek-ai/dsh-base","version":"0.2.2-rc.5"}"#,
+        )
+        .unwrap();
+
+        let install = desktop_at(&root).expect("should fallback to dsh-base");
+        assert_eq!(install.version, "0.2.2-rc.5");
+        assert_eq!(
+            package_file(&install, "@deepseek-ai/dsh-base").as_deref(),
+            Some(base_pkg.as_path())
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

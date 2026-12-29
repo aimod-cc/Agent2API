@@ -67,8 +67,10 @@
 
 .plugins-toolbar-actions {
   display: flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
 }
@@ -168,9 +170,14 @@
   .plugins-toolbar {
     padding-bottom: 10px;
   }
+  .plugins-toolbar-actions {
+    flex: 1 1 100%;
+    width: 100%;
+  }
   .plugins-search {
-    flex: 1;
+    flex: 1 1 140px;
     min-width: 120px;
+    max-width: 100%;
     width: auto;
   }
 }

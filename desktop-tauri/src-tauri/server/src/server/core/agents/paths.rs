@@ -11,6 +11,8 @@ use super::{files, ClientDef, CLIENTS};
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Preferences {
     paths: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    install_dirs: std::collections::BTreeMap<String, String>,
 }
 
 fn preferences_file() -> PathBuf {
@@ -30,7 +32,19 @@ pub fn path_override(id: &str) -> Option<String> {
     load_preferences().ok()?.paths.remove(id)
 }
 
+pub fn install_dir_override(id: &str) -> Option<String> {
+    load_preferences().ok()?.install_dirs.remove(id)
+}
+
 pub fn save_override(def: &ClientDef, raw: &str) -> Result<(), String> {
+    save_override_with_install_dir(def, raw, None)
+}
+
+pub fn save_override_with_install_dir(
+    def: &ClientDef,
+    raw: &str,
+    raw_install_dir: Option<&str>,
+) -> Result<(), String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().map_err(|_| "配置路径锁不可用")?;
     let mut preferences = load_preferences()?;
@@ -91,10 +105,33 @@ pub fn save_override(def: &ClientDef, raw: &str) -> Result<(), String> {
             .paths
             .insert(def.id.into(), path.display().to_string());
     }
+    if def.id == "dsh" {
+        if let Some(raw_dir) = raw_install_dir {
+            let trimmed = raw_dir.trim();
+            if trimmed.is_empty() {
+                preferences.install_dirs.remove(def.id);
+            } else {
+                let dir = expand(trimmed)?;
+                if !dir.is_absolute() || !dir.exists() {
+                    return Err("DSH 安装目录必须是存在的绝对路径".into());
+                }
+                if super::dsh_installation::desktop_at(&dir).is_none() {
+                    return Err(
+                        "所选目录中未找到 DeepSeek Harness 安装文件，请选择 DSH 安装目录（包含 resources 文件夹）"
+                            .into(),
+                    );
+                }
+                preferences
+                    .install_dirs
+                    .insert(def.id.into(), dir.display().to_string());
+            }
+        }
+    }
     let text =
         serde_json::to_vec_pretty(&preferences).map_err(|e| format!("保存配置路径失败: {e}"))?;
     files::write_atomic(&preferences_file(), &text)?;
     invalidate_caches();
+    super::dsh_installation::invalidate_cache();
     Ok(())
 }
 
@@ -226,6 +263,7 @@ pub fn candidates(def: &ClientDef) -> Vec<PathBuf> {
 pub struct Detection {
     pub path: PathBuf,
     pub override_path: String,
+    pub install_dir_override: String,
     pub detected: bool,
     pub evidence: Vec<String>,
     pub version: String,
@@ -406,6 +444,11 @@ pub fn detect_with_context(
         .ok()
         .and_then(|prefs| prefs.paths.get(def.id).cloned());
     let override_str = override_path.clone().unwrap_or_default();
+    let install_dir_override = preferences
+        .as_ref()
+        .ok()
+        .and_then(|prefs| prefs.install_dirs.get(def.id).cloned())
+        .unwrap_or_default();
     let binary = binaries.find(def);
     if def.id == "dsh" {
         let found = super::dsh_paths::detect_with_options(
@@ -418,10 +461,12 @@ pub fn detect_with_context(
         if let Some(binary) = binary { evidence.push(format!("发现客户端程序: {}", binary.display())); }
         if !found.source.as_os_str().is_empty() { evidence.push(format!("版本信息来源: {}", found.source.display())); }
         if override_path.is_some() { evidence.push("使用手动指定的配置路径".into()); }
+        if !install_dir_override.is_empty() { evidence.push(format!("使用手动指定的安装目录: {install_dir_override}")); }
         let note = preference_error.or(found.error);
         return Detection {
             path: found.path,
             override_path: override_str,
+            install_dir_override,
             detected: found.detected,
             version: found.version,
             unsupported: note.is_some(),
@@ -440,6 +485,7 @@ pub fn detect_with_context(
         return Detection {
             path: found.path,
             override_path: override_str,
+            install_dir_override: String::new(),
             detected: found.detected,
             version: String::new(),
             unsupported: note.is_some(),
@@ -528,6 +574,7 @@ pub fn detect_with_context(
         detected: !evidence.is_empty(),
         path,
         override_path: override_str,
+        install_dir_override: String::new(),
         evidence,
         version,
         unsupported,

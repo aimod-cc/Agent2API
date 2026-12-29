@@ -398,7 +398,12 @@ pub async fn handle(
                 };
                 let action = text(&payload, "action");
                 if action == "path" {
-                    agents::paths::save_override(def, text(&payload, "configPath"))?;
+                    let install_dir = payload.get("installDir").map(|_| text(&payload, "installDir"));
+                    agents::paths::save_override_with_install_dir(
+                        def,
+                        text(&payload, "configPath"),
+                        install_dir,
+                    )?;
                     return Ok(agents::snapshot_with_context(&ctx, backend, false));
                 }
                 if action == "config-save" {
