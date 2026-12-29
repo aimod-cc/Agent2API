@@ -913,6 +913,10 @@ export type ModelTestResponse = {
   usage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
 }
 
+export function fetchModelApiKeys(): Promise<unknown> {
+  return apiCall('/api/model-access/keys')
+}
+
 export function testModelOnline(
   payload: {
     provider: string
@@ -935,9 +939,10 @@ export function testModelOnline(
       | 'tts'
       | 'transcription'
   },
+  apiKey: string,
   signal?: AbortSignal,
 ): Promise<ModelTestResponse> {
-  return apiCall<ModelTestResponse>('/api/models/test', { method: 'POST', body: payload, signal })
+  return apiCall<ModelTestResponse>('/api/models/test', { method: 'POST', body: payload, apiKey, signal })
 }
 
 /* ─── 路由与候选队列 ─────────────────────────────────────── */

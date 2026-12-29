@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { modelApiKeyLabel } from '../../../ui-shared/model-api-key'
+import { useModelApiKeys } from '../../../ui-shared/use-model-api-keys'
 import {
   createKey,
   fetchKeys,
+  fetchModelApiKeys,
   removeModelMapping,
   resetKeyUsage,
   saveModelMapping,
@@ -139,6 +142,9 @@ export function ModelTestSheet({
                   ? ''
                   : '你好，请用一句话回答1+1等于几？'
   )
+  const keyState = useModelApiKeys(fetchModelApiKeys)
+  const [apiKeyId, setApiKeyId] = useState('')
+  const selectedKey = keyState.keys.find(key => key.id === apiKeyId) || keyState.keys[0]
   const [protocol, setProtocol] = useState<ProtocolType>(() => initialProtocol)
   const [prompt, setPrompt] = useState(() => defaultPromptFor(initialProtocol))
   const [imageSize, setImageSize] = useState('')
@@ -164,7 +170,7 @@ export function ModelTestSheet({
   }
 
   const handleRunTest = async () => {
-    if (!modelId || !provider || busy || imageUnavailable) return
+    if (!modelId || !provider || !selectedKey || busy || imageUnavailable) return
     if (isImageEdit && !refImages.length) {
       store.toast('图片编辑需要至少选择 1 张参考图', 'danger')
       return
@@ -192,7 +198,7 @@ export function ModelTestSheet({
         protocol: effectiveProtocol,
         ...(isImage && imageSize ? { size: imageSize } : {}),
         ...(effectiveProtocol === 'images_edits' ? { images: refImages } : {}),
-      })
+      }, selectedKey.key)
       setResult(res)
     } catch (err) {
       setResult({
@@ -232,6 +238,27 @@ export function ModelTestSheet({
             </div>
           </div>
         </div>
+
+        {selectedKey ? (
+          <label style={{ fontSize: 12.5, fontWeight: 600 }}>
+            API Key
+            <select
+              className='fc-input'
+              value={selectedKey.id}
+              disabled={busy}
+              onChange={e => setApiKeyId(e.currentTarget.value)}
+              style={{ marginTop: 6 }}
+            >
+              {keyState.keys.map(key => (
+                <option key={key.id} value={key.id}>{modelApiKeyLabel(key)}</option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <div className='fc-inner-block' style={{ fontSize: 12.5 }}>
+            {keyState.error || (keyState.ready ? '没有可用的 API Key，请先在「网关 Key」页创建并启用' : '正在读取 API Key…')}
+          </div>
+        )}
 
         {!imageUnavailable ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -300,7 +327,7 @@ export function ModelTestSheet({
         <button
           type='button'
           className='fc-btn is-primary'
-          disabled={busy || imageUnavailable || (isImageEdit && !refImages.length)}
+          disabled={busy || !selectedKey || imageUnavailable || (isImageEdit && !refImages.length)}
           onClick={handleRunTest}
         >
           <GlyphIcon name='bolt' size={16} />
