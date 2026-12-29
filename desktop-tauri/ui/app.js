@@ -453,6 +453,10 @@ function showPluginPage(key, { persist = true } = {}) {
   const page = pluginPages.get(key);
   const host = pluginPageHost();
   if (!page || !host) return;
+  const prevSection = document.querySelector('.page.active');
+  if (prevSection && prevSection.dataset.page !== '__plugin__') {
+    savePageSecondaryScroll(prevSection);
+  }
   currentPage = key;
   document.querySelectorAll('.page').forEach(section => {
     section.classList.toggle('active', section.dataset.page === '__plugin__');
@@ -572,6 +576,92 @@ function onPluginMessage(event) {
 }
 window.addEventListener('message', onPluginMessage);
 
+/**
+ * 二级菜单 / 侧边栏滚动位置记忆。
+ *
+ * 切换一级菜单时，非激活页面会切回 `.page { display: none; }`，浏览器内核
+ * 会自动把被隐藏子树内所有滚动容器的 scrollTop / scrollLeft 归零。
+ * 在离开页面前统一记下各二级菜单容器的位置，切回该页面后立即还原。
+ */
+const SECONDARY_NAV_SCROLL_SELECTOR = [
+  '.settings-nav',
+  '.rail-scroll',
+  '.routing-config-rail-list',
+  '.ck-provider-nav',
+  '.plugins-category-rail',
+  '.report-source-split-nav',
+  '.docs-navigation',
+  '.docs-sidebar',
+  '[data-slot="nav-list"]',
+  '[data-preserve-scroll]',
+].join(', ');
+const secondaryNavScrollStore = new WeakMap();
+const secondaryNavRestoreCancels = new WeakMap();
+
+function savePageSecondaryScroll(section) {
+  if (!section) return;
+  const cancelPending = secondaryNavRestoreCancels.get(section);
+  if (cancelPending) {
+    cancelPending();
+    secondaryNavRestoreCancels.delete(section);
+  }
+  section.querySelectorAll(SECONDARY_NAV_SCROLL_SELECTOR).forEach(el => {
+    // 跳过当前处于隐藏状态的容器（如窄屏切入详情态后隐藏的侧栏），避免用 0 覆盖有效记录
+    if (el.offsetWidth === 0 && el.offsetHeight === 0) return;
+    secondaryNavScrollStore.set(el, { top: el.scrollTop, left: el.scrollLeft });
+  });
+}
+
+function restorePageSecondaryScroll(section) {
+  if (!section) return;
+  const prevCancel = secondaryNavRestoreCancels.get(section);
+  if (prevCancel) prevCancel();
+  const targets = [];
+  section.querySelectorAll(SECONDARY_NAV_SCROLL_SELECTOR).forEach(el => {
+    const saved = secondaryNavScrollStore.get(el);
+    if (!saved) return;
+    targets.push({ el, saved });
+  });
+  if (!targets.length) return;
+
+  const apply = () => {
+    if (!section.classList.contains('active')) return;
+    for (const { el, saved } of targets) {
+      if (!el.isConnected || (el.offsetWidth === 0 && el.offsetHeight === 0)) continue;
+      if (el.scrollTop !== saved.top) el.scrollTop = saved.top;
+      if (el.scrollLeft !== saved.left) el.scrollLeft = saved.left;
+    }
+  };
+  apply();
+
+  let cancelled = false;
+  let rafId = 0;
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (rafId) cancelAnimationFrame(rafId);
+    for (const { el } of targets) {
+      el.removeEventListener('wheel', cancel);
+      el.removeEventListener('touchstart', cancel);
+      el.removeEventListener('pointerdown', cancel);
+    }
+    if (secondaryNavRestoreCancels.get(section) === cancel) {
+      secondaryNavRestoreCancels.delete(section);
+    }
+  };
+  for (const { el } of targets) {
+    el.addEventListener('wheel', cancel, { once: true, passive: true });
+    el.addEventListener('touchstart', cancel, { once: true, passive: true });
+    el.addEventListener('pointerdown', cancel, { once: true, passive: true });
+  }
+  secondaryNavRestoreCancels.set(section, cancel);
+  rafId = requestAnimationFrame(() => {
+    if (cancelled) return;
+    apply();
+    cancel();
+  });
+}
+
 function showPage(name, { persist = true, checkUpdate = false } = {}) {
   // 插件页走单独一条路：它不是 `<section class="page" data-page>` 里的内置页，
   // 而是一个 iframe（页面由插件包提供、网关托管，见 adoptPluginPages）。
@@ -587,12 +677,19 @@ function showPage(name, { persist = true, checkUpdate = false } = {}) {
     target = 'checkin';
   }
   const page = PAGES.includes(target) ? target : 'overview';
+  const prevSection = document.querySelector('.page.active');
+  if (prevSection && prevSection.dataset.page !== page && prevSection.dataset.page !== '__plugin__') {
+    savePageSecondaryScroll(prevSection);
+  }
   currentPage = page;
   // 离开插件页时把宿主容器清空：iframe 里的页面会一直跑着定时器，
   // 留着等于在后台持续打网关
   clearPluginPage();
+  let activeSection = null;
   document.querySelectorAll('.page').forEach(section => {
-    section.classList.toggle('active', section.dataset.page === page);
+    const isTarget = section.dataset.page === page;
+    section.classList.toggle('active', isTarget);
+    if (isTarget) activeSection = section;
   });
   markActiveNav();
   const crumb = $('crumb-page');
@@ -604,6 +701,7 @@ function showPage(name, { persist = true, checkUpdate = false } = {}) {
   // 被切到才创建（见 ui-islands/src/island-lazy.ts）。必须排在下面那些
   // `wbXxxPanel.load()` 之前 —— 先挂上，再让面板自己拉当前页的数据。
   window.dispatchEvent(new CustomEvent('wb:page', { detail: page }));
+  restorePageSecondaryScroll(activeSection);
   // 列的设置面板常驻 body（.panel 是 overflow:hidden，留在原处会被裁掉，
   // 见 table-col-settings.js），不随宿主页面的 display:none 一起消失 ——
   // 不收起的话，切页之后它会孤零零地浮在新页面上。它自己不认识「页面」，

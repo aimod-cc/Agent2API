@@ -107,7 +107,7 @@ function ComboboxContent({ className, sideOffset = 4, children, finalFocus, ...p
   return (
     <BaseCombobox.Portal>
       {/* 搜索框占用固定高度，菜单不能再受短弹窗正文的剩余高度限制。 */}
-      <BaseCombobox.Positioner sideOffset={sideOffset} align='start'
+      <BaseCombobox.Positioner sideOffset={sideOffset} align='start' collisionPadding={8}
         className='z-[35] data-anchor-hidden:invisible data-anchor-hidden:pointer-events-none'
         render={(positionerProps, state) => <ComboboxPositionerElement {...positionerProps}
           anchorHidden={state.anchorHidden} open={state.open} />}>
@@ -160,7 +160,7 @@ type ComboboxListProps = Omit<React.ComponentProps<typeof BaseCombobox.List>, 'c
 
 function ComboboxList({ className, ...props }: ComboboxListProps) {
   return <BaseCombobox.List data-slot='combobox-list'
-    className={cn('min-h-0 flex-1 overflow-y-auto overscroll-contain p-[5px]', className)} {...props} />
+    className={cn('min-h-0 flex-auto max-h-[min(240px,calc(var(--available-height)-38px))] overflow-y-auto overscroll-contain p-[5px]', className)} {...props} />
 }
 
 type ComboboxItemProps = Omit<React.ComponentProps<typeof BaseCombobox.Item>, 'className'> & {

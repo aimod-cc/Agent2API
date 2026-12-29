@@ -2,18 +2,27 @@ use serde_json::Value;
 
 use crate::server::core::protocol::native::WireProtocol;
 
-use super::{sanitize_string, Hits, RuleSet, SanitizeRole, TextScope};
+use super::{sanitize_string, Hits, RuleSet, SanitizeOptions, SanitizeRole, TextScope};
 
 pub fn sanitize_native_body(
     body: &Value,
     protocol: WireProtocol,
     rules: &RuleSet,
 ) -> Option<(Value, Vec<(String, usize)>)> {
+    sanitize_native_body_with_options(body, protocol, rules, SanitizeOptions::default())
+}
+
+pub fn sanitize_native_body_with_options(
+    body: &Value,
+    protocol: WireProtocol,
+    rules: &RuleSet,
+    options: SanitizeOptions,
+) -> Option<(Value, Vec<(String, usize)>)> {
     if rules.entries().iter().all(|rule| !rule.enabled) {
         return None;
     }
     if protocol == WireProtocol::Chat {
-        return super::sanitize_body(body, rules);
+        return super::sanitize_body_with_options(body, rules, options);
     }
     if protocol == WireProtocol::Gemini {
         let mut next = body.clone();
@@ -39,6 +48,11 @@ pub fn sanitize_native_body(
                 if let Some(parts) = item.get_mut("parts").and_then(Value::as_array_mut) {
                     changed |= sanitize_gemini_parts(parts, role, rules, &mut hits);
                 }
+            }
+        }
+        if options.tool_descriptions {
+            if let Some(tools) = next.get_mut("tools") {
+                changed |= sanitize_gemini_tools(tools, rules, &mut hits);
             }
         }
         return changed.then(|| (next, hits.into_sorted()));
@@ -107,7 +121,46 @@ pub fn sanitize_native_body(
             _ => {}
         }
     }
+    if options.tool_descriptions {
+        if let Some(tools) = next.get_mut("tools") {
+            changed |= sanitize_top_level_tools(tools, rules, &mut hits);
+        }
+    }
     changed.then(|| (next, hits.into_sorted()))
+}
+
+fn sanitize_top_level_tools(tools: &mut Value, rules: &RuleSet, hits: &mut Hits) -> bool {
+    let Some(list) = tools.as_array_mut() else {
+        return false;
+    };
+    let tool_scope = scope(None, false);
+    let mut changed = false;
+    for tool in list {
+        if let Some(Value::String(desc)) = tool.get_mut("description") {
+            changed |= sanitize_string(desc, rules, hits, tool_scope);
+        }
+    }
+    changed
+}
+
+fn sanitize_gemini_tools(tools: &mut Value, rules: &RuleSet, hits: &mut Hits) -> bool {
+    let Some(list) = tools.as_array_mut() else {
+        return false;
+    };
+    let tool_scope = scope(None, false);
+    let mut changed = false;
+    for tool in list {
+        for key in ["functionDeclarations", "function_declarations"] {
+            if let Some(declarations) = tool.get_mut(key).and_then(Value::as_array_mut) {
+                for decl in declarations {
+                    if let Some(Value::String(desc)) = decl.get_mut("description") {
+                        changed |= sanitize_string(desc, rules, hits, tool_scope);
+                    }
+                }
+            }
+        }
+    }
+    changed
 }
 
 fn scope(role: Option<SanitizeRole>, content: bool) -> TextScope {

@@ -428,4 +428,87 @@ describe('model-test background tasks (Plan A)', () => {
     })
     expect(getModelTestTasksSnapshot().tasks.length).toBe(0)
   })
+
+  it('renders live SSE reasoning and reply deltas incrementally before settling on done frame', async () => {
+    const encoder = new TextEncoder()
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null
+    const sseStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller
+      },
+    })
+    const fetchSpy = vi.fn(() => Promise.resolve(new Response(sseStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+    })))
+    vi.stubGlobal('fetch', fetchSpy)
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = {
+      platform: 'web',
+      testModel: vi.fn(),
+      terminateStatsRequest: vi.fn(() => Promise.resolve()),
+    }
+
+    const prevI18n = (window as unknown as { wbI18n?: unknown }).wbI18n
+    ;(window as unknown as { wbI18n?: unknown }).wbI18n = {
+      t: (key: string, params?: Record<string, string | number>) =>
+        key.replace(/\{(\w+)\}/g, (_, name: string) =>
+          params && name in params ? String(params[name]) : `{${name}}`,
+        ),
+    }
+
+    try {
+      hostEl = document.createElement('div')
+      document.body.appendChild(hostEl)
+      root = createRoot(hostEl)
+
+      act(() => {
+        root?.render(<SmokeHost />)
+      })
+
+      act(() => {
+        startSingleModelTest(makeSingleParams({ modelId: 'live-stream-model', stream: true }))
+      })
+
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      const [, init] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit]
+      expect(JSON.parse(String(init.body)).live_stream).toBe(true)
+
+      await act(async () => {
+        streamController?.enqueue(encoder.encode('data: {"type":"delta","reasoning":"先思考","ttfb_ms":42}\n\n'))
+        await new Promise(resolve => setTimeout(resolve, 20))
+      })
+      expect(document.body.textContent).toContain('流式接收中')
+      expect(document.body.textContent).toContain('先思考')
+      expect(document.body.textContent).toContain('正在思考，等待正文输出…')
+
+      await act(async () => {
+        streamController?.enqueue(encoder.encode('data: {"type":"delta","content":"你好世界"}\n\n'))
+        await new Promise(resolve => setTimeout(resolve, 70))
+      })
+      expect(document.body.textContent).toContain('你好世界')
+      expect(document.body.textContent).toContain('已收 7 字')
+
+      await act(async () => {
+        streamController?.enqueue(encoder.encode(
+          'data: {"type":"done","result":{"success":true,"status":200,"reply":"你好世界","reasoning":"先思考","ttfb_ms":42,"duration_ms":180}}\n\n',
+        ))
+        streamController?.close()
+        await new Promise(resolve => setTimeout(resolve, 20))
+      })
+      expect(document.body.textContent).not.toContain('流式接收中')
+      expect(document.body.textContent).toContain('你好世界')
+      expect(document.body.textContent).toContain('再测一次')
+    } finally {
+      if (prevI18n === undefined) {
+        delete (window as unknown as { wbI18n?: unknown }).wbI18n
+      } else {
+        ;(window as unknown as { wbI18n?: unknown }).wbI18n = prevI18n
+      }
+      vi.unstubAllGlobals()
+    }
+  })
 })

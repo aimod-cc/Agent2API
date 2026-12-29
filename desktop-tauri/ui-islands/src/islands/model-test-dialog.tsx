@@ -14,7 +14,7 @@ import {
   Input, Label, MultiSelect, SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   Switch, Textarea, Tooltip, TooltipContent, TooltipTrigger,
 } from '@ui'
-import { isRateLimited, positionMap } from './accounts-domain'
+import { isRateLimited } from './accounts-domain'
 import { POOL_VALUE_PREFIX, poolItemLabel, type PoolItem } from './accounts-shared'
 import * as customSource from './models-custom-source'
 import { levels as reasoningLevels } from './models-reasoning'
@@ -58,6 +58,7 @@ import {
   defaultTestReasoning,
   defaultTestTimeoutSecs,
   formatBuiltDate,
+  groupRankMap,
   highestReasoningLevel,
   imageCapabilitiesOf,
   matchesFingerprintRefModel,
@@ -162,7 +163,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
   )
 
   const usable = usableAccounts(provider)
-  const positions = positionMap(allAccounts())
+  const ranks = groupRankMap(provider)
 
   const [mode, setMode] = React.useState<ModelTestMode>(() =>
     !isNonChat && target.initialMode === 'fingerprint' ? 'fingerprint' : 'connectivity',
@@ -413,7 +414,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
       accounts: chosen.map(account => ({
         accountId: account.id,
         label: accountLabel(account),
-        position: positions.get(account.id)?.position || 0,
+        position: ranks.get(account.id) || 0,
       })),
     })
 
@@ -547,7 +548,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
 
   const accountOptions = usable.map(account => ({
     value: account.id,
-    label: `#${positions.get(account.id)?.position || 0} ${accountLabel(account)}`
+    label: `#${ranks.get(account.id) || 0} ${accountLabel(account)}`
       + (isRateLimited(account, target.id) ? t(' · 限额中') : ''),
   }))
 
@@ -875,7 +876,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                     <TooltipContent>
                       {mode === 'fingerprint'
                         ? t('单轮探针的超时上限（默认 360 秒，可设 10～600 秒），多轮检测按每轮单独计时。')
-                        : t('单次测试的超时上限（默认 180 秒，可设 10～600 秒）。')}
+                        : t('单次测试的超时上限（默认 360 秒，可设 10～600 秒）。')}
                     </TooltipContent>
                   </Tooltip>
                 </div>
@@ -915,7 +916,7 @@ export function ModelTestDialog({ target, onClose }: { target: ModelTestTarget; 
                   <Label htmlFor='model-test-timeout'>{t('超时时间（秒）')}</Label>
                   <Tooltip>
                     <TooltipTrigger render={<span className='tip-q' tabIndex={0} aria-label={t('超时时间的说明')} />}>?</TooltipTrigger>
-                    <TooltipContent>{t('单次测试的超时上限（默认 180 秒，可设 10～600 秒）。')}</TooltipContent>
+                    <TooltipContent>{t('单次测试的超时上限（默认 360 秒，可设 10～600 秒）。')}</TooltipContent>
                   </Tooltip>
                 </div>
                 <Input

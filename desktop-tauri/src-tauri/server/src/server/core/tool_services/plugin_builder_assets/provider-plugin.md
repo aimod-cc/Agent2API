@@ -94,7 +94,7 @@
 | `crypto.pow.v1` | After `3.7.5`: generic bounded PoW compute service (`crypto.pow.solve`) supporting `cap_sha256`, `sha256_prefix`, and `keccak256_match`/`deepseek_hash_v1` (max 4 concurrent, 60 s, 8,000,000 hashes, 2,000,000 difficulty) |
 | `login.webview-capture.v1` | After `3.7.5`: declarative desktop embedded WebView login capture via `wasm.json` `webview_capture` (no custom script; exact public HTTPS `target_origins` within `origins`, PSL-checked same-site `cookie_domains`, required cookies/localStorage keys all non-empty, `stable_ms` ≤ 10 s, optional `include_user_agent` and `allow_https_popups`; requires `login.forms.v1`) |
 | `desktop.credentials.declarative.v1` | After `3.7.5`: declarative read-only local desktop credential reader via `wasm.json` `desktop_credentials` (`json_file` with optional glob & dotted field projection, read-only `sqlite`, and `keyring`; symlink/sensitive-path blocked, optional `remote_snapshot: true`; requires `accounts.cas.v1` and `login.forms.v1`) |
-| `verification.claim.v1` / `verification.account.v1` | Interactive Aliyun V2/V3 CAPTCHA for check-in/claim flows (`claim.status`/`claim`/`checkin.claim`) and per-account/model-request CAPTCHA token pool (auto-wired into desktop, web, and mobile UIs) |
+| `verification.claim.v1` / `verification.account.v1` | After `3.7.8`: interactive check-in/claim CAPTCHA supporting all 10 built-in cross-platform engines (`aliyun` V2/V3, `tcaptcha`, `geetest4`, `alicom4`, `geetest`, `yidun`, `dingxiang`, `turnstile`, `recaptcha`, `hcaptcha`) with optional `skipModelRequest`, reusing `/api/plugin-captcha/frame/{engine}` and desktop/web/mobile dialogs; plus per-account/model-request CAPTCHA token pool (`verification.account.v1`) |
 | `resources.v1` / `resources.inbound-images.v1` / `resources.fetch-public.v1` | Handle large payloads & inbound chat images outside WASM linear memory (single message ≤ 128 MiB, per-call resource pool ≤ 128 MiB; open to all providers); fetch public image URLs without leaking account cookies or hitting private IPs |
 | `tasks.v1` / `desktop.launch.v1` | Register plugin-scoped scheduled background tasks; switch or launch local desktop/CLI credentials (`desktop_launch`) |
 | `runtime.platform.v1` / `runtime.install_root.v1` / `runtime.version.v1` / `request.context.v1` / `client_headers.v1` | Query host runtime metadata, per-request context, and safe client header metadata |
@@ -181,6 +181,18 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### After `3.7.8` — Multi-Engine Check-In / Claim CAPTCHA (`verification.claim.v1`)
+
+- **What changed**:
+  - Expanded `verification.claim.v1` lease validation (`request.config`) and completion proofs (`claim.verification.complete` `param`) from Aliyun V2/V3 only to all **10 built-in cross-platform CAPTCHA engines**: `aliyun`, `tcaptcha`, `geetest4`, `alicom4`, `geetest`, `yidun`, `dingxiang`, `turnstile`, `recaptcha`, and `hcaptcha`. No new `requires` flags were added.
+  - Common required binding fields stay `enabled: true`, `engine`, `provider`, `accountId`, and `configId`; `skipModelRequest` is now **optional** (still validated as boolean when present for existing `zcode`/`raccoon` plugins). Engine-specific fields match `login.captcha.*.v1` / `sms::Challenge` exactly (strict allowlist; unknown fields rejected).
+  - `claim.verification.complete` `param` format: `aliyun` keeps its opaque token string; the other 9 engines send a compact JSON string matching the login reply schema (e.g. `tcaptcha`: `{"ticket":"...","randstr":"..."}`; `geetest4`/`alicom4`: `{"lot_number":"...","captcha_output":"...","pass_token":"...","gen_time":"..."}`; `yidun`: `{"validate":"...","token"?: "..."}`; `dingxiang`/`turnstile`/`recaptcha`/`hcaptcha`: `{"token":"..."}`; `geetest`: 3-field object with `geetest_challenge` prefixed by `config.challenge`).
+  - Desktop, web, and mobile claim verification UIs now reuse the existing hosted isolated frames (`/api/plugin-captcha/frame/{engine}`) and `srcDoc` dialogs with shared busy-locking against scheduled-task CAPTCHAs, and automatically extend a short wake window after accepted non-Aliyun submissions to pick up dynamic re-challenges on fresh leases.
+- **Effective from**: First Agent2API host release after `3.7.8` (built-in Skill `1.0.17`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible with no rebuild or manifest changes required (existing Aliyun V2/V3 `zcode`/`raccoon` flows and legacy native tasks continue working unchanged).
+  - **Plugins using non-Aliyun engines in `verification.claim.v1` on older hosts (`<= 3.7.8`)**: Rejected by lease validation and client UI checks; declare `min_app_version` in `pack.json` and upgrade the Agent2API host first.
 
 ### After `3.7.7` — 7 New Built-In Cross-Platform CAPTCHA Engines (`tcaptcha`, `geetest4`, `yidun`, `dingxiang`, `turnstile`, `recaptcha`, `hcaptcha`)
 

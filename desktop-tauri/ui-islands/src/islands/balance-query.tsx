@@ -37,6 +37,7 @@ export type BalanceScheme =
   | 'new_api'
   | 'deepseek'
   | 'opencode'
+  | 'openrouter'
   | 'sensenova'
   | 'zhipu'
   | 'zhipu_coding'
@@ -119,6 +120,12 @@ export const BALANCE_SCHEME_SPECS: Record<BalanceScheme, BalanceSchemeSpec> = {
     label: 'OpenCode Go',
     endpoint: '{base}/v1/usage',
     note: t('用这条账号的 API Key 查询订阅用量，不需要额外配置；读数展开成 5 小时 / 每周 / 每月三个窗口。'),
+    fields: [],
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    endpoint: '{base}/credits',
+    note: t('用这条账号的 API Key 查询，不需要额外配置。'),
     fields: [],
   },
   sensenova: {

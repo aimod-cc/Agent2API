@@ -3,7 +3,12 @@
 
 mod rules;
 mod native;
-pub use native::sanitize_native_body;
+pub use native::{sanitize_native_body, sanitize_native_body_with_options};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SanitizeOptions {
+    pub tool_descriptions: bool,
+}
 
 pub use rules::{
     default_rules, MatchType, RuleSet, SanitizeRole, SanitizeRule, MAX_NAME_CHARS,
@@ -223,14 +228,65 @@ fn sanitize_messages(messages: &mut Value, rules: &RuleSet, hits: &mut Hits) -> 
     changed
 }
 
-pub fn sanitize_body(body: &Value, rules: &RuleSet) -> Option<(Value, Vec<(String, usize)>)> {
-    if rules.compiled().is_empty() || !body.get("messages").is_some_and(Value::is_array) {
+fn sanitize_chat_tools(tools: &mut Value, rules: &RuleSet, hits: &mut Hits) -> bool {
+    let Some(list) = tools.as_array_mut() else {
+        return false;
+    };
+    let tool_scope = TextScope {
+        role: None,
+        content: false,
+    };
+    let mut changed = false;
+    for tool in list {
+        if let Some(Value::String(desc)) = tool
+            .get_mut("function")
+            .and_then(|function| function.get_mut("description"))
+        {
+            changed |= sanitize_string(desc, rules, hits, tool_scope);
+        }
+        if tool.get("type").and_then(Value::as_str) == Some("custom") {
+            if let Some(Value::String(desc)) = tool
+                .get_mut("custom")
+                .and_then(|custom| custom.get_mut("description"))
+            {
+                changed |= sanitize_string(desc, rules, hits, tool_scope);
+            }
+        }
+    }
+    changed
+}
+
+pub fn sanitize_body_with_options(
+    body: &Value,
+    rules: &RuleSet,
+    options: SanitizeOptions,
+) -> Option<(Value, Vec<(String, usize)>)> {
+    if rules.compiled().is_empty() {
+        return None;
+    }
+    let has_messages = body.get("messages").is_some_and(Value::is_array);
+    let has_tools = options.tool_descriptions && body.get("tools").is_some_and(Value::is_array);
+    if !has_messages && !has_tools {
         return None;
     }
     let mut next = body.clone();
     let mut hits = Hits::default();
-    let changed = sanitize_messages(next.get_mut("messages")?, rules, &mut hits);
+    let mut changed = false;
+    if has_messages {
+        if let Some(messages) = next.get_mut("messages") {
+            changed |= sanitize_messages(messages, rules, &mut hits);
+        }
+    }
+    if has_tools {
+        if let Some(tools) = next.get_mut("tools") {
+            changed |= sanitize_chat_tools(tools, rules, &mut hits);
+        }
+    }
     changed.then(|| (next, hits.into_sorted()))
+}
+
+pub fn sanitize_body(body: &Value, rules: &RuleSet) -> Option<(Value, Vec<(String, usize)>)> {
+    sanitize_body_with_options(body, rules, SanitizeOptions::default())
 }
 
 #[cfg(test)]
@@ -503,5 +559,170 @@ mod tests {
             r#"{"command":"echo tail""#
         );
         assert_eq!(hits, vec![("cc_*=".to_string(), 1)]);
+    }
+
+    #[test]
+    fn sanitizes_top_level_tool_descriptions_only_with_all_role_rules_when_enabled() {
+        let rules = RuleSet::compile(vec![
+            SanitizeRule {
+                id: "brand-all-roles".into(),
+                name: "Brand".into(),
+                enabled: true,
+                match_type: MatchType::Literal,
+                pattern: "AcmeCLI".into(),
+                replacement: "Assistant".into(),
+                repeat: false,
+                roles: Vec::new(),
+            },
+            SanitizeRule {
+                id: "system-only".into(),
+                name: "System only".into(),
+                enabled: true,
+                match_type: MatchType::Literal,
+                pattern: "KeepInTool".into(),
+                replacement: "Removed".into(),
+                repeat: false,
+                roles: vec![SanitizeRole::System],
+            },
+        ])
+        .expect("rules must compile");
+
+        let chat = json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "AcmeCLI_tool",
+                        "description": "Provided by AcmeCLI. KeepInTool.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "AcmeCLI_arg": { "type": "string", "description": "Nested AcmeCLI desc" }
+                            }
+                        }
+                    }
+                },
+                {
+                    "type": "custom",
+                    "custom": {
+                        "name": "AcmeCLI_custom",
+                        "description": "Custom tool from AcmeCLI"
+                    }
+                }
+            ]
+        });
+        assert!(sanitize_body(&chat, &rules).is_none());
+        let (chat_next, chat_hits) = sanitize_body_with_options(
+            &chat,
+            &rules,
+            SanitizeOptions { tool_descriptions: true },
+        )
+        .expect("chat tool descriptions should be sanitized");
+        assert_eq!(chat_next["tools"][0]["function"]["name"], "AcmeCLI_tool");
+        assert_eq!(
+            chat_next["tools"][0]["function"]["description"],
+            "Provided by Assistant. KeepInTool."
+        );
+        assert_eq!(
+            chat_next["tools"][0]["function"]["parameters"]["properties"]["AcmeCLI_arg"]["description"],
+            "Nested AcmeCLI desc"
+        );
+        assert_eq!(chat_next["tools"][1]["custom"]["name"], "AcmeCLI_custom");
+        assert_eq!(
+            chat_next["tools"][1]["custom"]["description"],
+            "Custom tool from Assistant"
+        );
+        assert_eq!(chat_hits, vec![("AcmeCLI".to_string(), 2)]);
+
+        let anthropic = json!({
+            "tools": [{
+                "name": "AcmeCLI_read",
+                "description": "Read via AcmeCLI. KeepInTool.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": { "path": { "type": "string", "description": "Nested AcmeCLI" } }
+                }
+            }]
+        });
+        assert!(sanitize_native_body(&anthropic, WireProtocol::Anthropic, &rules).is_none());
+        let (ant_next, ant_hits) = sanitize_native_body_with_options(
+            &anthropic,
+            WireProtocol::Anthropic,
+            &rules,
+            SanitizeOptions { tool_descriptions: true },
+        )
+        .expect("anthropic tool description should be sanitized");
+        assert_eq!(ant_next["tools"][0]["name"], "AcmeCLI_read");
+        assert_eq!(ant_next["tools"][0]["description"], "Read via Assistant. KeepInTool.");
+        assert_eq!(
+            ant_next["tools"][0]["input_schema"]["properties"]["path"]["description"],
+            "Nested AcmeCLI"
+        );
+        assert_eq!(ant_hits, vec![("AcmeCLI".to_string(), 1)]);
+
+        let responses = json!({
+            "tools": [{
+                "type": "function",
+                "name": "AcmeCLI_exec",
+                "description": "Exec via AcmeCLI",
+                "parameters": { "type": "object" }
+            }]
+        });
+        let (resp_next, resp_hits) = sanitize_native_body_with_options(
+            &responses,
+            WireProtocol::Responses,
+            &rules,
+            SanitizeOptions { tool_descriptions: true },
+        )
+        .expect("responses tool description should be sanitized");
+        assert_eq!(resp_next["tools"][0]["name"], "AcmeCLI_exec");
+        assert_eq!(resp_next["tools"][0]["description"], "Exec via Assistant");
+        assert_eq!(resp_hits, vec![("AcmeCLI".to_string(), 1)]);
+
+        let gemini = json!({
+            "tools": [
+                {
+                    "functionDeclarations": [{
+                        "name": "AcmeCLI_camel",
+                        "description": "Camel AcmeCLI. KeepInTool.",
+                        "parameters": { "properties": { "x": { "description": "Nested AcmeCLI" } } }
+                    }]
+                },
+                {
+                    "function_declarations": [{
+                        "name": "AcmeCLI_snake",
+                        "description": "Snake AcmeCLI",
+                        "parametersJsonSchema": { "properties": { "y": { "description": "Nested AcmeCLI" } } }
+                    }]
+                }
+            ]
+        });
+        let (gem_next, gem_hits) = sanitize_native_body_with_options(
+            &gemini,
+            WireProtocol::Gemini,
+            &rules,
+            SanitizeOptions { tool_descriptions: true },
+        )
+        .expect("gemini tool descriptions should be sanitized");
+        assert_eq!(gem_next["tools"][0]["functionDeclarations"][0]["name"], "AcmeCLI_camel");
+        assert_eq!(
+            gem_next["tools"][0]["functionDeclarations"][0]["description"],
+            "Camel Assistant. KeepInTool."
+        );
+        assert_eq!(
+            gem_next["tools"][0]["functionDeclarations"][0]["parameters"]["properties"]["x"]["description"],
+            "Nested AcmeCLI"
+        );
+        assert_eq!(gem_next["tools"][1]["function_declarations"][0]["name"], "AcmeCLI_snake");
+        assert_eq!(
+            gem_next["tools"][1]["function_declarations"][0]["description"],
+            "Snake Assistant"
+        );
+        assert_eq!(
+            gem_next["tools"][1]["function_declarations"][0]["parametersJsonSchema"]["properties"]["y"]["description"],
+            "Nested AcmeCLI"
+        );
+        assert_eq!(gem_hits, vec![("AcmeCLI".to_string(), 2)]);
     }
 }

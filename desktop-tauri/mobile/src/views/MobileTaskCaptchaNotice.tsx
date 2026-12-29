@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isCaptchaBusy, setCaptchaBusy } from '../../../ui-shared/plugin-captcha-busy'
 import {
   buildAlicom4Page,
   buildGeetest4Page,
@@ -229,6 +230,7 @@ export function MobileTaskCaptchaNotice() {
   const [phase, setPhase] = useState<'preparing' | 'verifying' | 'submitting'>('preparing')
   const activeRef = useRef<MobileTaskCaptchaTask | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const ownerRef = useRef(Symbol('mobile-task-plugin-captcha'))
   const handledRef = useRef(new Map<string, number>())
   const pollingRef = useRef(false)
 
@@ -250,6 +252,7 @@ export function MobileTaskCaptchaNotice() {
       if (activeRef.current?.requestId === task.requestId) {
         activeRef.current = null
         setActive(null)
+        setCaptchaBusy(ownerRef.current, false)
       }
     }
   }, [])
@@ -322,20 +325,22 @@ export function MobileTaskCaptchaNotice() {
         return
       }
       pollingRef.current = true
+      const ready = !isCaptchaBusy()
       let nextDelay = 10_000
       try {
-        const res = await pollTaskCaptcha(CLIENT_ID, true)
+        const res = await pollTaskCaptcha(CLIENT_ID, ready)
         if (stopped) return
         if (typeof res?.pollIntervalMs === 'number' && Number.isFinite(res.pollIntervalMs)) {
           nextDelay = Math.min(30_000, Math.max(2_000, Math.round(res.pollIntervalMs)))
         }
         const task = res?.task
-        if (task && !activeRef.current) {
+        if (task && !activeRef.current && ready) {
           const now = Date.now()
           for (const [k, exp] of handledRef.current) if (exp <= now) handledRef.current.delete(k)
           if (!handledRef.current.has(task.requestId)) {
             handledRef.current.set(task.requestId, now + 180_000)
             activeRef.current = task
+            setCaptchaBusy(ownerRef.current, true)
             setActive(task)
             if (task.engine === 'aliyun') {
               void runAliyun(task)
@@ -364,6 +369,7 @@ export function MobileTaskCaptchaNotice() {
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisibility)
       abortRef.current?.abort()
+      setCaptchaBusy(ownerRef.current, false)
     }
   }, [runAliyun])
 

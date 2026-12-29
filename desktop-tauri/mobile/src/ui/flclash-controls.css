@@ -886,3 +886,120 @@
     transform: translateY(0);
   }
 }
+
+/* ─── 指纹检测进度与候选条 ───────────────────────────────── */
+
+.fc-fp-meter {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--fc-inset);
+  overflow: hidden;
+}
+
+.fc-fp-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--fc-primary);
+  transition: width 180ms ease;
+}
+
+.fc-fp-meter-fill.tone-success {
+  background: var(--fc-success);
+}
+
+.fc-fp-meter-fill.tone-warning {
+  background: var(--fc-warning);
+}
+
+.fc-fp-meter-fill.tone-danger {
+  background: var(--fc-danger);
+}
+
+.fc-fp-meter-fill.tone-primary {
+  background: var(--fc-primary);
+}
+
+.fc-fp-meter-fill.tone-muted {
+  background: var(--fc-text-tertiary);
+}
+
+.fc-fp-candidate {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--fc-block);
+  border: 1px solid var(--fc-divider);
+}
+
+.fc-fp-candidate.is-top-success {
+  background: var(--fc-success-soft);
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+.fc-fp-candidate.is-top-warning {
+  background: var(--fc-warning-soft);
+  border-color: rgba(217, 119, 6, 0.28);
+}
+
+.fc-fp-candidate.is-top-danger {
+  background: var(--fc-danger-soft);
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+.fc-fp-candidate.is-top-primary {
+  background: var(--fc-primary-soft);
+  border-color: rgba(37, 99, 235, 0.28);
+}
+
+.fc-fp-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+}
+
+.fc-fp-batch-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--fc-r-md);
+  background: var(--fc-card);
+  border: 1px solid var(--fc-divider);
+}
+
+.fc-fp-batch-row.is-selected {
+  border-color: var(--fc-primary);
+  background: var(--fc-card);
+}
+
+.fc-fp-checkbox {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid var(--fc-text-tertiary);
+  background: transparent;
+  color: var(--fc-on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.fc-fp-checkbox.is-checked {
+  background: var(--fc-primary);
+  border-color: var(--fc-primary);
+}
+
+.fc-fp-checkbox:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

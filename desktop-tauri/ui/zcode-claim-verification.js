@@ -115,21 +115,106 @@
 
   function canVerify() {
     if (Date.now() < pausedUntil) return false;
-    if (!window.wbAliyunCaptcha?.requestToken || window.wbAliyunCaptcha.isBusy()) return false;
+    const hasAliyun = typeof window.wbAliyunCaptcha?.requestToken === 'function';
+    const hasClaim = typeof window.wbClaimCaptcha?.solve === 'function';
+    if (!hasAliyun && !hasClaim) return false;
+    if (window.wbAliyunCaptcha?.isBusy?.() === true || window.wbClaimCaptcha?.isBusy?.() === true) return false;
     if (window.workbuddyDesktop?.platform === 'web' && document.visibilityState !== 'visible') return false;
     return !document.querySelector('[data-slot="dialog-content"][data-open], [data-slot="alert-dialog-content"][data-open], [data-slot="sheet-content"][data-open]');
   }
 
+  const ID_64_RE = /^[A-Za-z0-9_-]{1,64}$/;
+  const ID_128_RE = /^[A-Za-z0-9_-]{1,128}$/;
+  const ID_255_RE = /^[A-Za-z0-9_-]{1,255}$/;
+  const ID_256_RE = /^[A-Za-z0-9_-]{1,256}$/;
+  const compactText = (item, maxLen) => typeof item === 'string' && item.length > 0 && item.length <= maxLen && !/[\u0000-\u0020\u007f]/.test(item);
+  const COMMON_CLAIM_KEYS = new Set(['enabled', 'engine', 'provider', 'accountId', 'configId', 'skipModelRequest']);
+  const CLAIM_ENGINE_KEYS = {
+    aliyun: new Set(['prefix', 'sceneId', 'region', 'protocol']),
+    tcaptcha: new Set(['appId', 'aidEncrypted', 'region']),
+    geetest4: new Set(['captchaId', 'riskType']),
+    alicom4: new Set(['captchaId']),
+    geetest: new Set(['gt', 'challenge', 'success', 'new_captcha']),
+    yidun: new Set(['captchaId', 'mode']),
+    dingxiang: new Set(['appId', 'style']),
+    turnstile: new Set(['siteKey', 'action', 'cData']),
+    recaptcha: new Set(['siteKey', 'mirror', 'size']),
+    hcaptcha: new Set(['siteKey', 'size']),
+  };
+
+  function validateEngineConfig(engine, config) {
+    const allowed = CLAIM_ENGINE_KEYS[engine];
+    if (!allowed) return false;
+    for (const key of Object.keys(config)) {
+      if (!COMMON_CLAIM_KEYS.has(key) && !allowed.has(key)) return false;
+    }
+    if (Object.prototype.hasOwnProperty.call(config, 'skipModelRequest') && typeof config.skipModelRequest !== 'boolean') {
+      return false;
+    }
+    switch (engine) {
+      case 'aliyun':
+        return compactText(config.prefix, 256) && compactText(config.sceneId, 256) && compactText(config.region, 32)
+          && (!Object.prototype.hasOwnProperty.call(config, 'protocol') || config.protocol === 'v2' || config.protocol === 'v3');
+      case 'tcaptcha':
+        return typeof config.appId === 'string' && ID_64_RE.test(config.appId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'aidEncrypted') || compactText(config.aidEncrypted, 2048))
+          && (!Object.prototype.hasOwnProperty.call(config, 'region') || config.region === 'cn' || config.region === 'global');
+      case 'geetest4':
+        return typeof config.captchaId === 'string' && ID_128_RE.test(config.captchaId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'riskType')
+            || ['slide', 'word', 'icon', 'space', 'ai', 'match'].includes(config.riskType));
+      case 'alicom4':
+        return typeof config.captchaId === 'string' && ID_128_RE.test(config.captchaId);
+      case 'geetest':
+        return text(config.gt) && config.gt.length <= 128 && text(config.challenge) && config.challenge.length <= 256
+          && typeof config.success === 'boolean' && typeof config.new_captcha === 'boolean';
+      case 'yidun':
+        return typeof config.captchaId === 'string' && ID_128_RE.test(config.captchaId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'mode')
+            || ['popup', 'embed', 'float', 'bind'].includes(config.mode));
+      case 'dingxiang':
+        return typeof config.appId === 'string' && ID_128_RE.test(config.appId)
+          && (!Object.prototype.hasOwnProperty.call(config, 'style')
+            || ['popup', 'embed', 'inline', 'oneclick'].includes(config.style));
+      case 'turnstile':
+        return typeof config.siteKey === 'string' && ID_256_RE.test(config.siteKey)
+          && (!Object.prototype.hasOwnProperty.call(config, 'action') || (typeof config.action === 'string' && ID_64_RE.test(config.action)))
+          && (!Object.prototype.hasOwnProperty.call(config, 'cData') || (typeof config.cData === 'string' && ID_255_RE.test(config.cData)));
+      case 'recaptcha':
+        return typeof config.siteKey === 'string' && ID_256_RE.test(config.siteKey)
+          && (!Object.prototype.hasOwnProperty.call(config, 'mirror') || config.mirror === 'recaptcha.net' || config.mirror === 'google')
+          && (!Object.prototype.hasOwnProperty.call(config, 'size') || config.size === 'normal' || config.size === 'compact');
+      case 'hcaptcha':
+        return typeof config.siteKey === 'string' && ID_256_RE.test(config.siteKey)
+          && (!Object.prototype.hasOwnProperty.call(config, 'size') || config.size === 'normal' || config.size === 'compact');
+      default:
+        return false;
+    }
+  }
+
+  function sameClaimConfig(a, b) {
+    if (!a || !b || a.engine !== b.engine) return false;
+    const keysA = Object.keys(a).sort();
+    const keysB = Object.keys(b).sort();
+    if (keysA.length !== keysB.length) return false;
+    return keysA.every((key, idx) => key === keysB[idx] && a[key] === b[key]);
+  }
+
   function bindingOf(config, accountId, provider) {
-    if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true
-      || ![config.prefix, config.sceneId, config.region].every(text)) throw new Error('invalid_claim_config');
-    if (Object.prototype.hasOwnProperty.call(config, 'protocol') && config.protocol !== 'v2' && config.protocol !== 'v3') {
+    if (!config || typeof config !== 'object' || Array.isArray(config) || config.enabled !== true) {
       throw new Error('invalid_claim_config');
     }
-    if (!['engine', 'provider', 'accountId', 'configId'].some(key => Object.prototype.hasOwnProperty.call(config, key))) return null;
-    if (config.engine !== 'aliyun' || config.provider !== provider || config.accountId !== accountId || !text(config.configId)) {
+    if (!['engine', 'provider', 'accountId', 'configId'].some(key => Object.prototype.hasOwnProperty.call(config, key))) {
+      if (![config.prefix, config.sceneId, config.region].every(text)) throw new Error('invalid_claim_config');
+      if (Object.prototype.hasOwnProperty.call(config, 'protocol') && config.protocol !== 'v2' && config.protocol !== 'v3') {
+        throw new Error('invalid_claim_config');
+      }
+      return null;
+    }
+    if (!text(config.engine) || config.provider !== provider || config.accountId !== accountId || !text(config.configId)) {
       throw new Error('invalid_claim_binding');
     }
+    if (!validateEngineConfig(config.engine, config)) throw new Error('invalid_claim_config');
     return Object.freeze({ provider, accountId, configId: config.configId });
   }
 
@@ -312,7 +397,7 @@
             const next = taskOf(result.task, selected);
             if (next.task.requestId !== owned.task.requestId || next.task.planId !== owned.task.planId
               || next.binding?.configId !== owned.binding?.configId
-              || ['prefix', 'sceneId', 'region', 'protocol'].some(key => next.task.config[key] !== owned.task.config[key])) abort(owned, 'timeout');
+              || !sameClaimConfig(next.task.config, owned.task.config)) abort(owned, 'timeout');
             else {
               owned.deadline = Math.min(owned.deadline, startedAt + next.task.remainingMs - 750);
               if (performance.now() >= owned.deadline) abort(owned, 'timeout');
@@ -409,7 +494,26 @@
           || ['prefix', 'sceneId', 'region'].some(key => official[key] !== task.config[key])) throw new Error('legacy_claim_changed');
         flow.validated = true;
       }
-      if (flow.task.config.protocol === 'v2' && typeof window.wbAliyunCaptcha?.solve === 'function') {
+      if (flow.task.config.engine && flow.task.config.engine !== 'aliyun') {
+        if (typeof window.wbClaimCaptcha?.solve !== 'function') throw new Error('captcha_unavailable');
+        const token = await abortable(window.wbClaimCaptcha.solve({
+          requestId: flow.task.requestId,
+          provider: flow.task.provider,
+          providerLabel,
+          accountName: info.accountName,
+          planName: flow.task.planName,
+          config: flow.task.config,
+        }, controller.signal, { onPhase: phase }), controller.signal);
+        const accepted = await submitVerifiedParam(token?.param);
+        if (accepted && current(flow)) {
+          // 非阿里云提交后延展短唤醒窗口，确保上游拒绝并重发新租约挑战时能及时衔接。
+          wakeUntil = Math.max(wakeUntil, Date.now() + 15000);
+          const targetKey = accountKey({ provider: flow.task.provider, id: flow.task.accountId });
+          if (!wakeQueue.some(item => accountKey(item) === targetKey)) {
+            wakeQueue.push({ provider: flow.task.provider, id: flow.task.accountId });
+          }
+        }
+      } else if (flow.task.config.protocol === 'v2' && typeof window.wbAliyunCaptcha?.solve === 'function') {
         await abortable(window.wbAliyunCaptcha.solve(flow.task.config, async param => {
           const accepted = await submitVerifiedParam(param);
           if (!accepted) return { captchaResult: true, bizResult: true };
@@ -442,7 +546,7 @@
               let nextCandidate = null;
               try { nextCandidate = taskOf(nextPoll.task, currentAcc); } catch { continue; }
               if (nextCandidate.task.planId !== flow.task.planId
-                || ['prefix', 'sceneId', 'region', 'protocol'].some(key => nextCandidate.task.config[key] !== flow.task.config[key])) {
+                || !sameClaimConfig(nextCandidate.task.config, flow.task.config)) {
                 continue;
               }
               const nextRem = Math.min(50000, nextCandidate.task.remainingMs) - (performance.now() - pollStarted);
@@ -465,6 +569,7 @@
           return { captchaResult: true, bizResult: true };
         }, controller.signal, { protocol: 'v2', onPhase: phase }), controller.signal);
       } else {
+        if (typeof window.wbAliyunCaptcha?.requestToken !== 'function') throw new Error('captcha_unavailable');
         const token = await abortable(window.wbAliyunCaptcha.requestToken(task.config, controller.signal, { onPhase: phase }), controller.signal);
         await submitVerifiedParam(token?.param);
       }

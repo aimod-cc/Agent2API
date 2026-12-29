@@ -8,6 +8,8 @@ import {
   highestReasoningLevel,
   matchesFingerprintRefModel,
 } from './model-test-dialog'
+import { providerAccountOrder } from './model-test-shared'
+import type { AccountRecord, AccountSorting } from './accounts-shared'
 import type { ManageModel } from './models-custom-source'
 
 function makeModel(patch: Partial<ManageModel> = {}): ManageModel {
@@ -28,10 +30,10 @@ describe('model-test-dialog defaults', () => {
     expect(DEFAULT_FINGERPRINT_PROBE_ROUNDS).toBe('3')
   })
 
-  it('defaults fingerprint timeout to 360s while keeping connectivity timeout at 180s', () => {
-    expect(DEFAULT_TIMEOUT_SECS).toBe(180)
+  it('defaults both connectivity and fingerprint timeout to 360s', () => {
+    expect(DEFAULT_TIMEOUT_SECS).toBe(360)
     expect(DEFAULT_FINGERPRINT_TIMEOUT_SECS).toBe(360)
-    expect(defaultTestTimeoutSecs('connectivity')).toBe(180)
+    expect(defaultTestTimeoutSecs('connectivity')).toBe(360)
     expect(defaultTestTimeoutSecs('fingerprint')).toBe(360)
   })
 
@@ -112,5 +114,83 @@ describe('matchesFingerprintRefModel fuzzy matching', () => {
     expect(matchesFingerprintRefModel(claudeSonnet, 'opus')).toBe(false)
     expect(matchesFingerprintRefModel(claudeSonnet, 'claude 3.5')).toBe(false)
     expect(matchesFingerprintRefModel(gpt5Mini, 'gpt-4')).toBe(false)
+  })
+})
+
+describe('providerAccountOrder 组内实际序号口径', () => {
+  const mkAccount = (id: string, provider: string, priority: number, enabled = true, extra: Partial<AccountRecord> = {}): AccountRecord => ({
+    id,
+    provider,
+    priority,
+    enabled,
+    available: enabled,
+    name: id,
+    ...extra,
+  })
+
+  it('多提供商场景下目标提供商从 #1 起算，而不是跨组全局累加序号', () => {
+    const accounts: AccountRecord[] = [
+      ...Array.from({ length: 10 }, (_, idx) => mkAccount(`other-${idx + 1}`, 'workbuddy', idx + 1)),
+      mkAccount('rac-1', 'raccoon', 11),
+      mkAccount('rac-2', 'raccoon', 12),
+      mkAccount('rac-3', 'raccoon', 13),
+    ]
+    const order = providerAccountOrder(accounts, 'raccoon')
+    expect(order.members.map(item => item.id)).toEqual(['rac-1', 'rac-2', 'rac-3'])
+    expect(order.ranks.get('rac-1')).toBe(1)
+    expect(order.ranks.get('rac-2')).toBe(2)
+    expect(order.ranks.get('rac-3')).toBe(3)
+  })
+
+  it('遵循服务端 sorting.accountOrder，并在含禁用账号时保留真实占位序号', () => {
+    const accounts: AccountRecord[] = [
+      mkAccount('other-1', 'workbuddy', 1),
+      mkAccount('rac-a', 'raccoon', 2, true),
+      mkAccount('rac-b', 'raccoon', 3, false),
+      mkAccount('rac-c', 'raccoon', 4, true),
+    ]
+    const sorting: AccountSorting = {
+      updatedAt: 0,
+      providerOrder: ['workbuddy', 'raccoon'],
+      accountOrder: {
+        workbuddy: ['other-1'],
+        raccoon: ['rac-c', 'rac-b', 'rac-a'],
+      },
+      rules: {},
+      configured: {},
+      creditExpiresAt: {},
+    }
+    const order = providerAccountOrder(accounts, 'raccoon', sorting)
+    expect(order.members.map(item => item.id)).toEqual(['rac-c', 'rac-b', 'rac-a'])
+    expect(order.ranks.get('rac-c')).toBe(1)
+    expect(order.ranks.get('rac-b')).toBe(2)
+    expect(order.ranks.get('rac-a')).toBe(3)
+
+    const usable = order.members.filter(item => item.available !== false && item.enabled !== false)
+    expect(usable.map(item => [item.id, order.ranks.get(item.id)])).toEqual([
+      ['rac-c', 1],
+      ['rac-a', 3],
+    ])
+  })
+
+  it('无 sorting 时回落到分组排序规则与手动顺位', () => {
+    const accounts: AccountRecord[] = [
+      mkAccount('rac-old', 'raccoon', 1, true, { addedAt: 100 }),
+      mkAccount('rac-new', 'raccoon', 2, true, { addedAt: 200 }),
+    ]
+    const byAddedDesc = providerAccountOrder(
+      accounts,
+      'raccoon',
+      null,
+      () => [{ key: 'added', on: true, dir: 'new' }],
+    )
+    expect(byAddedDesc.members.map(item => item.id)).toEqual(['rac-new', 'rac-old'])
+    expect(byAddedDesc.ranks.get('rac-new')).toBe(1)
+    expect(byAddedDesc.ranks.get('rac-old')).toBe(2)
+
+    const byManual = providerAccountOrder(accounts, 'raccoon', null, () => [])
+    expect(byManual.members.map(item => item.id)).toEqual(['rac-old', 'rac-new'])
+    expect(byManual.ranks.get('rac-old')).toBe(1)
+    expect(byManual.ranks.get('rac-new')).toBe(2)
   })
 })

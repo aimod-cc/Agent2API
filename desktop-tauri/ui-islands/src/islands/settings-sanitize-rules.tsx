@@ -76,7 +76,7 @@ export function SanitizeRuleEditor({ rule, isNew, limits, roleScopeEditable, onA
               options={SANITIZE_ROLES.map(role => ({ value: role, label: role }))}
               onValueChange={roles => update({ roles: SANITIZE_ROLES.filter(role => roles.includes(role)) })}
               placeholder={t('指定角色')} className='w-full' /> : null}
-            <div className='hint'>{t('全部角色沿用原有行为，包含思考内容和工具参数；指定角色时只改消息正文，未选角色及思考内容、工具参数保持原样。')}</div>
+            <div className='hint'>{t('全部角色沿用原有行为，包含思考内容、工具参数与工具描述（开启清洗工具描述时）；指定角色时只改消息正文，其余内容保持原样。')}</div>
           </div> : null}
           <div className='flex flex-col gap-1.5'>
             <Label htmlFor='sanitize-rule-pattern'>{t('匹配内容')}</Label>

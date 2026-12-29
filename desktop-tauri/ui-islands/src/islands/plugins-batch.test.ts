@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { resolveScriptPluginIconSrc } from '../../../ui-shared/provider-icons'
 import {
   applicablePluginItems,
   collectorBatchItems,
@@ -286,5 +287,25 @@ describe('prepareAndConfirmThirdPartyUpdate', () => {
         identityT,
       ),
     ).rejects.toBeInstanceOf(PluginOperationUnconfirmed)
+  })
+})
+
+describe('resolveScriptPluginIconSrc', () => {
+  const resolvePath = (path: string) => `http://127.0.0.1:3065${path}`
+  const cachedPath = `/plugins/script-icons/${'a'.repeat(64)}.png`
+
+  it('prefers cached gateway icon and falls back to builtin provider icons', () => {
+    expect(resolveScriptPluginIconSrc(cachedPath, ['zcode-plugin'], resolvePath))
+      .toBe(`http://127.0.0.1:3065${cachedPath}`)
+    expect(resolveScriptPluginIconSrc('', ['minimax-code', 'minimax-code-global'], resolvePath))
+      .toBe('assets/providers/minimax-code.svg')
+    expect(resolveScriptPluginIconSrc(null, [{ id: 'zcode-plugin' }], resolvePath))
+      .toBe('assets/providers/zcode.png')
+    expect(resolveScriptPluginIconSrc(undefined, ['trae-cn', 'trae-global'], resolvePath))
+      .toBe('assets/providers/trae.png')
+    expect(resolveScriptPluginIconSrc('', [{ id: 'workbuddy-ai' }], resolvePath))
+      .toBe('assets/providers/workbuddy.png')
+    expect(resolveScriptPluginIconSrc('', [{ id: 'unknown-provider-xyz' }], resolvePath))
+      .toBeUndefined()
   })
 })

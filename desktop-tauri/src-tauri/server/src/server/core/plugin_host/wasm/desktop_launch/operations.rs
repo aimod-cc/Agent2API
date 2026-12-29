@@ -205,7 +205,7 @@ pub async fn prepare(manager: Caller, store: AccountStore, db: Db, selection: Pr
         None
     };
     if mode != LaunchMode::RestartOnly {
-        let check = binding.invoke(Call::new(&binding, manager.clone(), None, None), declaration::CHECK).await?;
+        let check = binding.invoke(Call::new_check(&binding, manager.clone()), declaration::CHECK).await?;
         binding.current()?;
         if check.as_object().is_none_or(|fields| fields.len() != 2) || !check["available"].is_boolean()
             || check["reason"].as_str().is_none_or(|reason| reason.len() > 2048) { return Err("插件返回的本机启动资格格式无效".into()); }

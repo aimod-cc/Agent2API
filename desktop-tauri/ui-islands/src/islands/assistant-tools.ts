@@ -42,6 +42,8 @@ import {
   type AssistantModelView, type ModelProviderRow,
 } from '../../../ui-shared/assistant-read-models'
 import { CAPABILITY_KEYS } from '../../../ui-shared/model-capability'
+import { createAssistantPricingTools, assistantPricingMeta } from './assistant-pricing-tools'
+import type { ModelPricingSettings } from './model-pricing'
 
 export type { ModelOption } from './assistant-models'
 
@@ -93,6 +95,8 @@ type Bridge = {
   ) => Promise<unknown>
   removeModelMapping?: (alias: string, target: string, provider: string) => Promise<unknown>
   setModelCapabilities?: (provider: string, id: string, capabilities: Record<string, unknown>) => Promise<unknown>
+  getModelPricing?: () => Promise<ModelPricingSettings>
+  saveModelPricing?: (payload: Record<string, unknown>) => Promise<ModelPricingSettings>
   testModel?: (payload: Record<string, unknown>, apiKey: string) => Promise<unknown>
   terminateStatsRequest?: (id: string) => Promise<unknown>
   getAllBalances?: (id?: string) => Promise<unknown>
@@ -638,6 +642,21 @@ const importAccount = createAccountImportTool({
 }, t)
 const ACCOUNT_IMPORT_META = accountImportMeta(t)
 
+const ASSISTANT_PRICING_TOOLS = createAssistantPricingTools({
+  getPricing: async () => {
+    const read = bridge().getModelPricing
+    if (read) return await read()
+    return await callJson<ModelPricingSettings>('GET', '/api/model-pricing')
+  },
+  savePricing: async payload => {
+    const write = bridge().saveModelPricing
+    if (write) return await write(payload)
+    return await callJson<ModelPricingSettings>('PUT', '/api/model-pricing', payload)
+  },
+  readModels,
+  refreshApp,
+}, t)
+
 /** 全部工具（顺序 = 设置页清单顺序：只读在前，改动在后，高危最后） */
 export const ASSISTANT_TOOLS: AssistantTool[] = [
   ...ASSISTANT_READ_TOOLS,
@@ -647,6 +666,7 @@ export const ASSISTANT_TOOLS: AssistantTool[] = [
   setModelEnabled,
   setModelMapping,
   setModelCapability,
+  ...ASSISTANT_PRICING_TOOLS,
   testModel,
   ...ASSISTANT_IMAGE_TOOLS,
   ...ASSISTANT_ACCOUNT_TOOLS,
@@ -676,6 +696,7 @@ export const TOOL_META: Array<{ id: string; label: string; desc: string; tag?: '
   { id: 'set_model_enabled', label: t('启用 / 禁用模型'), desc: t('开关模型的对外可用性，不改其它属性。') },
   { id: 'set_model_mapping', label: t('设置模型映射 ID'), desc: t('新增 / 删除 / 启停映射名，支持批量加前缀、关闭默认映射与同名合并到多家。') },
   { id: 'set_model_capability', label: t('修改模型能力'), desc: t('改上下文窗口 / 最大输出 Token / 工具调用等能力位。') },
+  ...assistantPricingMeta(t),
   { id: 'test_model', label: t('发起模型测试'), desc: t('对指定模型发一次真实请求，回报连通性与耗时。'), tag: 'cost' },
   { id: 'set_provider_order', label: t('调整提供商顺位'), desc: t('改某一家的整组顺位（先试哪一家）。') },
   { id: 'set_account_order', label: t('调整账号优先级'), desc: t('改账号在全局队列里的名次，决定主备与切换顺序。') },

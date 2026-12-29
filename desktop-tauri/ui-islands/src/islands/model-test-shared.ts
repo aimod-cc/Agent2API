@@ -1,9 +1,12 @@
 import type { ManageModel } from './models-custom-source'
 import { POSITIVE_REASONING_LEVELS, modelReasoning } from './models-reasoning'
 import {
-  DEFAULT_PROVIDER_ID, byPriorityOrder, displayNameOf, providerFeatures,
+  accountGroups, displayNameOf, providerFeatures,
+  type GroupSortRule, type UsageLookup,
 } from './accounts-domain'
-import type { AccountRecord, PoolItem } from './accounts-shared'
+import type { AccountRecord, AccountSorting, PoolItem } from './accounts-shared'
+import { getStore as getAccountsStore, groupSortRules } from './accounts-store'
+import { usageEntryOf } from './accounts-usage-cache'
 import type { TestModelResponse } from './model-test-result'
 import type { ModelFingerprintSlot } from './model-fingerprint-result'
 import type {
@@ -53,7 +56,7 @@ export type ModelTestWindowBridge = {
     analyzeFingerprint?(payload: { outputs: Array<{ text: string; expected_count: number }>; reference_model?: string | null }): Promise<{ analysis?: FingerprintAnalysis; status?: FingerprintBankStatus } | null | undefined>
   }
   wbApp?: {
-    getState?: () => { accounts?: { accounts?: AccountRecord[] } } | null | undefined
+    getState?: () => { accounts?: { accounts?: AccountRecord[]; sorting?: AccountSorting | null } } | null | undefined
     showPage?: (page: string, options?: { persist?: boolean; checkUpdate?: boolean }) => void
     toast?: (message: string, kind?: string) => void
   }
@@ -72,7 +75,7 @@ export function modelTestBridge(): ModelTestWindowBridge {
 export const DEFAULT_PROMPT = '你好'
 export const DEFAULT_TTS_PROMPT = '你好，这是一次语音合成连通性测试。'
 export const MAX_PROMPT_CHARS = 4000
-export const DEFAULT_TIMEOUT_SECS = 180
+export const DEFAULT_TIMEOUT_SECS = 360
 export const DEFAULT_FINGERPRINT_TIMEOUT_SECS = 360
 export const MIN_TIMEOUT_SECS = 10
 export const MAX_TIMEOUT_SECS = 600
@@ -180,11 +183,35 @@ export function allAccounts(): AccountRecord[] {
   return modelTestBridge().wbApp?.getState?.()?.accounts?.accounts || []
 }
 
+function accountSorting(): AccountSorting | null | undefined {
+  return getAccountsStore().sorting || modelTestBridge().wbApp?.getState?.()?.accounts?.sorting || null
+}
+
+/** 计算指定提供商组内的真实顺序与 1-based 序号（含禁用账号占位，与账号列表一致）。 */
+export function providerAccountOrder(
+  accounts: AccountRecord[],
+  provider: string,
+  sorting?: AccountSorting | null,
+  sortOf?: ((provider: string) => GroupSortRule[] | null | undefined) | null,
+  usageOf?: UsageLookup,
+): { members: AccountRecord[]; ranks: Map<string, number> } {
+  const group = accountGroups(accounts, null, usageOf, undefined, sortOf, sorting)
+    .find(item => item.provider === provider)
+  if (!group) return { members: [], ranks: new Map() }
+  return {
+    members: group.members,
+    ranks: new Map(group.members.map((account, index) => [account.id, index + 1])),
+  }
+}
+
+export function groupRankMap(provider: string): Map<string, number> {
+  return providerAccountOrder(allAccounts(), provider, accountSorting(), groupSortRules, usageEntryOf).ranks
+}
+
 export function usableAccounts(provider: string): AccountRecord[] {
-  return allAccounts()
-    .filter(account => (account.provider || DEFAULT_PROVIDER_ID) === provider
-      && account.available !== false && account.enabled !== false)
-    .sort(byPriorityOrder)
+  return providerAccountOrder(allAccounts(), provider, accountSorting(), groupSortRules, usageEntryOf)
+    .members
+    .filter(account => account.available !== false && account.enabled !== false)
 }
 
 export function accountLabel(account: AccountRecord): string {

@@ -25,6 +25,7 @@ import {
   setNetworkHandlers,
   syncNetworkTarget,
 } from './network'
+import { resetMobileFingerprintStore } from './model-fingerprint'
 import {
   configurePageCacheBridge,
   markMobilePageCacheStale,
@@ -66,7 +67,8 @@ export type SheetState =
   | { kind: 'servers' }
   | { kind: 'add-account'; defaultProvider?: string }
   | { kind: 'account-detail'; account: Account; initialQuotaTab?: 'windows' | 'models' }
-  | { kind: 'model-test'; model: ManageModel }
+  | { kind: 'model-test'; model: ManageModel; initialMode?: 'connectivity' | 'fingerprint' }
+  | { kind: 'model-batch-fingerprint'; models: ManageModel[] }
   | { kind: 'model-mappings' }
   | { kind: 'key-editor'; item?: GatewayKey }
   | { kind: 'requests' }
@@ -323,6 +325,7 @@ export const store = {
     setActiveServer(id)
     keysMutationSeq += 1
     resetMobilePageCache()
+    resetMobileFingerprintStore()
     syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
     patchState({
       server: activeServer(),
@@ -351,6 +354,7 @@ export const store = {
     if (targetChanged) {
       keysMutationSeq += 1
       resetMobilePageCache()
+      resetMobileFingerprintStore()
     }
     patchState({
       server: nextServer,
@@ -380,6 +384,7 @@ export const store = {
     removeServer(id)
     keysMutationSeq += 1
     resetMobilePageCache()
+    resetMobileFingerprintStore()
     syncNetworkTarget(serverIdentity(), Boolean(activeServer()?.base))
     patchState({
       server: activeServer(),
@@ -400,6 +405,7 @@ export const store = {
     storeApiKey('')
     keysMutationSeq += 1
     resetMobilePageCache()
+    resetMobileFingerprintStore()
     patchState({
       authLost: 'login',
       session: null,

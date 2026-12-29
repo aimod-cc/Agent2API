@@ -9,6 +9,14 @@ import {
 } from '../core/api'
 import { copyText, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
+import {
+  fingerprintVerdictMeta,
+  isFingerprintStale,
+  isNonChatModel,
+  loadPersistedFingerprints,
+  useFingerprintBankBuiltAt,
+  useLastFingerprint,
+} from '../core/model-fingerprint'
 import { formatUnitPrice, isExplicitFreePrice, pricingSourceLabel, usePricingDisplay } from '../core/pricing'
 import {
   getCachedModels,
@@ -76,6 +84,39 @@ function buildCustomManageModels(providers: CustomProviderRecord[]): ManageModel
   return result
 }
 
+function ModelFingerprintBadge({
+  model,
+  onOpen,
+}: {
+  model: ManageModel
+  onOpen: () => void
+}) {
+  const modelId = model.id || model.name || ''
+  const provider = model.provider || ''
+  const badge = useLastFingerprint(provider, modelId)
+  const bankBuiltAt = useFingerprintBankBuiltAt()
+  if (!badge) return null
+  const meta = fingerprintVerdictMeta(badge.verdict)
+  const stale = isFingerprintStale(badge, bankBuiltAt)
+  const prob = typeof badge.probability === 'number' ? ` ${Math.round(badge.probability * 100)}%` : ''
+  return (
+    <button
+      type='button'
+      className='fc-fp-chip-btn'
+      title={
+        stale
+          ? t('指纹参考库已更新，当前仍保留旧标记，可按需重新探测以刷新。')
+          : (badge.summary || meta.label)
+      }
+      onClick={onOpen}
+    >
+      <TonalChip tone={meta.tone}>
+        {meta.label}{prob}{stale ? ' *' : ''}
+      </TonalChip>
+    </button>
+  )
+}
+
 export function ModelsView({ active = true }: { active?: boolean }) {
   const { server, refreshSeq, navTabs } = useStore()
   const pricing = usePricingDisplay()
@@ -116,6 +157,7 @@ export function ModelsView({ active = true }: { active?: boolean }) {
     setLoading(true)
     try {
       const bundle = await loadCachedModels({ force })
+      void loadPersistedFingerprints(force)
       if (serverIdentity() !== id) return
       setManage(bundle.manage)
       setCustomProviders(bundle.customProviders)
@@ -277,26 +319,49 @@ export function ModelsView({ active = true }: { active?: boolean }) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 8,
           padding: '0 4px',
           fontSize: 12.5,
           color: 'var(--fc-text-secondary)',
         }}
       >
         <span>{t('共 {n} 个模型', { n: filteredModels.length })}</span>
-        <button
-          type='button'
-          style={{
-            border: 'none',
-            background: 'transparent',
-            color: 'var(--fc-primary)',
-            fontWeight: 600,
-            cursor: 'pointer',
-            padding: 0,
-          }}
-          onClick={() => store.openSheet({ kind: 'model-mappings' })}
-        >
-          {t('别名映射 ({n})', { n: manage?.mappings?.length || 0 })} →
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          {filteredModels.some(m => !isNonChatModel(m)) ? (
+            <button
+              type='button'
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--fc-primary)',
+                fontWeight: 600,
+                cursor: 'pointer',
+                padding: 0,
+              }}
+              onClick={() => store.openSheet({ kind: 'model-batch-fingerprint', models: filteredModels })}
+            >
+              <GlyphIcon name='fingerprint' size={14} />
+              <span>{t('批量指纹')}</span>
+            </button>
+          ) : null}
+          <button
+            type='button'
+            style={{
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--fc-primary)',
+              fontWeight: 600,
+              cursor: 'pointer',
+              padding: 0,
+            }}
+            onClick={() => store.openSheet({ kind: 'model-mappings' })}
+          >
+            {t('别名映射 ({n})', { n: manage?.mappings?.length || 0 })} →
+          </button>
+        </div>
       </div>
     </>
   )
@@ -418,8 +483,14 @@ export function ModelsView({ active = true }: { active?: boolean }) {
                   {m.supports_decisions || m.kind === 'decision' ? <TonalChip tone='primary'>{t('决策')}</TonalChip> : null}
                   {m.kind === 'speech' ? <TonalChip tone='primary'>{t('语音')}</TonalChip> : null}
                   {m.kind === 'transcription' ? <TonalChip tone='primary'>{t('转写')}</TonalChip> : null}
+                  {!isNonChatModel(m) ? (
+                    <ModelFingerprintBadge
+                      model={m}
+                      onOpen={() => store.openSheet({ kind: 'model-test', model: m, initialMode: 'fingerprint' })}
+                    />
+                  ) : null}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <button
                     type='button'
                     className='fc-btn is-sm is-pill'
@@ -431,10 +502,20 @@ export function ModelsView({ active = true }: { active?: boolean }) {
                     <GlyphIcon name='copy' size={13} />
                     <span>{t('复制')}</span>
                   </button>
+                  {!isNonChatModel(m) ? (
+                    <button
+                      type='button'
+                      className='fc-btn is-sm is-pill'
+                      onClick={() => store.openSheet({ kind: 'model-test', model: m, initialMode: 'fingerprint' })}
+                    >
+                      <GlyphIcon name='fingerprint' size={13} />
+                      <span>{t('指纹')}</span>
+                    </button>
+                  ) : null}
                   <button
                     type='button'
                     className='fc-btn is-tonal is-sm is-pill'
-                    onClick={() => store.openSheet({ kind: 'model-test', model: m })}
+                    onClick={() => store.openSheet({ kind: 'model-test', model: m, initialMode: 'connectivity' })}
                   >
                     <GlyphIcon name='bolt' size={13} />
                     <span>{t('测试')}</span>

@@ -117,7 +117,8 @@ pub use runtime::RuntimeConfig;
 pub use sanitize_config::{
     default_sanitize_providers, remove_plugin_sanitize_overrides, set_sanitize_settings,
     PluginSanitizeOverride, SanitizePatch, SanitizeSettings, KEY_SANITIZE_PLUGIN_OVERRIDES,
-    KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
+    KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, KEY_SANITIZE_TOOL_DESCRIPTIONS,
+    MAX_SANITIZE_PROVIDERS,
 };
 pub use routing_groups::{MemberAccountScope, RoutingGroup, RoutingMember};
 pub use routing_profiles::{

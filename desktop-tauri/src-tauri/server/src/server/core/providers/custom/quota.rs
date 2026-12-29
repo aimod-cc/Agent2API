@@ -117,6 +117,34 @@ pub(super) fn sources(provider: &str, scheme: Scheme, report: &Value) -> Vec<Val
                 sources.push(source);
             }
         }
+        Scheme::Openrouter => {
+            let unit = {
+                let raw = text(report, "unit").trim();
+                if raw.is_empty() { "USD" } else { raw }
+            };
+            if let Some(credits) = report.get("creditsQuota").filter(|value| value.is_object()) {
+                sources.push(json!({
+                    "id": "credits",
+                    "provider": provider,
+                    "label": "账户余额",
+                    "unit": unit,
+                    "remaining": number_of(credits.get("remaining")),
+                    "total": number_of(credits.get("total")),
+                    "used": number_of(credits.get("used")),
+                }));
+            }
+            if let Some(key_quota) = report.get("keyQuota").filter(|value| value.is_object()) {
+                sources.push(json!({
+                    "id": "key_limit",
+                    "provider": provider,
+                    "label": "密钥限额",
+                    "unit": unit,
+                    "remaining": number_of(key_quota.get("remaining")),
+                    "total": number_of(key_quota.get("total")),
+                    "used": number_of(key_quota.get("used")),
+                }));
+            }
+        }
         _ => {}
     }
     sources

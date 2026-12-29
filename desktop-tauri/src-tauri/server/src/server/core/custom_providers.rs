@@ -328,6 +328,9 @@ pub const BALANCE_SCHEME_ZHIPU_ZAI: &str = "zhipu_zai";
 /// 智谱国际站（z.ai）**Coding 套餐**（`api.z.ai/api/anthropic` 或 `/api/coding/...`）：
 /// 走 `api.z.ai/api/monitor/usage/quota/limit`，直接用账号自己的 API Key 查询套餐余量。
 pub const BALANCE_SCHEME_ZHIPU_ZAI_CODING: &str = "zhipu_zai_coding";
+/// OpenRouter（`openrouter.ai/api/v1`）：直接用账号自己的 API Key 打 `{base}/credits`
+/// 查询账户总充值与总消耗（美元），并兼容 `/key` 单密钥限额补充与受限 Key 回退。
+pub const BALANCE_SCHEME_OPENROUTER: &str = "openrouter";
 
 /// 全部合法方案（校验与读侧归一共用；顺序不影响行为）
 pub const BALANCE_SCHEMES: &[&str] = &[
@@ -340,6 +343,7 @@ pub const BALANCE_SCHEMES: &[&str] = &[
     BALANCE_SCHEME_ZHIPU_CODING,
     BALANCE_SCHEME_ZHIPU_ZAI,
     BALANCE_SCHEME_ZHIPU_ZAI_CODING,
+    BALANCE_SCHEME_OPENROUTER,
 ];
 
 /// 拉取上游模型清单的总超时（毫秒）。清单接口是一次性的管理动作，
@@ -592,6 +596,9 @@ fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
     }
     if matches("sensenova.cn") {
         return Some(BALANCE_SCHEME_SENSENOVA);
+    }
+    if matches("openrouter.ai") {
+        return Some(BALANCE_SCHEME_OPENROUTER);
     }
     None
 }

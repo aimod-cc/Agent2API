@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 
 use crate::server::config::{
     self, PluginSanitizeOverride, SanitizePatch, KEY_SANITIZE_FINGERPRINTS,
-    KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, MAX_SANITIZE_PROVIDERS,
+    KEY_SANITIZE_PROVIDERS, KEY_SANITIZE_RULES, KEY_SANITIZE_TOOL_DESCRIPTIONS,
+    MAX_SANITIZE_PROVIDERS,
 };
 use crate::server::core::{custom_providers, plugin_host, providers, sanitize};
 
@@ -68,6 +69,7 @@ fn parse_patch(payload: &Value) -> Result<SanitizePatch, String> {
     let object = payload.as_object().ok_or("请求体必须是 JSON 对象")?;
     if ![
         KEY_SANITIZE_FINGERPRINTS,
+        KEY_SANITIZE_TOOL_DESCRIPTIONS,
         KEY_SANITIZE_RULES,
         KEY_SANITIZE_PROVIDERS,
         KEY_PLUGIN_RULE_UPDATES,
@@ -83,6 +85,14 @@ fn parse_patch(payload: &Value) -> Result<SanitizePatch, String> {
             value
                 .as_bool()
                 .ok_or_else(|| format!("{KEY_SANITIZE_FINGERPRINTS} 必须是 true 或 false"))
+        })
+        .transpose()?;
+    let tool_descriptions = object
+        .get(KEY_SANITIZE_TOOL_DESCRIPTIONS)
+        .map(|value| {
+            value
+                .as_bool()
+                .ok_or_else(|| format!("{KEY_SANITIZE_TOOL_DESCRIPTIONS} 必须是 true 或 false"))
         })
         .transpose()?;
     let rules = match object.get(KEY_SANITIZE_RULES) {
@@ -105,6 +115,7 @@ fn parse_patch(payload: &Value) -> Result<SanitizePatch, String> {
     };
     Ok(SanitizePatch {
         enabled,
+        tool_descriptions,
         rules,
         providers: selected,
         plugin_overrides,
@@ -273,6 +284,7 @@ fn sanitize_json() -> Value {
         .collect();
     json!({
         KEY_SANITIZE_FINGERPRINTS: settings.enabled,
+        KEY_SANITIZE_TOOL_DESCRIPTIONS: settings.tool_descriptions,
         KEY_SANITIZE_RULES: settings.rules.entries(),
         KEY_SANITIZE_PROVIDERS: settings.providers,
         "defaultProviders": config::default_sanitize_providers(),
@@ -291,4 +303,20 @@ fn sanitize_json() -> Value {
             "maxPluginReplacementChars": sanitize::MAX_PLUGIN_REPLACEMENT_CHARS,
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_patch_accepts_bool_tool_descriptions_and_rejects_invalid_types() {
+        let on = parse_patch(&json!({ KEY_SANITIZE_TOOL_DESCRIPTIONS: true })).expect("bool true");
+        assert_eq!(on.tool_descriptions, Some(true));
+        let off = parse_patch(&json!({ KEY_SANITIZE_TOOL_DESCRIPTIONS: false })).expect("bool false");
+        assert_eq!(off.tool_descriptions, Some(false));
+        assert!(parse_patch(&json!({ KEY_SANITIZE_TOOL_DESCRIPTIONS: "yes" })).is_err());
+        assert!(parse_patch(&json!({ KEY_SANITIZE_TOOL_DESCRIPTIONS: 1 })).is_err());
+        assert!(parse_patch(&json!({ KEY_SANITIZE_TOOL_DESCRIPTIONS: Value::Null })).is_err());
+    }
 }

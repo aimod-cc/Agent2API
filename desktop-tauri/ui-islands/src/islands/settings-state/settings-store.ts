@@ -86,7 +86,10 @@ export function endBusy(): void {
  * 刻意**不写** localStorage：update-panel 的「去更新」深链会调它切到「更新」，
  * 那不该改用户手点的默认分类（写偏好的是 selectCategory）。
  */
-export function showCategory(category?: string | null): void {
+export function showCategory(
+  category?: string | null,
+  options?: { resetScroll?: boolean },
+): void {
   if (category === 'retry') {
     const app = (window as unknown as { wbApp?: { showPage(page: string): void } }).wbApp
     app?.showPage('routing')
@@ -101,12 +104,18 @@ export function showCategory(category?: string | null): void {
   const target = CATEGORIES.some(item => item.id === normalized)
     ? String(normalized)
     : CATEGORIES[0].id
-  publish({ category: target, scrollReset: snapshot.scrollReset + 1 })
+  const changed = target !== snapshot.category
+  const shouldResetScroll = options?.resetScroll === true || changed
+  if (!changed && !shouldResetScroll) return
+  publish({
+    category: target,
+    scrollReset: shouldResetScroll ? snapshot.scrollReset + 1 : snapshot.scrollReset,
+  })
 }
 
 /** 导航项点击：切换并记住偏好 */
 export function selectCategory(category: string): void {
-  showCategory(category)
+  showCategory(category, { resetScroll: true })
   try { localStorage.setItem(SETTINGS_CAT_KEY, category) } catch { /* 存储不可用只影响下次启动 */ }
 }
 
@@ -114,7 +123,7 @@ export function selectCategory(category: string): void {
 export function restoreCategory(): void {
   let saved: string | null = null
   try { saved = localStorage.getItem(SETTINGS_CAT_KEY) } catch { saved = null }
-  showCategory(saved === 'retry' ? 'general' : saved)
+  showCategory(saved === 'retry' ? 'general' : saved, { resetScroll: false })
 }
 
 /**

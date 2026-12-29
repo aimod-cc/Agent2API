@@ -10,6 +10,7 @@ use super::{update, RuntimeConfig, KEY_SANITIZE_FINGERPRINTS};
 
 pub const KEY_SANITIZE_RULES: &str = "sanitizeFingerprintRules";
 pub const KEY_SANITIZE_PROVIDERS: &str = "sanitizeFingerprintProviders";
+pub const KEY_SANITIZE_TOOL_DESCRIPTIONS: &str = "sanitizeToolDescriptions";
 pub const KEY_SANITIZE_PLUGIN_OVERRIDES: &str = "sanitizePluginOverrides";
 pub const MAX_SANITIZE_PROVIDERS: usize = 200;
 pub const DEFAULT_SANITIZE_PROVIDERS: &[&str] = &["workbuddy", "workbuddy-intl"];
@@ -49,6 +50,7 @@ pub fn default_sanitize_providers() -> Vec<String> {
 #[derive(Clone, Debug)]
 pub struct SanitizeSettings {
     pub enabled: bool,
+    pub tool_descriptions: bool,
     pub rules: Arc<RuleSet>,
     /// 默认仅应用 WorkBuddy 国内版与国际版；空列表表示用户显式指定的全部提供商（包含之后新增的插件与自定义提供商）。
     pub providers: Vec<String>,
@@ -61,6 +63,7 @@ impl Default for SanitizeSettings {
     fn default() -> Self {
         Self {
             enabled: true,
+            tool_descriptions: false,
             rules: sanitize::default_rules(),
             providers: default_sanitize_providers(),
             custom_rules: false,
@@ -70,6 +73,12 @@ impl Default for SanitizeSettings {
 }
 
 impl SanitizeSettings {
+    pub fn options(&self) -> sanitize::SanitizeOptions {
+        sanitize::SanitizeOptions {
+            tool_descriptions: self.tool_descriptions,
+        }
+    }
+
     pub fn applies_to(&self, provider_id: &str) -> bool {
         self.enabled
             && (self.providers.is_empty()
@@ -165,6 +174,7 @@ impl SanitizeSettings {
 #[derive(Default)]
 pub struct SanitizePatch {
     pub enabled: Option<bool>,
+    pub tool_descriptions: Option<bool>,
     /// None = 不改，Some(None) = 恢复内置规则，Some(Some(...)) = 自定义词表。
     pub rules: Option<Option<Arc<RuleSet>>>,
     /// None = 不改，Some(None) = 恢复默认提供商范围，Some(Some(...)) = 显式指定范围（含空数组全部）。
@@ -208,6 +218,10 @@ pub(super) fn from_raw(raw: &Map<String, Value>) -> SanitizeSettings {
             .get(KEY_SANITIZE_FINGERPRINTS)
             .and_then(Value::as_bool)
             .unwrap_or(true),
+        tool_descriptions: raw
+            .get(KEY_SANITIZE_TOOL_DESCRIPTIONS)
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         rules: parsed.map(Arc::new).unwrap_or_else(sanitize::default_rules),
         providers,
         custom_rules,
@@ -228,6 +242,13 @@ pub fn set_sanitize_settings(patch: SanitizePatch) -> bool {
                 .raw
                 .insert(KEY_SANITIZE_FINGERPRINTS.to_string(), Value::Bool(enabled));
             config.sanitize.enabled = enabled;
+        }
+        if let Some(tool_descriptions) = patch.tool_descriptions {
+            config.raw.insert(
+                KEY_SANITIZE_TOOL_DESCRIPTIONS.to_string(),
+                Value::Bool(tool_descriptions),
+            );
+            config.sanitize.tool_descriptions = tool_descriptions;
         }
         if let Some(rules) = patch.rules {
             match rules {
@@ -471,5 +492,24 @@ mod tests {
         assert!(disabled
             .effective_plugin_rules("my-demo", &declared_v2, &default_compiled)
             .is_none());
+    }
+
+    #[test]
+    fn tool_descriptions_defaults_false_and_falls_back_on_non_bool() {
+        assert!(!SanitizeSettings::default().tool_descriptions);
+        assert!(!from_raw(&Map::new()).tool_descriptions);
+        assert!(!from_raw(&Map::new()).options().tool_descriptions);
+
+        let mut raw = Map::new();
+        raw.insert(KEY_SANITIZE_TOOL_DESCRIPTIONS.to_string(), json!(true));
+        let enabled = from_raw(&raw);
+        assert!(enabled.tool_descriptions);
+        assert!(enabled.options().tool_descriptions);
+
+        for invalid in [Value::Null, json!("true"), json!(1)] {
+            let mut bad_raw = Map::new();
+            bad_raw.insert(KEY_SANITIZE_TOOL_DESCRIPTIONS.to_string(), invalid);
+            assert!(!from_raw(&bad_raw).tool_descriptions);
+        }
     }
 }

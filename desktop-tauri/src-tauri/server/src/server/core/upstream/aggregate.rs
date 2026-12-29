@@ -31,6 +31,13 @@ use super::cancellation;
 use super::sse::{is_newline_keepalive, FramePolicy, ModelRewrite};
 use super::usage::RequestTelemetry;
 
+/// 流式聚合期间发出的单个增量片段（用于模型测试实时显示）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamDeltaEvent {
+    pub content: String,
+    pub reasoning: String,
+}
+
 /// 聚合后的完整响应 + 调试用的 chunk 计数
 pub struct AggregatedCompletion {
     pub body: Value,
@@ -88,6 +95,16 @@ pub async fn aggregate_frame_stream(
     telemetry: Arc<RequestTelemetry>,
     policy: FramePolicy,
 ) -> Result<AggregatedCompletion, GatewayError> {
+    aggregate_frame_stream_with_delta(stream, telemetry, policy, None).await
+}
+
+/// 与 [`aggregate_frame_stream`] 共用同一套聚合规则，并在消费每帧时可选发出正文 / 思考增量。
+pub async fn aggregate_frame_stream_with_delta(
+    stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+    telemetry: Arc<RequestTelemetry>,
+    policy: FramePolicy,
+    on_delta: Option<tokio::sync::mpsc::UnboundedSender<StreamDeltaEvent>>,
+) -> Result<AggregatedCompletion, GatewayError> {
     // 非流式响应总超时（设置页「请求超时」第四项）：**一次性计时、不重置**
     // —— 与流式的空闲超时是两种语义（那是「两次数据之间」，这里读完整份
     // 响应体的总预算，对应 OmniProxy 的 readBodyWithStallGuard）。
@@ -98,7 +115,7 @@ pub async fn aggregate_frame_stream(
     );
     let result = match tokio::time::timeout(
         budget,
-        aggregate_frame_stream_inner(stream, telemetry.clone(), policy),
+        aggregate_frame_stream_inner(stream, telemetry.clone(), policy, on_delta),
     )
     .await
     {
@@ -119,6 +136,7 @@ async fn aggregate_frame_stream_inner(
     stream: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
     telemetry: Arc<RequestTelemetry>,
     policy: FramePolicy,
+    on_delta: Option<tokio::sync::mpsc::UnboundedSender<StreamDeltaEvent>>,
 ) -> Result<AggregatedCompletion, GatewayError> {
     // ── 手动终止的旁路流（与 `ForwardStream::from_translated` 同一手法）──
     // 聚合是 `while let Some(item) = stream.next().await` 的拉取循环：没有
@@ -138,6 +156,7 @@ async fn aggregate_frame_stream_inner(
         native_tools: super::native_tools::Repair::new(&policy.native_tools),
         rewrite: policy.rewrite,
         strip_newline_chunks: policy.strip_newline_chunks,
+        on_delta,
         ..Default::default()
     };
     // 首响采集：聚合路径不走 RecordingStream（客户端要的是完整 JSON，
@@ -218,6 +237,7 @@ struct CompletionAccumulator {
     /// 判据与理由见 `sse::is_newline_keepalive`）。false = 与接入前逐字一致。
     strip_newline_chunks: bool,
     native_tools: super::native_tools::Repair,
+    on_delta: Option<tokio::sync::mpsc::UnboundedSender<StreamDeltaEvent>>,
 }
 
 impl CompletionAccumulator {
@@ -295,14 +315,17 @@ impl CompletionAccumulator {
                 self.role = role.to_string();
             }
         }
+        let mut delta_content = String::new();
+        let mut delta_reasoning = String::new();
         if let Some(content) = delta.get("content").and_then(Value::as_str) {
             // 保活换行分片：只跳过**正文拼接**，不提前 return —— 同一帧的
             // id / model / created / role / usage 照常记账（流式分支也是这个
             // 次序：先旁路提取与记元数据，再决定丢这一帧）。两条路径口径一致，
             // 「同一个请求要不要流式」才不会出现两种正文。
             let keepalive = self.strip_newline_chunks && is_newline_keepalive(chunk);
-            if !keepalive {
+            if !keepalive && !content.is_empty() {
                 self.content.push_str(content);
+                delta_content.push_str(content);
             }
         }
         // 思考增量挂在哪个字段上，上游并不统一：`reasoning_content`（多数
@@ -314,7 +337,18 @@ impl CompletionAccumulator {
         // 两个字段都累加、不互斥：与 cline-proxy 逐字同口径。
         for key in ["reasoning_content", "reasoning"] {
             if let Some(reasoning) = delta.get(key).and_then(Value::as_str) {
-                self.reasoning.push_str(reasoning);
+                if !reasoning.is_empty() {
+                    self.reasoning.push_str(reasoning);
+                    delta_reasoning.push_str(reasoning);
+                }
+            }
+        }
+        if let Some(tx) = &self.on_delta {
+            if !delta_content.is_empty() || !delta_reasoning.is_empty() {
+                let _ = tx.send(StreamDeltaEvent {
+                    content: delta_content,
+                    reasoning: delta_reasoning,
+                });
             }
         }
         if let Some(encrypted) = delta.get(crate::server::core::protocol::FIELD_ENCRYPTED_CONTENT)
@@ -646,5 +680,57 @@ mod tests {
             }
             Ok(_) => panic!("单行超过上限的流不能被聚合成成功的补全"),
         }
+    }
+
+    #[tokio::test]
+    async fn aggregate_frame_stream_with_delta_emits_content_and_reasoning_in_order() {
+        let sse = concat!(
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"想一\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"想\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"你\"}}]}\n\n",
+            "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let make_stream = || {
+            futures::stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from_static(sse.as_bytes()))])
+        };
+        let with_delta = aggregate_frame_stream_with_delta(
+            Box::pin(make_stream()),
+            Arc::new(RequestTelemetry::new()),
+            FramePolicy::default(),
+            Some(tx),
+        )
+        .await
+        .expect("带增量回调的聚合应成功");
+        let plain = aggregate_frame_stream(
+            Box::pin(make_stream()),
+            Arc::new(RequestTelemetry::new()),
+            FramePolicy::default(),
+        )
+        .await
+        .expect("普通聚合应成功");
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        assert_eq!(
+            events,
+            vec![
+                StreamDeltaEvent { content: String::new(), reasoning: "想一".to_string() },
+                StreamDeltaEvent { content: String::new(), reasoning: "想".to_string() },
+                StreamDeltaEvent { content: "你".to_string(), reasoning: String::new() },
+                StreamDeltaEvent { content: "好".to_string(), reasoning: String::new() },
+            ]
+        );
+        assert_eq!(
+            with_delta.body.pointer("/choices/0/message/content"),
+            plain.body.pointer("/choices/0/message/content")
+        );
+        assert_eq!(
+            with_delta.body.pointer("/choices/0/message/reasoning_content"),
+            plain.body.pointer("/choices/0/message/reasoning_content")
+        );
     }
 }

@@ -1,6 +1,7 @@
 import { t } from '../i18n'
 import { errorMessage, toast } from './models-panel-state'
 import { modelTestOk as isOk, type ModelTestSlot } from './model-test-result'
+import { canUseLiveModelTestStream, runLiveModelTestStream } from './model-test-stream'
 import {
   beginConnectivityTest,
   cancelConnectivityRun,
@@ -18,6 +19,9 @@ import {
   resetAbortedFpMap,
 } from './models/models-batch-test-helpers'
 import {
+  accountLabel,
+  allAccounts,
+  groupRankMap,
   modelTestBridge,
   newTestId,
   pickSummaryForTable,
@@ -40,6 +44,8 @@ import {
 } from './model-test-tasks-store'
 
 export { startBatchModelTest } from './models-batch-test-runner'
+
+const liveStreamControllers = new Map<string, AbortController>()
 
 export type StartTaskResult =
   | { ok: true; taskId: string }
@@ -328,13 +334,24 @@ async function runSingleConnectivitySlot(
     test_id: slot.testId,
   }
 
+  let settled = false
+  let flushTimer: number | null = null
+  const clearFlushTimer = () => {
+    if (flushTimer !== null) {
+      window.clearTimeout(flushTimer)
+      flushTimer = null
+    }
+  }
+
   const settle = (patch: Partial<ModelTestSlot>): void => {
+    settled = true
+    clearFlushTimer()
     if (!isSingleRunActive(taskId, runSeq)) return
     const nextTask = updateModelTestTask<SingleModelTestTask>(taskId, prev => {
       if (prev.runSeq !== runSeq) return prev
       return {
         ...prev,
-        slots: prev.slots.map(item => (item.testId === slot.testId ? { ...item, ...patch } : item)),
+        slots: prev.slots.map(item => (item.testId === slot.testId ? { ...item, ...patch, streaming: undefined } : item)),
       }
     })
     if (!nextTask) return
@@ -349,6 +366,71 @@ async function runSingleConnectivitySlot(
     } else {
       finalizeSingleTaskIfDone(taskId, runSeq)
     }
+  }
+
+  const useLiveStream = !params.isNonChat && params.stream && canUseLiveModelTestStream()
+  if (useLiveStream) {
+    const controller = new AbortController()
+    liveStreamControllers.set(slot.testId, controller)
+    let liveReply = ''
+    let liveReasoning = ''
+    let liveTtfbMs: number | null = null
+    let emittedFirst = false
+
+    const flushStreaming = () => {
+      flushTimer = null
+      if (settled || !isSingleRunActive(taskId, runSeq)) return
+      updateModelTestTask<SingleModelTestTask>(taskId, prev => {
+        if (prev.runSeq !== runSeq) return prev
+        return {
+          ...prev,
+          slots: prev.slots.map(item => (
+            item.testId === slot.testId && item.state === 'running'
+              ? {
+                ...item,
+                streaming: {
+                  reply: liveReply,
+                  reasoning: liveReasoning,
+                  ttfbMs: liveTtfbMs,
+                },
+              }
+              : item
+          )),
+        }
+      })
+    }
+
+    try {
+      const result = await runLiveModelTestStream(body, params.apiKey, {
+        signal: controller.signal,
+        onDelta: delta => {
+          if (delta.content) liveReply += delta.content
+          if (delta.reasoning) liveReasoning += delta.reasoning
+          if (liveTtfbMs === null && typeof delta.ttfbMs === 'number') {
+            liveTtfbMs = delta.ttfbMs
+          }
+          if (!emittedFirst) {
+            emittedFirst = true
+            flushStreaming()
+          } else if (flushTimer === null) {
+            flushTimer = window.setTimeout(flushStreaming, 40)
+          }
+        },
+      })
+      if (controller.signal.aborted && !result) return
+      if (!result) {
+        settle({ state: 'done', transport: t('桥接调用返回空（本机网关没有响应这次测试）') })
+        return
+      }
+      settle({ state: 'done', result })
+    } catch (error) {
+      if (controller.signal.aborted) return
+      settle({ state: 'done', transport: errorMessage(error) })
+    } finally {
+      clearFlushTimer()
+      liveStreamControllers.delete(slot.testId)
+    }
+    return
   }
 
   try {
@@ -610,8 +692,25 @@ export function rerunSingleModelTest(taskId: string): StartTaskResult {
       reason: t('最多同时运行 {n} 个单模型测试，请等待完成或在顶栏中止部分任务', { n: MAX_CONCURRENT_SINGLE_TASKS }),
     }
   }
+  const ranks = groupRankMap(current.provider)
+  const latestAccounts = new Map(allAccounts().map(account => [account.id, account]))
+  const nextParams: SingleModelTestParams = {
+    ...current.params,
+    accounts: current.params.accounts.map(account => {
+      const latest = latestAccounts.get(account.accountId)
+      return {
+        ...account,
+        label: latest ? accountLabel(latest) : account.label,
+        position: ranks.get(account.accountId) ?? account.position,
+      }
+    }),
+  }
   const nextSeq = current.runSeq + 1
-  launchSingleRun(taskId, current.params, nextSeq, Date.now())
+  updateModelTestTask<SingleModelTestTask>(taskId, prev => ({
+    ...prev,
+    params: nextParams,
+  }))
+  launchSingleRun(taskId, nextParams, nextSeq, Date.now())
   return { ok: true, taskId }
 }
 
@@ -746,6 +845,11 @@ export function abortModelTestTask(
       cancelConnectivityRun(task.connRunToken)
     }
     for (const slot of inflightConn) {
+      const controller = liveStreamControllers.get(slot.testId)
+      if (controller) {
+        liveStreamControllers.delete(slot.testId)
+        controller.abort()
+      }
       void modelTestBridge().workbuddyDesktop?.terminateStatsRequest?.(slot.testId)?.catch(() => {})
     }
     for (const slot of inflightFp) {

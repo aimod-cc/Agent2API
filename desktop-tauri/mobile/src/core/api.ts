@@ -898,6 +898,10 @@ export type ModelTestResponse = {
   duration_ms?: number
   firstByteMs?: number
   firstResponseMs?: number
+  ttfb_ms?: number | null
+  prompt_tokens?: number
+  completion_tokens?: number
+  total_tokens?: number
   accountId?: string
   account_id?: string
   accountName?: string
@@ -919,8 +923,13 @@ export function testModelOnline(
     model: string
     account_id?: string
     prompt?: string
+    system_prompt?: string
+    reasoning?: string
+    stream?: boolean
     size?: string
     images?: string[]
+    timeout_secs?: number
+    test_id?: string
     protocol?:
       | 'chat_completions'
       | 'responses'
@@ -935,9 +944,16 @@ export function testModelOnline(
       | 'tts'
       | 'transcription'
   },
-  signal?: AbortSignal,
+  options?: AbortSignal | { signal?: AbortSignal; apiKey?: string },
 ): Promise<ModelTestResponse> {
-  return apiCall<ModelTestResponse>('/api/models/test', { method: 'POST', body: payload, signal })
+  const signal = options instanceof AbortSignal ? options : options?.signal
+  const apiKey = options instanceof AbortSignal ? undefined : options?.apiKey
+  return apiCall<ModelTestResponse>('/api/models/test', {
+    method: 'POST',
+    body: payload,
+    signal,
+    ...(apiKey !== undefined ? { apiKey } : {}),
+  })
 }
 
 /* ─── 路由与候选队列 ─────────────────────────────────────── */

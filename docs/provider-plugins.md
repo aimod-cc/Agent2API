@@ -124,7 +124,7 @@ my-provider-plugin/
 | `crypto.pow.v1` | 通用受控 PoW 计算服务（`crypto.pow.solve`，3.7.5 之后新增）：支持 `cap_sha256`、`sha256_prefix`、`keccak256_match`/`deepseek_hash_v1`（最大并发 4、60 秒、8,000,000 次哈希、难度上限 2,000,000） | — |
 | `login.webview-capture.v1` | 声明式桌面端内置浏览器抓登录（`wasm.json` `webview_capture`，3.7.5 之后新增）：禁止自定义脚本，仅声明 `target_origins`（须属 `origins`）、PSL 同站 `cookie_domains`、Cookie/localStorage 白名单与必填完成条件、`stable_ms`（≤ 10 秒） | `login.forms.v1` |
 | `desktop.credentials.declarative.v1` | 声明式本机客户端只读凭据源（`wasm.json` `desktop_credentials`，3.7.5 之后新增）：支持 `json_file`（可选前后缀筛选与点路径投影）、只读 `sqlite` 与 `keyring`，强制拦截敏感目录/符号链接，支持 `remote_snapshot: true` | `accounts.cas.v1`、`login.forms.v1` |
-| `verification.claim.v1` / `verification.account.v1` | 签到/领取流程交互式阿里云人机验证（V2/V3）；账号/模型请求人机验证令牌池（自动接入三端插件设置与账号设置） | `verification.account.v1` 建议配合 `accounts.cas.v1` |
+| `verification.claim.v1` / `verification.account.v1` | 签到/领取流程交互式人机验证（3.7.8 之后已扩展至全部 10 款内置引擎：阿里云 V2/V3、腾讯验证码、极验三/四代、Alicom4、易盾、顶象、Turnstile、reCAPTCHA v2、hCaptcha，复用 `/api/plugin-captcha/frame/{engine}`）；账号/模型请求人机验证令牌池（自动接入三端插件设置与账号设置） | `verification.account.v1` 建议配合 `accounts.cas.v1` |
 | `tasks.v1` / `desktop.launch.v1` | 注册插件私有周期后台任务；本地桌面/CLI 客户端凭据切换与启动（`desktop_launch`） | `desktop.launch.v1` 依赖 `accounts.cas.v1` |
 | `settings.v1` / `settings.schema.v1` | 插件设置读写与可视化设置表单 | `settings.schema.v1` 依赖 `settings.v1` |
 | `clock.v1` / `random.v1` / `locks.v1` / `state.v1` / `sessions.v1` | 时钟、安全随机数、互斥锁、插件持久化状态与短期会话 | — |
@@ -310,6 +310,21 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ---
 
 ## 六、协议变更记录
+
+### 2026-12（3.7.8 之后）：`verification.claim.v1` 签到/领取人机验证扩展至全部 10 款跨端内置引擎
+
+- **变更内容**：
+  - 宿主租约事务校验与桌面端、网页端、移动端签到验证界面由原先仅支持 `aliyun`（V2/V3），扩展至全部 **10 款跨端内置人机验证引擎**：`aliyun`、`tcaptcha`、`geetest4`、`alicom4`、`geetest`、`yidun`、`dingxiang`、`turnstile`、`recaptcha`、`hcaptcha`（无需新增 `requires`）。
+  - `request.config` 公共绑定字段为 `enabled: true`、`engine`、`provider`、`accountId`、`configId`，`skipModelRequest` 放宽为可选布尔值（兼容既有 `zcode`/`raccoon` 插件）；各引擎专属字段严格对齐 `login.captcha.*.v1` / `sms::Challenge` 并拒绝未知字段。
+  - `claim.verification.complete` 的 `param` 回传格式：`aliyun` 保持不透明票据字符串；其余 9 款引擎为紧凑 JSON 字符串：
+    - `tcaptcha`：`{"ticket":"...","randstr":"..."}`
+    - `geetest4` / `alicom4`：`{"lot_number":"...","captcha_output":"...","pass_token":"...","gen_time":"..."}`
+    - `yidun`：`{"validate":"...","token"?: "..."}`
+    - `dingxiang` / `turnstile` / `recaptcha` / `hcaptcha`：`{"token":"..."}`
+    - `geetest`：`{"geetest_challenge":"...","geetest_validate":"...","geetest_seccode":"..."}`（其中 `geetest_challenge` 须以 `config.challenge` 开头）
+  - 三端弹窗复用既有 `/api/plugin-captcha/frame/{engine}` 独立承载页与沙箱 `srcDoc` 会话（屏蔽 `focus-out` 误关窗，并与定时任务验证码共享互斥锁）；非阿里云引擎在回执被接收后自动延展短唤醒窗口，支持签到上游动态触发验证码或验证失败后换发新租约重发挑战。
+- **生效版本**：主程序 `3.7.8` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.17`）。
+- **兼容性与迁移**：既有官方与第三方插件 **100% 向后兼容**（`protocol: 1`、`abi: 1` 与阿里云 V2/V3 流程不变）；在 `verification.claim.v1` 中使用非阿里云引擎的新插件在 `<= 3.7.8` 旧主程序上会被拒收，请在 `pack.json` 标注 `min_app_version` 并先升级主程序。
 
 ### 2026-12（3.7.7 之后）：新增 7 款高频跨端人机验证引擎与受控宿主承载页
 

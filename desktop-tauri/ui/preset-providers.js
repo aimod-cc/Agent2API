@@ -115,6 +115,9 @@
       quirks: {
         headers: { 'HTTP-Referer': 'https://endpoint-proxy.local', 'X-Title': 'Endpoint Proxy' },
       },
+      // 余额查询方案（后端 custom_providers::BALANCE_SCHEME_OPENROUTER）：
+      // 用该账号的 API Key 打 {base}/credits（并兼容 /key 单密钥限额补充），无需额外配置
+      balance: { scheme: 'openrouter' },
     },
     {
       key: 'huggingface', name: 'HuggingFace', icon: 'huggingface.png',

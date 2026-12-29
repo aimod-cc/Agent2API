@@ -150,6 +150,16 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 
 ## 五、协议与分发变更记录
 
+### 2026-12（3.7.8 之后）：`verification.claim.v1` 签到/领取人机验证扩展至全部 10 款跨端内置引擎
+
+- **变更内容**：
+  - 签到/领取人机验证通道 `verification.claim.v1`（宿主租约校验、桌面端/网页端与移动端交互）由原先仅支持阿里云 V2/V3，扩展为支持全部 **10 款跨端内置人机验证引擎**：`aliyun`、`tcaptcha`、`geetest4`、`alicom4`、`geetest`、`yidun`、`dingxiang`、`turnstile`、`recaptcha`、`hcaptcha`（无需新增 `requires`）。
+  - `request.config` 保留公共绑定字段（`enabled`、`engine`、`provider`、`accountId`、`configId`），`skipModelRequest` 改为可选布尔项，各引擎专属字段严格对齐 `login.captcha.*.v1` / `sms::Challenge` 并拒绝未知字段。
+  - `claim.verification.complete` 回传 `param`：阿里云保持原字符串，其余 9 款引擎为紧凑 JSON 字符串（如腾讯 `{"ticket":"...","randstr":"..."}`、极验四代/Alicom4 `{"lot_number":"...","captcha_output":"...","pass_token":"...","gen_time":"..."}`）。
+  - 桌面端/网页端与移动端复用 `/api/plugin-captcha/frame/{engine}` 独立承载页与弹窗会话组件（与定时任务验证共享互斥锁），并在非阿里云提交被接收后自动延展短唤醒窗口，支持签到失败或上游要求二次验证时换发新租约接续挑战。
+- **生效版本**：主程序 `3.7.8` 之后的发布版本及内置「Agent2API 插件制作」Skill（`1.0.17`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**（现有阿里云 V2/V3 与旧原生兼容路径不变）；在 `verification.claim.v1` 中使用非阿里云引擎的新插件在 `<= 3.7.8` 旧主程序上会被拒收，建议在 `pack.json` 标注 `min_app_version` 并先升级主程序。
+
 ### 2026-12（3.7.7 之后）：新增 7 款高频跨端人机验证引擎与受控独立承载页
 
 - **变更内容**：

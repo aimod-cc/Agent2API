@@ -141,21 +141,24 @@ pub(super) fn prepare(
                 degraded,
             );
         }
+        let sanitize_options = ctx.sanitize.options();
         if ctx.sanitize.applies_to(provider) {
-            if let Some((next, hits)) = crate::server::core::sanitize::sanitize_native_body(
+            if let Some((next, hits)) = crate::server::core::sanitize::sanitize_native_body_with_options(
                 &body,
                 native.protocol,
                 &ctx.sanitize.rules,
+                sanitize_options,
             ) {
                 body = next;
                 ctx.telemetry.note_sensitive_hits(&hits);
             }
         }
         if let Some(plugin_rules) = ctx.sanitize.plugin_rules_for(provider) {
-            if let Some((next, hits)) = crate::server::core::sanitize::sanitize_native_body(
+            if let Some((next, hits)) = crate::server::core::sanitize::sanitize_native_body_with_options(
                 &body,
                 native.protocol,
                 &plugin_rules,
+                sanitize_options,
             ) {
                 body = next;
                 ctx.telemetry.note_sensitive_hits(&hits);

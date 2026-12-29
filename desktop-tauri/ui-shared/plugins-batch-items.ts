@@ -1,5 +1,5 @@
 import type { HiddenAccountProvider, PackInstallSource, PackSummary, PluginsPayload, PluginUpdate, ScriptIdentityRecord, ScriptPackage, ScriptRecommendation, StorePlugin } from './plugins'
-import { cachedPluginIconPath, resolvePluginIconSrc } from './provider-icons'
+import { resolvePluginIconSrc, resolveScriptPluginIconSrc } from './provider-icons'
 import { isRecommendationInstalled, recommendationKey, reinstallRequest, scriptPluginName, scriptRecommendations, scriptSourceLabel, scriptUpdate } from './plugins-script-display'
 import { scriptUnavailableReason } from './plugins-script-catalog'
 import { resolveInstalledSourceMeta, resolveStoreSourceMeta, resolveThirdPartyUpdateTarget, type PluginTranslate, type ThirdPartyPrepareInput } from './plugins-store'
@@ -332,13 +332,12 @@ export function pluginBatchItems(payload: PluginsPayload | null, t: PluginTransl
   for (const item of scripts.updates?.updates || []) {
     if (item.available === true) scriptUpdateById.set(item.id, item)
   }
-  const icon = (path?: string | null) => { const cached = cachedPluginIconPath(path); return cached ? resolveIcon(cached) : undefined }
   for (const script of scripts.packages) {
     const providers = script.providers.map(provider => provider.id)
     const update = scriptUpdateById.get(script.id)
     const matched = recsByName.get(script.name)?.find(item => isRecommendationInstalled(item, [script]))
     rows.push({ key: scriptSelectionKey(script), kind: 'script', id: script.id, name: scriptPluginName(script, matched ? [matched] : [], t),
-      icon: icon(script.icon), version: script.version, latest: update?.latest, sourceLabel: scriptSourceLabel(script, t),
+      icon: resolveScriptPluginIconSrc(script.icon, script.providers, resolveIcon), version: script.version, latest: update?.latest, sourceLabel: scriptSourceLabel(script, t),
       source: reinstallRequest(script).name, selector: reinstallRequest(script).version,
       providers, installed: true, enabled: script.enabled, installable: false, enableable: true, updatable: Boolean(update),
       active: scripts.operation.active, accounts: accountCount(providers), script })
@@ -347,7 +346,7 @@ export function pluginBatchItems(payload: PluginsPayload | null, t: PluginTransl
     const sameNamePacks = scriptsByName.get(recommendation.name)
     if (sameNamePacks && isRecommendationInstalled(recommendation, sameNamePacks)) continue
     const providers = recommendation.providers
-    rows.push({ key: scriptSelectionKey(recommendation), kind: 'script', name: recommendation.label, icon: icon(recommendation.icon),
+    rows.push({ key: scriptSelectionKey(recommendation), kind: 'script', name: recommendation.label, icon: resolveScriptPluginIconSrc(recommendation.icon, recommendation.providers, resolveIcon),
       version: recommendation.version, sourceLabel: scriptSourceLabel(recommendation, t), source: recommendation.source || recommendation.name,
       selector: recommendation.selector ?? recommendation.version, providers, installed: false, enabled: false,
       installable: recommendation.installable !== false, enableable: false, updatable: false, active: scripts.operation.active,
@@ -403,7 +402,6 @@ export function missingPluginItems(
   const counts = payload?.accountCounts || {}
   const scripts = payload?.scripts
   const recommendations = scripts ? scriptRecommendations(scripts) : []
-  const icon = (path?: string | null) => { const cached = cachedPluginIconPath(path); return cached ? resolveIcon(cached) : undefined }
   const appendRequired = (row: PluginBatchItem, matched: HiddenAccountProvider[], repairFile = false) => {
     const existing = required.find(item => item.key === row.key)
     const selectedProviders = matched.map(item => item.id)
@@ -431,7 +429,7 @@ export function missingPluginItems(
   const toCandidate = (pack: ScriptPackage, original: string, current: string): PluginAliasCandidate => ({
     packageId: pack.id,
     name: scriptPluginName(pack, recommendations, t),
-    icon: icon(pack.icon),
+    icon: resolveScriptPluginIconSrc(pack.icon, pack.providers, resolveIcon),
     original,
     current,
     sourceLabel: scriptSourceLabel(pack, t),

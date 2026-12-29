@@ -255,7 +255,7 @@ pub async fn call_with_api_key(method: &str, path: &str, body: Option<&Value>, a
     if path != "/api/models/test" {
         return Err("显式 API Key 仅用于模型测试".to_string());
     }
-    // 后端默认 180 秒，允许在 10..=600 秒内由弹窗自定义；壳层额外留 15 秒缓冲避免被提前截断。
+    // 后端默认 360 秒，允许在 10..=600 秒内由弹窗自定义；壳层额外留 15 秒缓冲避免被提前截断。
     let requested_secs = body
         .and_then(|value| value.get("timeout_secs"))
         .and_then(|raw| {
@@ -263,7 +263,7 @@ pub async fn call_with_api_key(method: &str, path: &str, body: Option<&Value>, a
                 .or_else(|| raw.as_i64().and_then(|v| (v >= 0).then_some(v as u64)))
                 .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
         })
-        .unwrap_or(180)
+        .unwrap_or(360)
         .clamp(10, 600);
     let model_test_timeout_ms = (requested_secs + 15) * 1000;
     crate::startup::wait().await?;

@@ -33,7 +33,7 @@ async fn execute(operation: Arc<Operation>) -> Result<(), String> {
     if operation.mode != LaunchMode::SwitchOnly {
         operation.check_proxy()?;
     }
-    let call = Call::new(&operation.binding, operation.manager.clone(), Some(operation.executable.clone()), Some(operation.targets.clone()))
+    let call = Call::new_prepare(&operation.binding, operation.manager.clone(), operation.executable.clone(), operation.targets.clone())
         .with_cancel(operation.cancel.clone());
     let result = Secret(operation.binding.invoke(call.clone(), declaration::PREPARE).await?);
     let observed = Secret(serde_json::to_value(call.observed()?).map_err(|_| "本机凭证读取快照不可用")?);
@@ -59,7 +59,7 @@ async fn execute_isolated(operation: Arc<Operation>) -> Result<(), String> {
     operation.binding.origin()?.check(operation.binding.origin()?.initial())?;
     operation.check_proxy()?;
     // 独立窗口不触碰主窗口凭据资源，不传入主窗口 targets，只让插件刷新并生成账号凭证方案。
-    let call = Call::new(&operation.binding, operation.manager.clone(), Some(operation.executable.clone()), None)
+    let call = Call::new_isolated(&operation.binding, operation.manager.clone(), operation.executable.clone())
         .with_cancel(operation.cancel.clone());
     let result = Secret(operation.binding.invoke(call, declaration::PREPARE).await?);
     let plan: CredentialPlan = serde_json::from_value(result.0.clone()).map_err(|_| "插件本机凭证准备格式无效")?;

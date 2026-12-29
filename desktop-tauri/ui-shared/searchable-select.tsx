@@ -29,13 +29,29 @@ type SearchableSelectProps = {
   'aria-label'?: string
 }
 
+const itemLabel = (item: SearchableSelectOption) => item.label
+const itemValue = (item: SearchableSelectOption) => item.value
+const isSameItem = (item: SearchableSelectOption, current: SearchableSelectOption) => item.value === current.value
+const filterOption = (item: SearchableSelectOption, query: string) =>
+  `${item.label} ${item.value} ${item.searchText || ''}`.toLowerCase().includes(query.trim().toLowerCase())
+
 export function SearchableSelect({
   value, onValueChange, options, placeholder = '', displayValue,
   searchPlaceholder = t('搜索…'), emptyHint = t('没有匹配的选项'),
   disabled, className, id, title, searchable = true, ...props
 }: SearchableSelectProps) {
   const [search, setSearch] = React.useState('')
-  const selected = options.find(option => option.value === value) ?? null
+  const uniqueOptions = React.useMemo(() => {
+    const seen = new Set<string>()
+    const out: SearchableSelectOption[] = []
+    for (const option of options) {
+      if (seen.has(option.value)) continue
+      seen.add(option.value)
+      out.push(option)
+    }
+    return out
+  }, [options])
+  const selected = uniqueOptions.find(option => option.value === value) ?? null
   const label = displayValue ?? selected?.label ?? (value || placeholder)
   const isPlaceholder = displayValue === undefined && !selected && !value
 
@@ -44,16 +60,16 @@ export function SearchableSelect({
     <SelectTrigger id={id} className={className} title={title ?? label} aria-label={props['aria-label']}>
       <SelectValue>{label}</SelectValue>
     </SelectTrigger>
-    <SelectContent>{options.map(item => <SelectItem key={item.value} value={item.value} disabled={item.disabled}>
+    <SelectContent>{uniqueOptions.map(item => <SelectItem key={item.value} value={item.value} disabled={item.disabled}>
       {item.label}
     </SelectItem>)}</SelectContent>
   </Select>
 
-  return <Combobox items={options} value={selected} disabled={disabled}
+  return <Combobox items={uniqueOptions} value={selected} disabled={disabled}
     inputValue={search} onInputValueChange={setSearch} onOpenChange={() => setSearch('')}
-    itemToStringLabel={item => item.label} itemToStringValue={item => item.value}
-    isItemEqualToValue={(item, current) => item.value === current.value}
-    filter={(item, query) => `${item.label} ${item.value} ${item.searchText || ''}`.toLowerCase().includes(query.trim().toLowerCase())}
+    itemToStringLabel={itemLabel} itemToStringValue={itemValue}
+    isItemEqualToValue={isSameItem}
+    filter={filterOption}
     onValueChange={item => { if (item && !item.disabled) onValueChange(item.value) }}>
     <ComboboxTrigger id={id} className={className} title={title ?? label} aria-label={props['aria-label']}>
       <ComboboxValue>

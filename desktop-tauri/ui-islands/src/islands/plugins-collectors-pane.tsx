@@ -27,6 +27,7 @@ import type { PluginSortKey } from './plugins-toolbar'
 import { api, errorMessage, openAppUpdate, toast } from './plugins-shared'
 import { downloadZipBase64, type ExportedPluginZip } from '../../../ui-shared/plugins'
 import { ScriptRepository } from '../../../ui-shared/plugins-script-catalog'
+import { CollectorDetailDialog } from './plugins-collector-detail-dialog'
 import { openExternal } from './update-shared'
 import { t } from '../i18n'
 
@@ -152,28 +153,22 @@ export type PluginsCollectorData = {
 
 type UnitsBridge = { formatTokens?: (value: unknown) => string }
 
-function formatTokens(tokens: number): string {
-  if (!tokens || tokens <= 0) return ''
+function formatTokenParts(tokens: number): { value: string; unit: string } | null {
+  if (!tokens || tokens <= 0) return null
   const units = (window as unknown as { wbUnits?: UnitsBridge }).wbUnits
   const text = units?.formatTokens ? units.formatTokens(Math.round(tokens)) : Math.round(tokens).toLocaleString()
-  return `${text} Tokens`
+  return { value: text, unit: 'Tokens' }
+}
+
+function formatTokens(tokens: number): string {
+  const parts = formatTokenParts(tokens)
+  return parts ? `${parts.value} ${parts.unit}` : ''
 }
 
 function resolveCollectorIcon(iconUrl: string | undefined, resolveIcon: (path: string) => string): string | null {
   if (!iconUrl) return null
   if (iconUrl.startsWith('http') || iconUrl.startsWith('data:')) return iconUrl
   return resolveIcon(iconUrl)
-}
-
-function formatAllowedRootPath(spec: CollectorAllowedRoot): string {
-  const basePrefix = spec.base === 'home' ? '~'
-    : spec.base === 'app_config' ? '{app_config}'
-      : spec.base === 'app_data' ? '{app_data}'
-        : spec.base === 'local_app_data' ? '{local_app_data}'
-          : spec.base === 'env_or_home' ? (spec.env || '~')
-            : spec.base
-  const rel = spec.rel || spec.fallbackRel || ''
-  return rel ? `${basePrefix}/${rel}` : basePrefix
 }
 
 function getInstalledCollectorSource(pack: InstalledCollectorCard) {
@@ -325,7 +320,7 @@ export type CollectorSourceSlice = {
   onOpenLocalDirect: () => void
 }
 
-type UnifiedCollectorRow =
+export type UnifiedCollectorRow =
   | {
     kind: 'installed'
     key: string
@@ -633,6 +628,39 @@ export function LocalCollectorsSection({
 
   const activeDetailRow = detailTarget ? rows.find(r => r.key === detailTarget.key) ?? null : null
   const serverLabel = remoteServerName || t('远程服务器')
+  const activeDetailIconSrc = activeDetailRow
+    ? resolveCollectorIcon(
+      activeDetailRow.kind === 'installed'
+        ? (activeDetailRow.pack.iconUrl || activeDetailRow.store?.icon)
+        : activeDetailRow.item.icon,
+      resolveIcon,
+    )
+    : null
+  const activeDetailSourceMeta = activeDetailRow
+    ? (activeDetailRow.kind === 'installed'
+      ? getInstalledCollectorSource(activeDetailRow.pack)
+      : resolveStoreSourceMeta(activeDetailRow.item.sourceKind, activeDetailRow.item.sourceName, t))
+    : null
+  const activeDetailTokenParts = activeDetailRow?.kind === 'installed'
+    ? formatTokenParts(activeDetailRow.pack.totalTokens)
+    : null
+
+  function handleExportZip(slice: CollectorSourceSlice, pack: InstalledCollectorCard) {
+    const key = `${slice.scope}:${pack.packId}`
+    setBusyKey(key)
+    void api<ExportedPluginZip>(
+      'GET',
+      `${slice.apiBase}/${encodeURIComponent(pack.packId)}/export`,
+    )
+      .then(async data => {
+        const saved = await downloadZipBase64(data.filename, data.zipBase64)
+        if (saved) toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
+      })
+      .catch(cause => {
+        toast(errorMessage(cause), 'err')
+      })
+      .finally(() => setBusyKey(''))
+  }
 
   return (
     <>
@@ -822,261 +850,24 @@ export function LocalCollectorsSection({
       </section>
 
       {/* 统一的采集插件详情与设置弹窗 */}
-      <Dialog open={activeDetailRow !== null} onOpenChange={open => { if (!open) setDetailTarget(null) }}>
-        <DialogContent className='w-[min(560px,calc(100vw-32px))] text-foreground'>
-          {activeDetailRow ? (() => {
-            const isInstalled = activeDetailRow.kind === 'installed'
-            const name = activeDetailRow.name
-            const version = isInstalled ? activeDetailRow.pack.version : (activeDetailRow.item.version || '')
-            const description = isInstalled ? activeDetailRow.pack.description : (activeDetailRow.item.description || '')
-            const sourceMeta = isInstalled
-              ? getInstalledCollectorSource(activeDetailRow.pack)
-              : resolveStoreSourceMeta(activeDetailRow.item.sourceKind, activeDetailRow.item.sourceName, t)
-            const allowedRoots = isInstalled
-              ? activeDetailRow.pack.allowedRoots
-              : (activeDetailRow.item.allowedRoots ?? [])
-            const requires = isInstalled
-              ? (activeDetailRow.pack.requires ?? activeDetailRow.store?.requires ?? [])
-              : (activeDetailRow.item.requires ?? [])
-            const repository = isInstalled ? activeDetailRow.store?.repository : activeDetailRow.item.repository
-            const homepage = isInstalled ? (activeDetailRow.pack.homepage || activeDetailRow.store?.homepage) : activeDetailRow.item.homepage
-            const notesPayload: PluginNotes | null = isInstalled
-              ? (activeDetailRow.update?.notes
-                ? { name, version: activeDetailRow.update.latest, notes: activeDetailRow.update.notes, page: activeDetailRow.update.page, prerelease: activeDetailRow.update.prerelease }
-                : activeDetailRow.store?.notes
-                  ? { name, version: activeDetailRow.store.version || version, notes: activeDetailRow.store.notes, page: activeDetailRow.store.page, prerelease: activeDetailRow.store.prerelease }
-                  : null)
-              : (activeDetailRow.item.version
-                ? { name, version: activeDetailRow.item.version, notes: activeDetailRow.item.notes, page: activeDetailRow.item.page, prerelease: activeDetailRow.item.prerelease }
-                : null)
-
-            return (
-              <>
-                <DialogHeader>
-                  <DialogTitle className='flex flex-wrap items-center gap-2 pr-6'>
-                    <span className='truncate'>{name}</span>
-                    {version ? <Badge variant='outline' shape='tag' className='tabular-nums'>v{version}</Badge> : null}
-                    <Badge variant={sourceMeta.variant} shape='tag'>{sourceMeta.label}</Badge>
-                    {remoteMode ? <ScopeTag scope={activeDetailRow.scope} serverName={serverLabel} /> : null}
-                  </DialogTitle>
-                </DialogHeader>
-                <DialogBody className='flex flex-col gap-3'>
-                  {description ? (
-                    <p className='m-0 text-xs leading-relaxed text-subtle'>{description}</p>
-                  ) : null}
-
-                  {(() => {
-                    const targetStore = isInstalled ? activeDetailRow.store : activeDetailRow.item
-                    const needsUpgrade = targetStore?.upgradeAppRequired === true || targetStore?.hostCompatible === false
-                    if (!needsUpgrade) return null
-                    return (
-                      <Alert variant='warning'>
-                        <div className='flex flex-wrap items-center justify-between gap-2'>
-                          <span>{targetStore?.compatibilityReason || t('当前软件版本过低，请先升级主程序')}</span>
-                          <Button variant='outline' size='xs' onClick={() => { setDetailTarget(null); openAppUpdate() }}>
-                            {t('升级主程序')}
-                          </Button>
-                        </div>
-                      </Alert>
-                    )
-                  })()}
-
-                  {isInstalled ? (() => {
-                    const { pack, slice } = activeDetailRow
-                    const rootCount = pack.detectedRoots.filter(r => r.exists).length
-                    const tokenText = formatTokens(pack.totalTokens)
-                    const disabled = locked || busyKey === `${slice.scope}:${pack.packId}`
-                    return (
-                      <>
-                        <div className='plugins-stat-grid'>
-                          <div className='plugins-stat-tile'>
-                            <span className='text-[11px] text-muted-foreground'>{t('已识别目录')}</span>
-                            <strong className='text-sm tabular-nums text-foreground'>{t('{n} 个', { n: rootCount })}</strong>
-                          </div>
-                          <div className='plugins-stat-tile'>
-                            <span className='text-[11px] text-muted-foreground'>{t('已采集记录')}</span>
-                            <strong className='text-sm tabular-nums text-foreground'>
-                              {pack.requests > 0 ? t('{n} 条', { n: pack.requests.toLocaleString() }) : '—'}
-                            </strong>
-                          </div>
-                          <div className='plugins-stat-tile'>
-                            <span className='text-[11px] text-muted-foreground'>{t('累计 Token')}</span>
-                            <strong className='text-sm tabular-nums text-foreground'>{tokenText || '—'}</strong>
-                          </div>
-                        </div>
-
-                        <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-surface-2 px-3.5 py-2.5'>
-                          <div className='text-xs'>
-                            <div className='font-medium text-foreground'>{t('扫描目录与同步设置')}</div>
-                            <div className='text-[11.5px] text-muted-foreground'>
-                              {remoteMode && slice.scope === 'client'
-                                ? t('本机采集后自动增量上报至「{name}」', { name: serverLabel })
-                                : t('管理自定义扫描目录或触发重新扫描')}
-                            </div>
-                          </div>
-                          <div className='flex items-center gap-2'>
-                            <Button
-                              type='button'
-                              variant='outline'
-                              size='xs'
-                              disabled={disabled}
-                              onClick={() => {
-                                setDetailTarget(null)
-                                slice.onOpenLocalDirect()
-                              }}
-                            >
-                              {t('目录与同步')}
-                            </Button>
-                            <Switch
-                              checked={pack.enabled}
-                              disabled={disabled}
-                              aria-label={t('启用 {name}', { name: pack.name })}
-                              onCheckedChange={checked => void toggleEnabled(slice, pack, Boolean(checked))}
-                            />
-                          </div>
-                        </div>
-
-                        {pack.lastError ? (
-                          <Alert variant='destructive'>{pack.lastError}</Alert>
-                        ) : null}
-                      </>
-                    )
-                  })() : null}
-
-                  <div className='flex flex-col gap-2 rounded-md border border-hairline bg-surface-2 p-3.5'>
-                    <div className='flex flex-wrap items-center justify-between gap-2'>
-                      <span className='text-xs font-semibold text-foreground'>{t('安全边界 · 离线只读沙箱')}</span>
-                      <Badge variant='secondary' shape='tag'>{t('零网络权限')}</Badge>
-                    </div>
-                    <p className='m-0 text-[11.5px] leading-relaxed text-muted-foreground'>
-                      {t('仅以只读方式解析白名单目录中的本地日志，不联网、不改写磁盘文件。')}
-                    </p>
-                    {allowedRoots.length > 0 ? (
-                      <div className='flex flex-wrap gap-1.5'>
-                        {allowedRoots.map((root, idx) => (
-                          <Badge key={`${root.base}:${root.rel || ''}:${idx}`} variant='outline' shape='tag' className='font-mono text-[11px]'>
-                            {root.label} ({formatAllowedRootPath(root)}{root.wsl ? ` · ${t('含 WSL')}` : ''})
-                          </Badge>
-                        ))}
-                      </div>
-                    ) : null}
-                    {requires.length > 0 ? (
-                      <div className='text-[11.5px] text-muted-foreground'>
-                        {t('宿主能力')}：{requires.join('、')}
-                      </div>
-                    ) : null}
-                    {repository ? (
-                      <div className='text-[11.5px] text-muted-foreground'>
-                        {t('开源仓库')}：
-                        {homepage ? (
-                          <button
-                            type='button'
-                            className='cursor-pointer border-0 bg-transparent p-0 font-mono text-[11.5px] text-primary underline-offset-2 hover:underline'
-                            onClick={() => void openExternal(homepage)}
-                          >
-                            {repository}
-                          </button>
-                        ) : <span className='font-mono text-foreground'>{repository}</span>}
-                      </div>
-                    ) : null}
-                  </div>
-                </DialogBody>
-                <DialogFooter className='flex items-center gap-2'>
-                  {notesPayload && onOpenNotes ? (
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => {
-                        setDetailTarget(null)
-                        onOpenNotes(notesPayload)
-                      }}
-                    >
-                      {t('查看更新日志')}
-                    </Button>
-                  ) : null}
-                  <span className='flex-1' />
-                  {isInstalled ? (
-                    <>
-                      <Button
-                        variant='outline'
-                        size='sm'
-                        disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
-                        onClick={() => {
-                          const { slice, pack } = activeDetailRow
-                          const key = `${slice.scope}:${pack.packId}`
-                          setBusyKey(key)
-                          void api<ExportedPluginZip>(
-                            'GET',
-                            `${slice.apiBase}/${encodeURIComponent(pack.packId)}/export`,
-                          )
-                            .then(async data => {
-                              const saved = await downloadZipBase64(data.filename, data.zipBase64)
-                              if (saved) toast(t('已导出插件包「{name}」', { name: data.filename }), 'ok')
-                            })
-                            .catch(cause => {
-                              toast(errorMessage(cause), 'err')
-                            })
-                            .finally(() => setBusyKey(''))
-                        }}
-                      >
-                        {t('导出 ZIP')}
-                      </Button>
-                      <Button
-                        variant='destructive'
-                        size='sm'
-                        disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
-                        onClick={() => setRemoving({ pack: activeDetailRow.pack, slice: activeDetailRow.slice })}
-                      >
-                        {t('卸载')}
-                      </Button>
-                      {activeDetailRow.update ? (
-                        <Button
-                          size='sm'
-                          disabled={locked || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.pack.packId}`}
-                          onClick={() => {
-                            const { slice, pack, update } = activeDetailRow
-                            setDetailTarget(null)
-                            handleUpdateCollector(slice, pack, update!)
-                          }}
-                        >
-                          {t('更新至 v{ver}', { ver: activeDetailRow.update.latest })}
-                        </Button>
-                      ) : null}
-                    </>
-                  ) : (
-                    <>
-                      <Button variant='outline' size='sm' onClick={() => setDetailTarget(null)}>{t('关闭')}</Button>
-                      {activeDetailRow.item.upgradeAppRequired === true || activeDetailRow.item.hostCompatible === false ? (
-                        <Button
-                          size='sm'
-                          onClick={() => {
-                            setDetailTarget(null)
-                            openAppUpdate()
-                          }}
-                        >
-                          {t('升级主程序')}
-                        </Button>
-                      ) : (
-                        <Button
-                          size='sm'
-                          disabled={locked || !activeDetailRow.item.asset || busyKey === `${activeDetailRow.slice.scope}:${activeDetailRow.item.id}`}
-                          onClick={() => {
-                            const { slice, item } = activeDetailRow
-                            setDetailTarget(null)
-                            handleInstallStoreItem(slice, item)
-                          }}
-                        >
-                          {t('安装')}
-                        </Button>
-                      )}
-                    </>
-                  )}
-                </DialogFooter>
-              </>
-            )
-          })() : null}
-        </DialogContent>
-      </Dialog>
+      <CollectorDetailDialog
+        row={activeDetailRow}
+        iconSrc={activeDetailIconSrc}
+        sourceMeta={activeDetailSourceMeta}
+        tokenParts={activeDetailTokenParts}
+        remoteMode={remoteMode}
+        serverLabel={serverLabel}
+        locked={locked}
+        busyKey={busyKey}
+        onClose={() => setDetailTarget(null)}
+        onToggleEnabled={(slice, pack, enabled) => void toggleEnabled(slice, pack, enabled)}
+        onExportZip={handleExportZip}
+        onRequestUninstall={(slice, pack) => setRemoving({ pack, slice })}
+        onUpdateCollector={handleUpdateCollector}
+        onInstallStoreItem={handleInstallStoreItem}
+        onOpenAppUpdate={openAppUpdate}
+        onOpenNotes={onOpenNotes}
+      />
 
       <Dialog open={removing !== null} onOpenChange={open => { if (!open) setRemoving(null) }}>
         <DialogContent className='text-foreground'>

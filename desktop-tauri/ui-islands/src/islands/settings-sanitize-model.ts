@@ -39,6 +39,7 @@ export type PluginRuleUpdate =
 
 export type SanitizePatch = {
   sanitizeBlacklistFingerprints?: boolean
+  sanitizeToolDescriptions?: boolean
   /** null 恢复内置词表，[] 显式清空，缺失保持原值。 */
   sanitizeFingerprintRules?: (Omit<SanitizeRule, 'roles'> & { roles?: SanitizeRole[] })[] | null
   /** null 恢复默认范围，[] 表示全部提供商（包含之后新增的提供商）。 */
@@ -60,6 +61,8 @@ export type SanitizeLimits = {
 export type SanitizeState = {
   status: 'loading' | 'ready' | 'unavailable'
   on: boolean
+  toolDescriptions: boolean
+  toolDescriptionsEditable: boolean
   rules: SanitizeRule[]
   defaults: SanitizeRule[]
   pluginRules: PluginSanitizeGroup[]
@@ -76,6 +79,8 @@ export type SanitizeState = {
 export const INITIAL_SANITIZE: SanitizeState = {
   status: 'loading',
   on: false,
+  toolDescriptions: false,
+  toolDescriptionsEditable: false,
   rules: [],
   defaults: [],
   pluginRules: [],
@@ -186,6 +191,8 @@ export function sanitizeStateFrom(data: unknown, previous: SanitizeState): Sanit
   return {
     status: 'ready',
     on: record.sanitizeBlacklistFingerprints === true,
+    toolDescriptions: record.sanitizeToolDescriptions === true,
+    toolDescriptionsEditable: typeof record.sanitizeToolDescriptions === 'boolean',
     rules: rules ?? [],
     defaults: defaults ?? [],
     pluginRules: readPluginGroups(record.pluginRules),

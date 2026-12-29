@@ -134,13 +134,15 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 }
 ::-webkit-scrollbar-corner { background: transparent; }
 
-/* 表格横向滚动条常驻可见：完全复用上方全局自定义滚动条样式（无底轨透明槽 + 细圆角滑块），
-   仅取消横向滑块的自动全透明隐藏，让 Windows 鼠标用户始终能看到并拖动；不溢出时不占空间。 */
+/* 表格横向滚动条与下拉列表纵向滚动条常驻微显：完全复用上方全局自定义滚动条样式（无底轨透明槽 + 细圆角滑块），
+   仅取消滑块的自动全透明隐藏，让 Windows 鼠标用户始终能看到并拖动；不溢出时不占空间。 */
 .acct-scroll::-webkit-scrollbar-thumb:horizontal,
 .models-table-wrap::-webkit-scrollbar-thumb:horizontal,
 #req-list::-webkit-scrollbar-thumb:horizontal,
 #log-list::-webkit-scrollbar-thumb:horizontal,
-[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal {
+[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal,
+[data-slot='combobox-list']::-webkit-scrollbar-thumb:vertical,
+[data-slot='select-content']::-webkit-scrollbar-thumb:vertical {
   background-color: rgb(var(--sb-rgb) / 0.28);
   border: 3px solid transparent;
   background-clip: content-box;
@@ -150,7 +152,9 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 .models-table-wrap::-webkit-scrollbar-thumb:horizontal:hover,
 #req-list::-webkit-scrollbar-thumb:horizontal:hover,
 #log-list::-webkit-scrollbar-thumb:horizontal:hover,
-[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal:hover {
+[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal:hover,
+[data-slot='combobox-list']::-webkit-scrollbar-thumb:vertical:hover,
+[data-slot='select-content']::-webkit-scrollbar-thumb:vertical:hover {
   background-color: rgb(var(--sb-rgb) / 0.44);
   border: 2px solid transparent;
   background-clip: content-box;
@@ -159,7 +163,9 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
 .models-table-wrap::-webkit-scrollbar-thumb:horizontal:active,
 #req-list::-webkit-scrollbar-thumb:horizontal:active,
 #log-list::-webkit-scrollbar-thumb:horizontal:active,
-[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal:active {
+[data-slot='table-container']::-webkit-scrollbar-thumb:horizontal:active,
+[data-slot='combobox-list']::-webkit-scrollbar-thumb:vertical:active,
+[data-slot='select-content']::-webkit-scrollbar-thumb:vertical:active {
   background-color: rgb(var(--sb-rgb) / 0.58);
   border: 2px solid transparent;
   background-clip: content-box;
@@ -169,7 +175,9 @@ code, kbd { font-family: var(--font-mono); font-size: .93em; }
   .models-table-wrap,
   #req-list,
   #log-list,
-  [data-slot='table-container'] {
+  [data-slot='table-container'],
+  [data-slot='combobox-list'],
+  [data-slot='select-content'] {
     scrollbar-color: var(--border-strong) transparent;
   }
 }

@@ -11,6 +11,7 @@ import { ChatView } from './views/ChatView'
 import { CheckinView } from './views/CheckinView'
 import { DashboardView } from './views/DashboardView'
 import { KeyEditorSheet, ModelMappingSheet, ModelTestSheet } from './views/ForwardingSheets'
+import { MobileBatchFingerprintSheet } from './views/MobileBatchFingerprintSheet'
 import { KeysView } from './views/KeysView'
 import { ModelsView } from './views/ModelsView'
 import { NavCustomizerSheet } from './views/NavCustomizerSheet'
@@ -52,7 +53,9 @@ function ActiveSheetHost() {
         />
       )
     case 'model-test':
-      return <ModelTestSheet model={sheet.model} onClose={close} />
+      return <ModelTestSheet model={sheet.model} initialMode={sheet.initialMode} onClose={close} />
+    case 'model-batch-fingerprint':
+      return <MobileBatchFingerprintSheet models={sheet.models} onClose={close} />
     case 'model-mappings':
       return <ModelMappingSheet onClose={close} />
     case 'key-editor':

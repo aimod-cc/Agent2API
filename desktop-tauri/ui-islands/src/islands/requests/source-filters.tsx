@@ -123,22 +123,29 @@ export function AdvancedFiltersPopover({
     })),
   ], [clients])
 
-  const keyOptions = React.useMemo(() => [
-    { value: '', label: t('全部 API Key') },
-    ...apiKeys.map(item => ({ ...item, label: t(item.label) })),
-  ], [apiKeys])
+  const keyOptions = React.useMemo(() => {
+    const seen = new Set<string>([''])
+    const out: SourceOption[] = [{ value: '', label: t('全部 API Key') }]
+    for (const item of apiKeys) {
+      if (seen.has(item.value)) continue
+      seen.add(item.value)
+      out.push({ ...item, label: t(item.label) })
+    }
+    return out
+  }, [apiKeys])
 
-  const ensureCurrent = (list: SourceOption[], value: string, fallback: string) =>
-    list.some(item => item.value === value) ? list : [{ value, label: fallback }, ...list]
-
-  const finalClients = ensureCurrent(
-    clientOptions,
-    filters.client,
-    filters.client === UNKNOWN_CLIENT ? t('未记录客户端') : filters.client,
-  )
-  const finalKeys = ensureCurrent(keyOptions, filters.apiKey, filters.apiKey)
-  const finalProviders = [{ value: '', label: t('全部提供商') }, ...providers]
-  const finalModels = [{ value: '', label: t('全部模型') }, ...models.map(value => ({ value, label: value }))]
+  const finalClients = React.useMemo(() => (
+    clientOptions.some(item => item.value === filters.client)
+      ? clientOptions
+      : [{ value: filters.client, label: filters.client === UNKNOWN_CLIENT ? t('未记录客户端') : filters.client }, ...clientOptions]
+  ), [clientOptions, filters.client])
+  const finalKeys = React.useMemo(() => (
+    keyOptions.some(item => item.value === filters.apiKey)
+      ? keyOptions
+      : [{ value: filters.apiKey, label: filters.apiKey }, ...keyOptions]
+  ), [keyOptions, filters.apiKey])
+  const finalProviders = React.useMemo(() => [{ value: '', label: t('全部提供商') }, ...providers], [providers])
+  const finalModels = React.useMemo(() => [{ value: '', label: t('全部模型') }, ...models.map(value => ({ value, label: value }))], [models])
 
   const clientActive = filters.client !== ALL_CLIENTS
   const clientIpActive = Boolean(filters.clientIp?.trim())
@@ -223,7 +230,7 @@ export function AdvancedFiltersPopover({
           </TooltipContent>
         </Tooltip>
         <PopoverContent align='start' side='bottom' anchor={triggerEl} className='w-[316px] p-3'>
-          <div className='mb-2.5 flex items-center justify-between'>
+          <div className='mb-2.5 flex shrink-0 items-center justify-between'>
             <div className='flex items-center gap-1.5'>
               <span className='text-xs font-semibold text-foreground'>{t('筛选条件')}</span>
               {activeCount > 0 ? (
@@ -236,7 +243,7 @@ export function AdvancedFiltersPopover({
               <Button variant='ghost' size='xs' type='button' onClick={onClearAll}>{t('清空全部')}</Button>
             ) : null}
           </div>
-          <div className='flex flex-col gap-2.5'>
+          <div className='flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto'>
             <FilterField
               label={t('来源软件')}
               active={clientActive}

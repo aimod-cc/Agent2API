@@ -18,6 +18,8 @@ pub mod balance_parse;
 pub mod balance_new_api;
 /// 智谱 / z.ai Coding 套餐余量（`/api/monitor/usage/quota/limit`）解析
 pub mod balance_zhipu_coding;
+/// OpenRouter 账户余额（`/api/v1/credits`）与单密钥限额（`/api/v1/key`）解析
+pub mod balance_openrouter;
 mod quota;
 pub mod emulation;
 pub mod forward;

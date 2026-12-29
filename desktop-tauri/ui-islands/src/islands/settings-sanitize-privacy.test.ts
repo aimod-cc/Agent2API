@@ -1,4 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import * as React from 'react'
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   INITIAL_SANITIZE,
   SANITIZE_ROLES,
@@ -8,6 +11,8 @@ import {
   visibleRuleText,
   type SanitizeRule,
 } from './settings-sanitize-model'
+import { SanitizePanel } from './settings-sanitize'
+import { getSnapshot } from './settings-state'
 import {
   INITIAL_PRIVACY,
   privacyStateFrom,
@@ -128,6 +133,90 @@ describe('核心设置：指纹清洗与关键词替换模型 (settings-sanitize
     expect(state.limits.maxRules).toBe(50)
     expect(state.limits.maxNameChars).toBe(32)
     expect(state.limits.maxPatternChars).toBe(INITIAL_SANITIZE.limits.maxPatternChars)
+    expect(state.toolDescriptions).toBe(false)
+    expect(state.toolDescriptionsEditable).toBe(false)
+
+    const withTools = sanitizeStateFrom(
+      {
+        sanitizeBlacklistFingerprints: true,
+        sanitizeToolDescriptions: true,
+        sanitizeFingerprintRules: [],
+        defaultRules: [],
+        sanitizeFingerprintProviders: ['workbuddy'],
+      },
+      INITIAL_SANITIZE,
+    )
+    expect(withTools.toolDescriptions).toBe(true)
+    expect(withTools.toolDescriptionsEditable).toBe(true)
+  })
+
+  it('SanitizePanel 渲染「清洗工具描述」开关并在保存时提交 sanitizeToolDescriptions', async () => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    const saveSanitize = vi.fn(async (patch: Record<string, unknown>) => ({
+      sanitizeBlacklistFingerprints: true,
+      sanitizeToolDescriptions: Boolean(patch.sanitizeToolDescriptions),
+      sanitizeFingerprintRules: [],
+      defaultRules: [],
+      sanitizeFingerprintProviders: ['workbuddy'],
+      defaultProviders: ['workbuddy'],
+      providerOptions: [{ id: 'workbuddy', label: 'WorkBuddy' }],
+      roleOptions: [...SANITIZE_ROLES],
+      pluginRules: [],
+      customRules: false,
+      saved: true,
+    }))
+    Object.defineProperty(window, 'workbuddyDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveSanitize },
+    })
+
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root: Root = createRoot(container)
+    const baseSnap = getSnapshot()
+    const snap = {
+      ...baseSnap,
+      busy: null,
+      sanitize: {
+        ...INITIAL_SANITIZE,
+        status: 'ready' as const,
+        on: true,
+        toolDescriptions: false,
+        toolDescriptionsEditable: true,
+        editable: true,
+        roleScopeEditable: true,
+        providers: ['workbuddy'],
+        defaultProviders: ['workbuddy'],
+        options: [{ id: 'workbuddy', label: 'WorkBuddy' }],
+      },
+    }
+    try {
+      await act(async () => {
+        root.render(React.createElement(SanitizePanel, { snap }))
+      })
+      const input = container.querySelector<HTMLInputElement>('#settings-sanitize-tools')
+      expect(input).not.toBeNull()
+      expect(input?.checked).toBe(false)
+      await act(async () => {
+        input?.click()
+      })
+      expect(input?.checked).toBe(true)
+
+      const saveBtn = container.querySelector<HTMLButtonElement>('#btn-sanitize-save')
+      expect(saveBtn?.disabled).toBe(false)
+      await act(async () => {
+        saveBtn?.click()
+        await new Promise(resolve => setTimeout(resolve, 20))
+      })
+      expect(saveSanitize).toHaveBeenCalledWith({ sanitizeToolDescriptions: true })
+    } finally {
+      await act(async () => {
+        root.unmount()
+      })
+      container.remove()
+      delete (window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop
+    }
   })
 
   it('sameRules 忽略 roles 排列顺序并对任意实质修改返回 false', () => {

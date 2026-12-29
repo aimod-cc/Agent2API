@@ -733,7 +733,7 @@ async fn request_inner(
                         .or_else(|| raw.as_i64().and_then(|v| (v >= 0).then_some(v as u64)))
                         .or_else(|| raw.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
                 })
-                .unwrap_or(180)
+                .unwrap_or(360)
                 .clamp(10, 600);
             requested + 15
         } else if url.path() == "/api/accounts/usage" {

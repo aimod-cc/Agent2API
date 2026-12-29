@@ -31,6 +31,12 @@ export type TestModelResponse = {
   apiKeySource?: string
 }
 
+export type ModelTestStreaming = {
+  reply: string
+  reasoning: string
+  ttfbMs?: number | null
+}
+
 export type ModelTestSlot = {
   accountId: string
   label: string
@@ -38,6 +44,7 @@ export type ModelTestSlot = {
   testId: string
   startedAt: number
   state: 'running' | 'done'
+  streaming?: ModelTestStreaming
   result?: TestModelResponse
   transport?: string
 }
@@ -77,6 +84,88 @@ const STATUS_HINT: Array<{ test: (status: number) => boolean; hint: string }> = 
   { test: status => status >= 500, hint: t('多半是上游自己的问题，过一会儿再试。同一个错误出现在所有账号上时，先查模型目录与映射。') },
 ]
 
+function LiveStreamingCard({
+  slot,
+  now,
+  streaming,
+}: {
+  slot: ModelTestSlot
+  now: number
+  streaming: ModelTestStreaming
+}) {
+  const replyBoxRef = React.useRef<HTMLDivElement | null>(null)
+  const followBottomRef = React.useRef(true)
+  const [manualReasoningOpen, setManualReasoningOpen] = React.useState<boolean | null>(null)
+  const reasoningOpen = manualReasoningOpen ?? !streaming.reply
+  const charCount = streaming.reply.length + streaming.reasoning.length
+  const elapsed = ((now - slot.startedAt) / 1000).toFixed(1)
+  const metrics = streaming.ttfbMs != null && streaming.ttfbMs > 0
+    ? t('已收 {n} 字 · 首字 {ttfb} · {seconds}s', {
+      n: charCount,
+      ttfb: formatMs(streaming.ttfbMs),
+      seconds: elapsed,
+    })
+    : t('已收 {n} 字 · {seconds}s', {
+      n: charCount,
+      seconds: elapsed,
+    })
+
+  React.useEffect(() => {
+    const el = replyBoxRef.current
+    if (el && followBottomRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [streaming.reply])
+
+  const handleReplyScroll = () => {
+    const el = replyBoxRef.current
+    if (!el) return
+    followBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
+  }
+
+  return (
+    <div className='rounded-md border border-border bg-surface-2'>
+      <div className='flex items-center gap-2.5 border-b border-hairline px-3 py-2'>
+        <Spinner className='size-3.5 flex-none' />
+        <Badge shape='tag' variant='info' className='flex-none'>{t('流式接收中')}</Badge>
+        <b className='min-w-0 truncate text-[12.5px] text-foreground' title={slot.label}>{slot.label}</b>
+        {slot.position ? <span className='flex-none text-xs text-subtle'>#{slot.position}</span> : null}
+        <span className='ml-auto flex-none font-mono text-[11.5px] tabular-nums text-subtle'>{metrics}</span>
+      </div>
+      <div className='flex flex-col gap-2 px-3 py-2.5'>
+        <div
+          ref={replyBoxRef}
+          onScroll={handleReplyScroll}
+          className='max-h-[220px] overflow-y-auto whitespace-pre-wrap rounded-sm border border-border bg-surface px-3 py-2 text-[12.5px] leading-[1.7]'
+        >
+          {streaming.reply || <span className='text-subtle'>{t('正在思考，等待正文输出…')}</span>}
+        </div>
+        {streaming.reasoning ? (
+          <div className='overflow-hidden rounded-sm border border-border'>
+            <Button
+              variant='ghost'
+              size='xs'
+              className='w-full'
+              aria-expanded={reasoningOpen}
+              onClick={() => setManualReasoningOpen(!reasoningOpen)}
+            >
+              <span className='truncate'>{t('思考过程（已收 {n} 字）', { n: streaming.reasoning.length })}</span>
+              <span aria-hidden='true' className='ml-auto text-[10px]'>{reasoningOpen ? '▴' : '▾'}</span>
+            </Button>
+            {reasoningOpen ? (
+              <div className='max-h-[160px] overflow-y-auto border-t border-hairline bg-surface px-2.5 py-2'>
+                <pre className='whitespace-pre-wrap font-mono text-[11.5px] leading-[1.65] text-subtle'>
+                  {streaming.reasoning}
+                </pre>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
 export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage = false }: {
   slot: ModelTestSlot; model: string; now: number; expanded: boolean; onToggle: () => void; isImage?: boolean
 }) {
@@ -88,16 +177,21 @@ export function ModelTestResult({ slot, model, now, expanded, onToggle, isImage 
       <span className='ml-auto flex-none font-mono text-[11.5px] tabular-nums text-subtle'>{metrics}</span>
     </div>
   )
-  if (slot.state === 'running') return (
-    <div className='flex items-center gap-2.5 rounded-md border border-border bg-surface-2 px-3 py-2.5 text-xs text-subtle'>
-      <Spinner className='flex-none' />
-      <span className='min-w-0 truncate'>
-        {t('账号 ')}<b className='text-foreground'>{slot.label}</b>
-        {isImage ? t(' 已发出，等待上游出图…') : t(' 已发出，等待上游首帧…')}
-      </span>
-      <span className='ml-auto flex-none font-mono tabular-nums'>{t('已等待 {seconds}s', { seconds: ((now - slot.startedAt) / 1000).toFixed(1) })}</span>
-    </div>
-  )
+  if (slot.state === 'running') {
+    if (slot.streaming && (slot.streaming.reply || slot.streaming.reasoning)) {
+      return <LiveStreamingCard slot={slot} now={now} streaming={slot.streaming} />
+    }
+    return (
+      <div className='flex items-center gap-2.5 rounded-md border border-border bg-surface-2 px-3 py-2.5 text-xs text-subtle'>
+        <Spinner className='flex-none' />
+        <span className='min-w-0 truncate'>
+          {t('账号 ')}<b className='text-foreground'>{slot.label}</b>
+          {isImage ? t(' 已发出，等待上游出图…') : t(' 已发出，等待上游首帧…')}
+        </span>
+        <span className='ml-auto flex-none font-mono tabular-nums'>{t('已等待 {seconds}s', { seconds: ((now - slot.startedAt) / 1000).toFixed(1) })}</span>
+      </div>
+    )
+  }
   const result = slot.result
   if (!modelTestOk(slot)) {
     const status = Number(result?.status) || 0

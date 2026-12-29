@@ -45,7 +45,7 @@ pub async fn check(
     }
     let binding = Binding::remote_capture(&store, provider, account, client)?;
     let check = binding
-        .invoke(Call::new_remote(&binding, None), declaration::CHECK)
+        .invoke(Call::new_remote_check(&binding), declaration::CHECK)
         .await?;
     binding.current()?;
     if check.as_object().is_none_or(|fields| fields.len() != 2)
@@ -128,7 +128,7 @@ pub async fn prepare(
     let origin = binding.origin()?;
     origin.check(origin.initial())?;
 
-    let call = Call::new_remote(&binding, Some(preloaded));
+    let call = Call::new_remote_prepare(&binding, preloaded);
     let result = Secret(binding.invoke(call, declaration::PREPARE).await?);
     let plan: CredentialPlan =
         serde_json::from_value(result.0.clone()).map_err(|_| "插件本机凭证准备格式无效")?;

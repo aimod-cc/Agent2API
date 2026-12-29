@@ -81,10 +81,60 @@ function useAdminPanels(category: string): Set<string> {
   return panels
 }
 
+function ensureNavItemVisible(
+  rail: HTMLElement | null,
+  categoryId: string,
+  behavior: ScrollBehavior,
+): void {
+  const nav = rail?.querySelector<HTMLElement>('.settings-nav')
+  if (!nav || (nav.offsetWidth === 0 && nav.offsetHeight === 0)) return
+  const item = Array.from(nav.querySelectorAll<HTMLElement>('.settings-nav-item'))
+    .find(el => el.dataset.cat === categoryId)
+  if (!item) return
+
+  const navRect = nav.getBoundingClientRect()
+  const itemRect = item.getBoundingClientRect()
+  if (!navRect.width || !navRect.height || !itemRect.width || !itemRect.height) return
+
+  const canScrollY = nav.scrollHeight > nav.clientHeight + 1
+  const canScrollX = nav.scrollWidth > nav.clientWidth + 1
+  const outOfViewY = canScrollY && (itemRect.top < navRect.top + 2 || itemRect.bottom > navRect.bottom - 2)
+  const outOfViewX = canScrollX && (itemRect.left < navRect.left + 2 || itemRect.right > navRect.right - 2)
+  if (!outOfViewY && !outOfViewX) return
+
+  const nextTop = outOfViewY
+    ? Math.max(
+        0,
+        Math.min(
+          nav.scrollHeight - nav.clientHeight,
+          nav.scrollTop + (itemRect.top - navRect.top) - (nav.clientHeight - itemRect.height) / 2,
+        ),
+      )
+    : nav.scrollTop
+  const nextLeft = outOfViewX
+    ? Math.max(
+        0,
+        Math.min(
+          nav.scrollWidth - nav.clientWidth,
+          nav.scrollLeft + (itemRect.left - navRect.left) - (nav.clientWidth - itemRect.width) / 2,
+        ),
+      )
+    : nav.scrollLeft
+
+  if (typeof nav.scrollTo === 'function') {
+    nav.scrollTo({ top: nextTop, left: nextLeft, behavior })
+  } else {
+    nav.scrollTop = nextTop
+    nav.scrollLeft = nextLeft
+  }
+}
+
 function SettingsPage() {
   const snap = useSettings()
   const adminPanels = useAdminPanels(snap.category)
+  const railRef = React.useRef<HTMLDivElement | null>(null)
   const panesRef = React.useRef<HTMLDivElement | null>(null)
+  const navDidMountRef = React.useRef(false)
   const [mobileDetail, setMobileDetail] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState('')
   const [searchActiveIndex, setSearchActiveIndex] = React.useState(0)
@@ -104,6 +154,16 @@ function SettingsPage() {
     () => searchGroups.flatMap(group => group.items.map(item => item.entry)),
     [searchGroups],
   )
+
+  React.useEffect(() => {
+    if (searching) return
+    const behavior: ScrollBehavior = navDidMountRef.current ? 'smooth' : 'auto'
+    navDidMountRef.current = true
+    const raf = requestAnimationFrame(() => {
+      ensureNavItemVisible(railRef.current, snap.category, behavior)
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [snap.category, searching])
 
   React.useEffect(() => {
     if (snap.category === 'system') void shared().wbSystemInfoPane?.load?.()
@@ -169,7 +229,7 @@ function SettingsPage() {
 
   return (
     <div className={cn('settings-layout', mobileDetail && 'is-detail', searching && 'is-searching')}>
-      <div className='settings-rail'>
+      <div className='settings-rail' ref={railRef}>
         <SettingsSearchInput
           value={searchQuery}
           onChange={next => {
@@ -199,6 +259,7 @@ function SettingsPage() {
                 setPendingTarget(null)
                 selectCategory(item.id)
                 setMobileDetail(true)
+                requestAnimationFrame(() => ensureNavItemVisible(railRef.current, item.id, 'smooth'))
               }}
             >
               {item.label}

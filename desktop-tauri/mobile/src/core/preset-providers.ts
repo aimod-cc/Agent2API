@@ -82,6 +82,7 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     quirks: {
       headers: { 'HTTP-Referer': 'https://endpoint-proxy.local', 'X-Title': 'Endpoint Proxy' },
     },
+    balance: { scheme: 'openrouter' },
   },
   {
     key: 'huggingface',

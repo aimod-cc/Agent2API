@@ -12,7 +12,7 @@ import {
 import { ScriptPluginSettings } from './plugins-script-settings'
 import { PluginDetailsDialog, type PluginDetailsPane } from './plugins-details'
 import { ScriptPluginInstallNotice } from './plugins-script-install-notice'
-import { cachedPluginIconPath } from './provider-icons'
+import { resolveScriptPluginIconSrc, type ScriptIconProviderRef } from './provider-icons'
 import { getPluginStartup, pluginFailed, pluginPending, refreshPluginStartup, startupForPack, subscribePluginStartup } from './plugin-startup'
 import { requestPluginDiagnostics, usePluginLoadStatus } from './plugin-startup-view'
 import {
@@ -224,7 +224,7 @@ export type ScriptPluginsController = {
   busy: boolean
   failure: string
   failureBanner: PluginErrorBannerState | null
-  iconUrl: (value?: string | null) => string | undefined
+  iconUrl: (value?: string | null, providers?: ReadonlyArray<ScriptIconProviderRef> | null) => string | undefined
   renderInstalled: (pack: ScriptPackage, options: ScriptCardOptions) => React.ReactElement
   renderRecommended: (item: ScriptRecommendation, options: ScriptCardOptions) => React.ReactElement
   dialogs: React.ReactElement
@@ -314,10 +314,11 @@ export function useScriptPluginsController({
       : { active: false, action: '', stage: '', message: '', error: '', updatedAt: 0 }
   ), [state, operationTarget])
 
-  const iconUrl = React.useCallback((value?: string | null) => {
-    const path = cachedPluginIconPath(value)
-    return path ? resolveIcon(path) : undefined
-  }, [resolveIcon])
+  const iconUrl = React.useCallback(
+    (value?: string | null, providers?: ReadonlyArray<ScriptIconProviderRef> | null) =>
+      resolveScriptPluginIconSrc(value, providers, resolveIcon),
+    [resolveIcon],
+  )
 
   React.useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
   React.useEffect(() => () => { onBusyChange?.(false) }, [onBusyChange])
@@ -450,7 +451,7 @@ export function useScriptPluginsController({
       matchedRecommendation={recommendedByPackId.get(pack.id)}
       update={scriptUpdateById.get(pack.id)}
       operation={scriptOperationMatches(operation, pack) ? operation : undefined}
-      icon={iconUrl(pack.icon)}
+      icon={iconUrl(pack.icon, pack.providers)}
       viewMode={options.viewMode}
       compactSource={options.compactSource}
       locked={locked}
@@ -473,7 +474,7 @@ export function useScriptPluginsController({
       key={`script-recommended:${recommendationKey(item)}`}
       item={item}
       operation={scriptOperationMatches(operation, item) ? operation : undefined}
-      icon={iconUrl(item.icon)}
+      icon={iconUrl(item.icon, item.providers)}
       viewMode={options.viewMode}
       compactSource={options.compactSource}
       locked={locked}
@@ -493,14 +494,14 @@ export function useScriptPluginsController({
   const dialogs = <>
     {detailsItem ? <PluginDetailsDialog name={detailsItem.label} version={detailsItem.version} sourceLabel={scriptSourceLabel(detailsItem, t)}
       downloads={detailsItem.downloads}
-      description={recommendedDescription(detailsItem, t)} icon={iconUrl(detailsItem.icon)} t={t} onClose={() => setDetailsRecommendation(null)}
+      description={recommendedDescription(detailsItem, t)} icon={iconUrl(detailsItem.icon, detailsItem.providers)} t={t} onClose={() => setDetailsRecommendation(null)}
       metadata={<>
         <ScriptRepository item={detailsItem} onOpenExternal={onOpenExternal} t={t} />
         {detailsItem.installable === false ? <p className='m-0 text-xs text-warning'>{scriptUnavailableReason(detailsItem, t)}</p> : null}
       </>}
       primaryAction={<PluginInstallButton t={t} disabled={locked || detailsItem.installable === false}
         onClick={() => openInstall({ name: detailsItem.source || detailsItem.name, version: detailsItem.selector ?? detailsItem.version })} />} /> : null}
-    {settingsPack ? <ScriptPluginSettings key={settingsPack.id} pack={settingsPack} icon={iconUrl(settingsPack.icon)} recommended={recommended} t={t}
+    {settingsPack ? <ScriptPluginSettings key={settingsPack.id} pack={settingsPack} icon={iconUrl(settingsPack.icon, settingsPack.providers)} recommended={recommended} t={t}
       initialPane={detailsPane}
       disabled={locked} error={error} request={request} refresh={refresh} onOpenExternal={onOpenExternal} onClose={() => setSettingsId(null)}
       onEnabled={enabled => { void act('/api/plugins/scripts/change', { id: settingsPack.id, action: 'enable', enabled }) }}

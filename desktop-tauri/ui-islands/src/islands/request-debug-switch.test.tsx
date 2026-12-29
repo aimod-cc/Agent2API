@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@ui'
 import { RequestDebugSwitch } from './request-raw-panes'
 import { getSnapshot, renderDebug } from './settings-state'
+import './request-detail'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -85,5 +86,57 @@ describe('RequestDebugSwitch 与 renderDebug 轻量响应', () => {
     })
     const updated = Array.from(container.querySelectorAll('[role="radio"]'))
     expect(updated[0]?.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('请求详情弹窗在关闭按钮左侧提供全屏按钮并支持全屏/还原切换', async () => {
+    ;(window as unknown as { workbuddyDesktop?: unknown }).workbuddyDesktop = {
+      getDebug: vi.fn(async () => ({ debugMode: false, mode: 'off' })),
+    }
+    try {
+      await act(async () => {
+        window.wbRequestDetail?.open('req-full-1', {
+          id: 'req-full-1',
+          rowId: 1,
+          ts: 1_760_000_000_000,
+          status: 200,
+          ok: true,
+          provider: 'openai',
+          model: 'gpt-4o-mini',
+          durationMs: 120,
+          detailsLoaded: true,
+        })
+        await new Promise(resolve => setTimeout(resolve, 30))
+      })
+
+      const dialog = document.querySelector<HTMLElement>('[data-slot="dialog-content"]')
+      const closeBtn = document.querySelector<HTMLButtonElement>('[data-slot="dialog-close"]')
+      const fsBtn = document.querySelector<HTMLButtonElement>('button[aria-label="全屏"]')
+      expect(dialog).not.toBeNull()
+      expect(closeBtn).not.toBeNull()
+      expect(fsBtn).not.toBeNull()
+      expect(fsBtn?.nextElementSibling).toBe(closeBtn)
+      expect(dialog?.getAttribute('data-fullscreen')).toBeNull()
+
+      await act(async () => {
+        fsBtn?.click()
+        await new Promise(resolve => setTimeout(resolve, 20))
+      })
+      const exitBtn = document.querySelector<HTMLButtonElement>('button[aria-label="退出全屏"]')
+      expect(exitBtn).not.toBeNull()
+      expect(exitBtn?.getAttribute('aria-pressed')).toBe('true')
+      expect(dialog?.getAttribute('data-fullscreen')).toBe('true')
+      expect(dialog?.className).toContain('req-detail-fullscreen')
+
+      await act(async () => {
+        exitBtn?.click()
+        await new Promise(resolve => setTimeout(resolve, 20))
+      })
+      expect(document.querySelector('button[aria-label="全屏"]')).not.toBeNull()
+      expect(dialog?.getAttribute('data-fullscreen')).toBeNull()
+    } finally {
+      await act(async () => {
+        window.wbRequestDetail?.close()
+      })
+    }
   })
 })

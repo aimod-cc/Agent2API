@@ -151,6 +151,14 @@ impl Binding {
 }
 
 #[derive(Clone)]
+enum Scope {
+    Check,
+    LocalPrepare(Arc<BTreeMap<String, Target>>),
+    IsolatedPrepare,
+    RemotePrepare(Arc<BTreeMap<String, super::Secret>>),
+}
+
+#[derive(Clone)]
 pub struct Call {
     host: Weak<Host>,
     runtime: Weak<Runtime>,
@@ -161,26 +169,49 @@ pub struct Call {
     platform: String,
     manager: Option<Source>,
     executable: Option<PathBuf>,
-    resources: Option<Arc<BTreeMap<String, Target>>>,
-    remote_existing: Option<Arc<BTreeMap<String, super::Secret>>>,
+    scope: Scope,
     origin: Option<Arc<LaunchOrigin>>,
     reads: Arc<Mutex<BTreeMap<String, super::Secret>>>,
     cancel: tokio_util::sync::CancellationToken,
 }
 
 impl Call {
-    pub fn new(binding: &Binding, manager: Caller, executable: Option<PathBuf>, resources: Option<Arc<BTreeMap<String, Target>>>) -> Self {
-        Self { host: Arc::downgrade(&binding.host), runtime: Arc::downgrade(&binding.runtime), generation: binding.generation,
-            provider: binding.provider.clone(), account: binding.account.clone(), client: binding.client.id.clone(),
-            platform: binding.client.platform.clone(), manager: manager.local_source().cloned(), executable, resources,
-            remote_existing: None, origin: binding.origin.clone(), reads: Arc::new(Mutex::new(BTreeMap::new())), cancel: tokio_util::sync::CancellationToken::new() }
+    fn from_binding(binding: &Binding, manager: Option<Source>, executable: Option<PathBuf>, scope: Scope) -> Self {
+        Self {
+            host: Arc::downgrade(&binding.host),
+            runtime: Arc::downgrade(&binding.runtime),
+            generation: binding.generation,
+            provider: binding.provider.clone(),
+            account: binding.account.clone(),
+            client: binding.client.id.clone(),
+            platform: binding.client.platform.clone(),
+            manager,
+            executable,
+            scope,
+            origin: binding.origin.clone(),
+            reads: Arc::new(Mutex::new(BTreeMap::new())),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        }
     }
 
-    pub fn new_remote(binding: &Binding, existing: Option<BTreeMap<String, super::Secret>>) -> Self {
-        Self { host: Arc::downgrade(&binding.host), runtime: Arc::downgrade(&binding.runtime), generation: binding.generation,
-            provider: binding.provider.clone(), account: binding.account.clone(), client: binding.client.id.clone(),
-            platform: binding.client.platform.clone(), manager: None, executable: None, resources: None,
-            remote_existing: existing.map(Arc::new), origin: binding.origin.clone(), reads: Arc::new(Mutex::new(BTreeMap::new())), cancel: tokio_util::sync::CancellationToken::new() }
+    pub fn new_check(binding: &Binding, manager: Caller) -> Self {
+        Self::from_binding(binding, manager.local_source().cloned(), None, Scope::Check)
+    }
+
+    pub fn new_prepare(binding: &Binding, manager: Caller, executable: PathBuf, resources: Arc<BTreeMap<String, Target>>) -> Self {
+        Self::from_binding(binding, manager.local_source().cloned(), Some(executable), Scope::LocalPrepare(resources))
+    }
+
+    pub fn new_isolated(binding: &Binding, manager: Caller, executable: PathBuf) -> Self {
+        Self::from_binding(binding, manager.local_source().cloned(), Some(executable), Scope::IsolatedPrepare)
+    }
+
+    pub fn new_remote_check(binding: &Binding) -> Self {
+        Self::from_binding(binding, None, None, Scope::Check)
+    }
+
+    pub fn new_remote_prepare(binding: &Binding, existing: BTreeMap<String, super::Secret>) -> Self {
+        Self::from_binding(binding, None, None, Scope::RemotePrepare(Arc::new(existing)))
     }
 
     pub fn with_cancel(mut self, cancel: tokio_util::sync::CancellationToken) -> Self { self.cancel = cancel; self }
@@ -209,23 +240,28 @@ impl Call {
         self.origin.as_ref().ok_or("当前调用没有原账号凭证来源")?.update(self.manager.as_ref(), expect, secret, public)
     }
 
-    pub fn preparing(&self) -> bool { self.resources.is_some() || self.remote_existing.is_some() }
+    pub fn preparing(&self) -> bool { !matches!(self.scope, Scope::Check) }
 
     pub fn context(&self) -> Value { json!({ "client": self.client, "platform": self.platform, "preparing": self.preparing() }) }
 
     pub fn read(&self, resource: &str) -> Result<Value, String> {
-        if let Some(remote) = &self.remote_existing {
-            let value = remote.get(resource).ok_or("当前调用不能读取此客户端资源")?;
-            return Ok(value.0.clone());
+        match &self.scope {
+            Scope::RemotePrepare(remote) => {
+                let value = remote.get(resource).ok_or("当前调用不能读取此客户端资源")?;
+                Ok(value.0.clone())
+            }
+            Scope::LocalPrepare(resources) => {
+                let target = resources.get(resource).ok_or("当前调用不能读取此客户端资源")?;
+                if self.executable.is_none() { return Err("本次客户端路径未确认".into()); }
+                let mut reads = self.reads.lock().map_err(|_| "本机凭证读取快照不可用")?;
+                if let Some(before) = reads.get(resource) { return Ok(target.exposed(&before.0)); }
+                let before = super::Secret(target.snapshot()?);
+                let value = target.exposed(&before.0);
+                reads.insert(resource.to_string(), before);
+                Ok(value)
+            }
+            Scope::Check | Scope::IsolatedPrepare => Err("当前调用不能读取此客户端资源".into()),
         }
-        let target = self.resources.as_ref().and_then(|resources| resources.get(resource)).ok_or("当前调用不能读取此客户端资源")?;
-        if self.executable.is_none() { return Err("本次客户端路径未确认".into()); }
-        let mut reads = self.reads.lock().map_err(|_| "本机凭证读取快照不可用")?;
-        if let Some(before) = reads.get(resource) { return Ok(target.exposed(&before.0)); }
-        let before = super::Secret(target.snapshot()?);
-        let value = target.exposed(&before.0);
-        reads.insert(resource.to_string(), before);
-        Ok(value)
     }
 
     pub fn observed(&self) -> Result<BTreeMap<String, Value>, String> {
@@ -235,3 +271,68 @@ impl Call {
 }
 
 fn digest(bytes: &[u8; 32]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stub_call(executable: Option<PathBuf>, scope: Scope) -> Call {
+        Call {
+            host: Weak::new(),
+            runtime: Weak::new(),
+            generation: 0,
+            provider: "antigravity".into(),
+            account: "acc-test".into(),
+            client: "classic".into(),
+            platform: "windows".into(),
+            manager: None,
+            executable,
+            scope,
+            origin: None,
+            reads: Arc::new(Mutex::new(BTreeMap::new())),
+            cancel: tokio_util::sync::CancellationToken::new(),
+        }
+    }
+
+    #[test]
+    fn check_scope_is_read_only_and_not_preparing() {
+        let call = stub_call(None, Scope::Check);
+        assert!(!call.preparing());
+        assert_eq!(call.context()["preparing"], json!(false));
+        assert_eq!(call.read("oauth"), Err("当前调用不能读取此客户端资源".into()));
+        assert_eq!(
+            call.update(&json!({}), &json!({}), &json!({})),
+            Err("本机启动资格检查不能修改账号".into())
+        );
+    }
+
+    #[test]
+    fn isolated_scope_is_preparing_but_cannot_read_primary_resources() {
+        let call = stub_call(Some(PathBuf::from("Antigravity.exe")), Scope::IsolatedPrepare);
+        assert!(call.preparing());
+        assert_eq!(call.context()["preparing"], json!(true));
+        assert_eq!(call.read("oauth"), Err("当前调用不能读取此客户端资源".into()));
+        assert_eq!(
+            call.update(&json!({}), &json!({}), &json!({})),
+            Err("当前调用没有原账号凭证来源".into())
+        );
+    }
+
+    #[test]
+    fn local_and_remote_prepare_scopes_report_preparing() {
+        let local = stub_call(
+            Some(PathBuf::from("Antigravity.exe")),
+            Scope::LocalPrepare(Arc::new(BTreeMap::new())),
+        );
+        assert!(local.preparing());
+        assert_eq!(local.context()["preparing"], json!(true));
+
+        let mut existing = BTreeMap::new();
+        existing.insert("state".into(), super::super::Secret(json!({ "ok": true })));
+        let remote = stub_call(None, Scope::RemotePrepare(Arc::new(existing)));
+        assert!(remote.preparing());
+        assert_eq!(remote.context()["preparing"], json!(true));
+        assert_eq!(remote.read("state"), Ok(json!({ "ok": true })));
+        assert_eq!(remote.read("oauth"), Err("当前调用不能读取此客户端资源".into()));
+    }
+}

@@ -13,6 +13,7 @@ import { PluginSanitizeSection, SanitizeRuleEditor, SanitizeRulesTable } from '.
 export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
   const state = snap.sanitize
   const [on, setOn] = React.useState(state.on)
+  const [toolDescriptions, setToolDescriptions] = React.useState(state.toolDescriptions)
   const [rules, setRules] = React.useState(state.rules)
   const [providers, setProviders] = React.useState(state.providers)
   const [scope, setScope] = React.useState<'all' | 'selected'>(state.providers.length ? 'selected' : 'all')
@@ -26,6 +27,7 @@ export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
 
   React.useEffect(() => {
     setOn(state.on)
+    setToolDescriptions(state.toolDescriptions)
     setRules(state.rules)
     setProviders(state.providers)
     setScope(state.providers.length ? 'selected' : 'all')
@@ -36,7 +38,9 @@ export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
   const selected = scope === 'all' ? [] : providers
   const sameProviders = selected.length === state.providers.length
     && selected.every(id => state.providers.includes(id))
-  const dirty = ready && (on !== state.on || !sameRules(rules, state.rules)
+  const dirty = ready && (on !== state.on
+    || (state.toolDescriptionsEditable && toolDescriptions !== state.toolDescriptions)
+    || !sameRules(rules, state.rules)
     || !sameProviders || (restore && state.customRules))
   const defaultLabel = restore || (!state.customRules && sameRules(rules, state.defaults))
   const saveStatus = <span className='hint mr-auto'>
@@ -59,6 +63,9 @@ export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
     const patch: SanitizePatch = {}
     if (on !== state.on) patch.sanitizeBlacklistFingerprints = on
     if (state.editable) {
+      if (state.toolDescriptionsEditable && toolDescriptions !== state.toolDescriptions) {
+        patch.sanitizeToolDescriptions = toolDescriptions
+      }
       if (restore) patch.sanitizeFingerprintRules = null
       else if (!sameRules(rules, state.rules)) {
         patch.sanitizeFingerprintRules = rules.map(({ roles, ...rule }) =>
@@ -88,6 +95,14 @@ export function SanitizePanel({ snap }: { snap: SettingsSnapshot }) {
             <Switch id='settings-sanitize' checked={on} disabled={!ready || busy} onCheckedChange={setOn} />
             {t('按词表替换或删除出站请求中的指定文本与表头')}
           </Label>
+          {editable && state.toolDescriptionsEditable ? <div className='flex flex-col gap-1'>
+            <Label htmlFor='settings-sanitize-tools' className='flex items-center gap-2'>
+              <Switch id='settings-sanitize-tools' checked={toolDescriptions} disabled={disabled}
+                onCheckedChange={setToolDescriptions} />
+              {t('清洗工具描述')}
+            </Label>
+            <div className='hint pl-10'>{t('开启后，仅对工具定义顶层的说明文字应用「全部角色」规则，不改工具名与参数结构。')}</div>
+          </div> : null}
         </div>
         <div className='settings-state'>
           {!ready ? (state.status === 'loading' ? STATES.appLoading : STATES.sanitizeUnavailable)

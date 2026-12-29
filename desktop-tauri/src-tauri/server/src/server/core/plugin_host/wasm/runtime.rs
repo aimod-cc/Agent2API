@@ -427,6 +427,9 @@ impl Runtime {
                             if !matches!(method, super::desktop_launch::declaration::CHECK | super::desktop_launch::declaration::PREPARE) {
                                 return Err(proto::WireError::with_code("本机启动上下文不能用于其他操作", "forbidden"));
                             }
+                            if call.preparing() != (method == super::desktop_launch::declaration::PREPARE) {
+                                return Err(proto::WireError::with_code("本机启动上下文阶段与调用方法不匹配", "forbidden"));
+                            }
                             call.validate(&context)?;
                             context.desktop_launch = Some(call);
                         }

@@ -337,8 +337,13 @@ pub(super) async fn send_body<'a>(
         None => role_base,
     };
     // ── ② 关键词替换层（全局词表 + 插件专属规则，核心规则见 `core::sanitize`）──
+    let sanitize_options = ctx.sanitize.options();
     let body = if ctx.sanitize.applies_to(provider_id) {
-        match crate::server::core::sanitize::sanitize_body(after_prompt.as_ref(), &ctx.sanitize.rules) {
+        match crate::server::core::sanitize::sanitize_body_with_options(
+            after_prompt.as_ref(),
+            &ctx.sanitize.rules,
+            sanitize_options,
+        ) {
             Some((scrubbed, hits)) => {
                 if !hits.is_empty() {
                     ctx.telemetry.note_sensitive_hits(&hits);
@@ -351,7 +356,11 @@ pub(super) async fn send_body<'a>(
         after_prompt
     };
     let body = if let Some(plugin_rules) = ctx.sanitize.plugin_rules_for(provider_id) {
-        match crate::server::core::sanitize::sanitize_body(body.as_ref(), &plugin_rules) {
+        match crate::server::core::sanitize::sanitize_body_with_options(
+            body.as_ref(),
+            &plugin_rules,
+            sanitize_options,
+        ) {
             Some((scrubbed, hits)) => {
                 if !hits.is_empty() {
                     ctx.telemetry.note_sensitive_hits(&hits);
