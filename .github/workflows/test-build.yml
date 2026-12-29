@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: '要构建的分支、提交 SHA 或标签（默认 beta，留空取当前分支）'
+        description: '要构建的分支、提交 SHA 或标签（默认 main，留空取当前分支）'
         required: false
-        default: 'beta'
+        default: 'main'
         type: string
       all_platforms:
         description: '构建全部平台（勾选后忽略以下单项开关）'

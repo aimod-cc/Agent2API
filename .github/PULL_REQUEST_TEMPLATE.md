@@ -1,7 +1,7 @@
 <!--
 提交前请先阅读仓库内的提 PR 指南：.agents/skills/pr-guide/SKILL.md
 Before opening a PR, please read .agents/skills/pr-guide/SKILL.md.
-注意：目标分支（base）必须选 beta；新功能或架构改动须先在 Issues 中讨论确认。
+注意：目标分支（base）请选 main；新功能或架构改动须先在 Issues 中讨论确认。
 -->
 
 ## 改动说明 / Summary
@@ -25,7 +25,7 @@ Before opening a PR, please read .agents/skills/pr-guide/SKILL.md.
 
 ## 提交前自查 / Pre-Submission Checklist
 
-- [ ] 本 PR 目标分支（base）为 **`beta`**（非 `main`）
+- [ ] 本 PR 目标分支（base）为 **`main`**
 - [ ] 本 PR 只聚焦单一明确目标，未夹带无关改动，且**未修改任何版本号或发版流程**
 - [ ] 改动属于主程序职责，未将单个提供商的专属文案或业务特判硬编码进主程序通用层
 - [ ] 如新增配置项、策略或规则，已补齐后端校验、上下游消费方（含权限/预演/快照）以及对应前端界面与兼容处理，无半成品或保存死锁风险

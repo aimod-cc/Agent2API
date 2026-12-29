@@ -55,7 +55,7 @@ Agent2API 是一个 **AI 路由网关 + Agent 客户端接管**项目。它将�
   - 群 2：`1130894674`
   - 群 3：`1108276647`
 - **Telegram 群**：<https://t.me/+9gM8YPvgRL02NGRl>
-- **🐛 问题反馈与贡献**：欢迎通过 [Issues](https://github.com/aimod-cc/Agent2API/issues) 反馈 Bug 或讨论新功能；提交 PR 请先阅读 [提 PR 指南](../.agents/skills/pr-guide/SKILL.md)（目标分支选 `beta`，新功能请先提 Issue 确认，单家提供商适配问题请前往对应插件仓库）。
+- **🐛 问题反馈与贡献**：欢迎通过 [Issues](https://github.com/aimod-cc/Agent2API/issues) 反馈 Bug 或讨论新功能；提交 PR 请先阅读 [提 PR 指南](../.agents/skills/pr-guide/SKILL.md)（目标分支选 `main`，新功能请先提 Issue 确认，单家提供商适配问题请前往对应插件仓库）。
 - **💖 赞赏**：如果 Agent2API 帮到了你，欢迎[请作者喝杯咖啡](./SPONSOR.md)；赞赏完全自愿，不解锁任何功能。
 - **🤝 赞助 / 商务合作**：想赞助本项目，或想让你的产品出现在这里？发邮件到 [541675139@qq.com](mailto:541675139@qq.com)。
 

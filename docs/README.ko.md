@@ -55,7 +55,7 @@ Agent2API는 **AI 라우팅 게이트웨이와 Agent 클라이언트 설정 관�
   - 그룹 2: `1130894674`
   - 그룹 3: `1108276647`
 - **Telegram 그룹**: <https://t.me/+9gM8YPvgRL02NGRl>
-- **🐛 피드백 및 기여**: 버그 제보나 기능 제안은 [Issues](https://github.com/aimod-cc/Agent2API/issues)를 이용해 주세요. PR을 제출하기 전에 [PR 가이드](../.agents/skills/pr-guide/SKILL.md)를 먼저 읽어 주세요(대상 브랜치는 `beta`, 새 기능은 Issue에서 사전 논의, 개별 공급자 수정은 해당 플러그인 저장소로 제출).
+- **🐛 피드백 및 기여**: 버그 제보나 기능 제안은 [Issues](https://github.com/aimod-cc/Agent2API/issues)를 이용해 주세요. PR을 제출하기 전에 [PR 가이드](../.agents/skills/pr-guide/SKILL.md)를 먼저 읽어 주세요(대상 브랜치는 `main`, 새 기능은 Issue에서 사전 논의, 개별 공급자 수정은 해당 플러그인 저장소로 제출).
 - **💖 후원**: Agent2API가 도움이 되셨다면 [작성자에게 커피 한 잔](./SPONSOR.md)도 환영합니다. 후원은 자발적이며 아무 기능도 해제되지 않습니다.
 - **🤝 스폰서 / 비즈니스**: 프로젝트를 후원하거나 여기에 제품을 소개하고 싶다면 [541675139@qq.com](mailto:541675139@qq.com)으로 메일 주세요.
 

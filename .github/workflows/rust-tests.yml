@@ -2,14 +2,14 @@ name: rust-tests
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main]
     paths:
       - 'desktop-tauri/src-tauri/**'
       - 'scripts/cargo-test.mjs'
       - '.github/workflows/rust-tests.yml'
       - 'package.json'
   pull_request:
-    branches: [main, beta]
+    branches: [main]
     paths:
       - 'desktop-tauri/src-tauri/**'
       - 'scripts/cargo-test.mjs'
@@ -62,7 +62,7 @@ jobs:
 
   coverage:
     name: 服务端覆盖率报告
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/beta')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

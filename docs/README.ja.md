@@ -55,7 +55,7 @@ Agent2API は **AI ルーティングゲートウェイと Agent クライアン
   - グループ 2：`1130894674`
   - グループ 3：`1108276647`
 - **Telegram グループ**: <https://t.me/+9gM8YPvgRL02NGRl>
-- **🐛 フィードバックと貢献**: 不具合報告や機能提案は [Issues](https://github.com/aimod-cc/Agent2API/issues) へお寄せください。PR を作成する前に [PR ガイド](../.agents/skills/pr-guide/SKILL.md) をお読みください（ベースブランチは `beta`、新機能は事前に Issue で相談、個別プロバイダーの修正は各プラグインリポジトリへ）。
+- **🐛 フィードバックと貢献**: 不具合報告や機能提案は [Issues](https://github.com/aimod-cc/Agent2API/issues) へお寄せください。PR を作成する前に [PR ガイド](../.agents/skills/pr-guide/SKILL.md) をお読みください（ベースブランチは `main`、新機能は事前に Issue で相談、個別プロバイダーの修正は各プラグインリポジトリへ）。
 - **💖 支援**: Agent2API がお役に立ったら、[作者にコーヒーをおごる](./SPONSOR.md)のも歓迎です。支援は任意で、機能の解放などはありません。
 - **🤝 スポンサー / ビジネス**: スポンサーになりたい、またはここに製品を掲載したい場合は [541675139@qq.com](mailto:541675139@qq.com) までメールでご連絡ください。
 

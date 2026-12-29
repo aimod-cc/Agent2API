@@ -13,7 +13,7 @@
  *   --dry-run        仅展示将修改的版本位置，不改文件、不跑构建
  *   --skip-checks    改完版本后跳过 cargo check 与 npm run mobile:build
  *   --full-frontend  额外重编 ui-islands 与 i18n（等同 CI 的完整前端同源重建）
- *   --allow-branch   忽略「正式版在 main、beta 版在 beta」的分支校验
+ *   --allow-branch   忽略「必须在 main 分支发布」的分支校验
  *   --force          工作区存在未提交改动时也继续修改版本号
  */
 import { existsSync, readFileSync } from 'node:fs'
@@ -191,12 +191,11 @@ function main() {
   const rows = readCurrentVersions()
   const currentVersion = rows[0].current
   const targetVersion = resolveTargetVersion(currentVersion, spec)
-  const targetSemver = parseSemver(targetVersion)
-  const isBeta = targetSemver.prerelease.length > 0
+  parseSemver(targetVersion)
   const branch = execText('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT })
 
   if (!flags.has('allow-branch')) {
-    const expectedBranch = isBeta ? 'beta' : 'main'
+    const expectedBranch = 'main'
     if (branch !== expectedBranch) {
       throw new Error(`当前分支是 ${branch}，而目标版本 ${targetVersion} 应在 ${expectedBranch} 分支上发布；确认无误可加 --allow-branch`)
     }

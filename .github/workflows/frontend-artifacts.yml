@@ -6,7 +6,7 @@ name: frontend-artifacts
 # 本仓库把构建产物**入库**（`ui/islands/ui.js`、`ui/islands/ui.css`、
 # `ui/islands/login.js`、`ui/i18n/**`、`ui/m/**`），而 Tauri 打包的正是 `ui/` 这个静态目录（见 tauri.conf.json 的
 # frontendDist）—— 也就是说上线的字节就是仓库里那几份。于是「只改源码不重新构建」
-# 与「手改产物」都能一路合进 beta 并被打进安装包，而常规 review 看不出 1.1 MB
+# 与「手改产物」都能一路合进 main 并被打进安装包，而常规 review 看不出 1.1 MB
 # 压缩文件里少了什么。
 #
 # 2026-10 合并 #228 / #235 时踩到过这个面：两个 PR 各自重建过产物，在 `ui.js` 上
@@ -27,9 +27,9 @@ name: frontend-artifacts
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main]
   pull_request:
-    branches: [main, beta]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

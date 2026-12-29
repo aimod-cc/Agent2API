@@ -226,7 +226,7 @@ async function runGate(repo, targetSha) {
       }
 
       if (attempt >= TRIGGER_GRACE_ATTEMPTS) {
-        console.error(`::error::未找到提交 ${targetSha} 对应的工作流 ${wf} 运行记录，且无满足安全复用条件的祖先通过记录。请先将发布提交推送到 main 或 beta 分支以触发并通过 CI 校验，再推送版本标签。`)
+        console.error(`::error::未找到提交 ${targetSha} 对应的工作流 ${wf} 运行记录，且无满足安全复用条件的祖先通过记录。请先将发布提交推送到 main 分支以触发并通过 CI 校验，再推送版本标签。`)
         process.exit(1)
       }
       allPassed = false
