@@ -92,7 +92,7 @@ const DOMAIN_RULES = [
   // AI 助手（侧边栏「智能」组的一级页 + 设置页「AI 助手」分类）：
   // 对话页、工具集、设置面板三块
   { domain: 'assistant', files: ['AssistantPage.tsx', 'ChatView.tsx', 'AssistantHistory.tsx', 'AssistantModelPicker.tsx', 'assistant.ts', 'assistantTools.ts', 'MarkdownLite.tsx'], prefixes: ['assistant-'] },
-  { domain: 'update', files: ['upgrade-panel.js', 'UpdateProxySettings.tsx', 'RequiredUpdateGate.tsx', 'updates.ts', 'updater.ts', 'desktop-client-update-card.tsx'], prefixes: ['update-'] },
+  { domain: 'update', files: ['upgrade-panel.js', 'UpdateProxySettings.tsx', 'RequiredUpdateGate.tsx', 'updates.ts', 'updater.ts', 'gateway-updater.ts', 'SettingsUpdatesSection.tsx', 'SettingsMobileUpdateCard.tsx', 'SettingsGatewayUpdateCard.tsx', 'desktop-client-update-card.tsx'], prefixes: ['update-'] },
   { domain: 'keys', files: ['keys-page.tsx', 'KeysPage.tsx', 'KeysView.tsx', 'KeysFilterSheet.tsx', 'KeyUsageLimitCard.tsx', 'model-api-key.ts', 'model-api-key-field.tsx', 'model-api-key-memory.ts', 'use-model-api-keys.ts'], prefixes: ['keys-'] },
   { domain: 'proxies', files: ['ProxiesPage.tsx', 'proxies-page.tsx', 'proxies-columns.ts', 'proxies-state.ts', 'proxies-dialogs.tsx', 'proxy-editor-sheet.tsx', 'proxy-retirement-dialog.tsx', 'proxy-import.ts', 'proxy-batch-editor.tsx', 'proxy-pool-cache.ts', 'sponsor.ts', 'sponsor-card.tsx', 'proxy-sponsor-cards.tsx'] },
   { domain: 'docs', files: ['docs-page.tsx', 'DocsPage.tsx', 'DocsProviderData.ts', 'provider-docs-view.tsx', 'docs-markdown.tsx', 'docs-bundle.ts'], prefixes: ['docs-provider-', 'docs-api-', 'docs-bundle-'] },
@@ -107,7 +107,7 @@ const DOMAIN_RULES = [
   // 单开一个域会让 i18n-src 多出五份几乎空的 JSON —— 归 common，与它实际
   // 的规模相称。菜单名「提供商插件」在 sidebar-layout.js 里，归 settings 域
   // （侧边栏布局那条规则已经收了它）。
-  { domain: 'common', files: ['runtime-capacity.ts', 'runtime-capacity-panel.tsx', 'plugin-artwork-appearance.ts', 'plugin-artwork.tsx', 'plugin-permission-reads.ts', 'plugin-task-settings.tsx', 'plugin-tasks.tsx', 'plugin-task-types.ts', 'plugin-helpers.tsx', 'plugin-managed-task-permissions.tsx', 'plugin-startup.ts', 'plugin-startup-view.tsx', 'plugin-hidden.ts', 'plugins.ts', 'PluginsPage.tsx', 'PluginCards.tsx', 'PluginSettingsSheet.tsx', 'PluginPackSettingsSheet.tsx'], prefixes: ['plugins-'] },
+  { domain: 'common', files: ['runtime-capacity.ts', 'runtime-capacity-panel.tsx', 'plugin-artwork-appearance.ts', 'plugin-artwork.tsx', 'plugin-permission-reads.ts', 'plugin-task-settings.tsx', 'plugin-tasks.tsx', 'plugin-task-types.ts', 'plugin-helpers.tsx', 'plugin-managed-task-permissions.tsx', 'plugin-startup.ts', 'plugin-startup-view.tsx', 'plugin-hidden.ts', 'plugins.ts', 'plugin-updater.ts', 'PluginUpdatesSheet.tsx', 'PluginsPage.tsx', 'PluginCards.tsx', 'PluginSettingsSheet.tsx', 'PluginPackSettingsSheet.tsx'], prefixes: ['plugins-'] },
 ]
 
 /* ─── 文件枚举 ─────────────────────────────── */

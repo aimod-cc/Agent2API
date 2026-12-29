@@ -25,6 +25,7 @@ pub struct ChatFromResponsesStream {
     tools: Vec<ToolSlot>,
     tool_aliases: BTreeMap<ToolKey, usize>,
     usage: Option<Value>,
+    service_tier: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -61,7 +62,13 @@ impl ChatFromResponsesStream {
             tools: Vec::new(),
             tool_aliases: BTreeMap::new(),
             usage: None,
+            service_tier: None,
         }
+    }
+
+    /// 取走最近一次从上游 Responses 事件观测到的 `service_tier`（如 `priority` / `fast` / `default`）。
+    pub fn take_service_tier(&mut self) -> Option<String> {
+        self.service_tier.take()
     }
 
     /// 严格模式：内置订阅必须提供正常完成或已知截断的终态，不能靠 EOF 猜成功。
@@ -151,6 +158,15 @@ impl ChatFromResponsesStream {
             })
         {
             self.usage = Some(usage.clone());
+        }
+        if let Some(tier) = event
+            .pointer("/response/service_tier")
+            .or_else(|| event.get("service_tier"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            self.service_tier = Some(tier.to_string());
         }
         let kind = string_field(event, "type").to_lowercase();
         if self.strict
@@ -665,5 +681,18 @@ mod tests {
             "严格模式沿用既有的截断报错，文案不变"
         );
         assert!(output.ends_with("data: [DONE]\n\n"), "以 [DONE] 收尾");
+    }
+
+    #[test]
+    fn captures_latest_service_tier_including_downgrade_to_default() {
+        let mut stream = ChatFromResponsesStream::new("gpt-6");
+        let created = b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"service_tier\":\"priority\"}}\n\n";
+        let _ = stream.push(created);
+        assert_eq!(stream.take_service_tier().as_deref(), Some("priority"));
+
+        let completed = b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"service_tier\":\"default\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5}}}\n\n";
+        let _ = stream.push(completed);
+        assert_eq!(stream.take_service_tier().as_deref(), Some("default"));
+        assert_eq!(stream.take_service_tier(), None);
     }
 }

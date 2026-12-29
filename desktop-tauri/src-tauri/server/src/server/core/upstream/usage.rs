@@ -1239,7 +1239,7 @@ impl RequestTelemetry {
             self.flush_live(&guard);
         }
         drop(guard);
-        if outcome == "admitted" && waited_ms > 0 {
+        if (outcome == "admitted" && waited_ms > 0) || outcome.starts_with("overflow_") {
             self.note_local_queue_wait(reason, waited_ms);
         }
     }
@@ -1247,14 +1247,18 @@ impl RequestTelemetry {
     /// 记录本次转发在选路准入阶段经历的本地排队等待，待该轮尝试启动时写入尝试明细。
     pub fn note_local_queue_wait(&self, reason: &str, waited_ms: u64) {
         let reason = reason.trim();
-        if reason.is_empty() || waited_ms == 0 {
+        if reason.is_empty() {
             return;
         }
-        let secs = waited_ms as f64 / 1000.0;
-        let text = if secs >= 10.0 {
-            format!("{reason}（等待 {:.1} 秒）", secs)
+        let text = if waited_ms == 0 {
+            reason.to_string()
         } else {
-            format!("{reason}（等待 {:.2} 秒）", secs)
+            let secs = waited_ms as f64 / 1000.0;
+            if secs >= 10.0 {
+                format!("{reason}（等待 {:.1} 秒）", secs)
+            } else {
+                format!("{reason}（等待 {:.2} 秒）", secs)
+            }
         };
         if let Ok(mut slot) = self.pending_queue_notice.lock() {
             *slot = Some(text);

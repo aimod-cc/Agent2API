@@ -21,6 +21,7 @@ pub(super) struct ProtocolTranslateStream {
     terminal_grace_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
     terminal_grace_expired: bool,
     terminal_grace_drained: usize,
+    telemetry: Option<Arc<RequestTelemetry>>,
     capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
 }
 
@@ -44,6 +45,13 @@ impl TranslateMachine {
             Self::Responses(machine) => machine.finish(),
             Self::Anthropic(machine) => machine.finish(),
             Self::Gemini(machine) => machine.finish(),
+        }
+    }
+
+    fn take_service_tier(&mut self) -> Option<String> {
+        match self {
+            Self::Responses(machine) => machine.take_service_tier(),
+            Self::Anthropic(_) | Self::Gemini(_) => None,
         }
     }
 
@@ -87,7 +95,7 @@ impl ProtocolTranslateStream {
             Box::pin(described),
             Duration::from_millis(crate::server::config::timeout_settings().stream_idle_ms()),
         );
-        Self::from_stream(kind, model, session, guarded, capture)
+        Self::from_stream(kind, model, session, guarded, Some(telemetry.clone()), capture)
     }
 
     fn from_stream(
@@ -95,6 +103,7 @@ impl ProtocolTranslateStream {
         model: &str,
         session: &str,
         inner: futures::stream::BoxStream<'static, Result<bytes::Bytes, std::io::Error>>,
+        telemetry: Option<Arc<RequestTelemetry>>,
         capture: Option<Arc<crate::server::core::debug_traffic::TrafficCapture>>,
     ) -> Self {
         Self {
@@ -116,7 +125,14 @@ impl ProtocolTranslateStream {
             terminal_grace_sleep: None,
             terminal_grace_expired: false,
             terminal_grace_drained: 0,
+            telemetry,
             capture,
+        }
+    }
+
+    fn record_service_tier(&mut self) {
+        if let (Some(telemetry), Some(tier)) = (&self.telemetry, self.machine.take_service_tier()) {
+            telemetry.record_response_service_tier(&tier);
         }
     }
 
@@ -144,6 +160,7 @@ impl ProtocolTranslateStream {
         for frame in self.machine.finish() {
             self.pending.push_back(frame);
         }
+        self.record_service_tier();
     }
 }
 
@@ -196,6 +213,7 @@ impl futures::Stream for ProtocolTranslateStream {
                     for frame in self.machine.push(&bytes) {
                         self.pending.push_back(frame);
                     }
+                    self.record_service_tier();
                     // 翻译器到了终态：错误帧与 [DONE] 已经在 pending 里，不必再等上游
                     // 自己结束 —— 继续读只会让上游连接与请求槽位被占着，上游持续发送时
                     // 空闲守卫也不会触发。上游当场放掉，不等包装层被下游放掉（下游停读时
@@ -411,6 +429,7 @@ mod tests {
             "",
             guarded,
             None,
+            None,
         )
         .with_terminal_grace(Duration::from_millis(100));
 
@@ -445,6 +464,7 @@ mod tests {
             "",
             guarded,
             None,
+            None,
         )
         .with_terminal_grace(Duration::from_secs(5));
 
@@ -453,5 +473,32 @@ mod tests {
         assert!(output.contains("\"finish_reason\":\"stop\""), "应补齐 finish_reason: {output}");
         assert!(output.contains("\"total_tokens\":20"), "应保留完整 Token: {output}");
         assert!(output.ends_with("data: [DONE]\n\n"), "应正常以 [DONE] 收尾: {output}");
+    }
+
+    #[tokio::test]
+    async fn responses_translate_stream_records_response_service_tier_on_telemetry() {
+        let chunks = vec![
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"service_tier\":\"priority\"}}\n\n",
+            )),
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(
+                b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"service_tier\":\"default\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}}\n\n",
+            )),
+        ];
+        let telemetry = Arc::new(RequestTelemetry::new());
+        let mut stream = ProtocolTranslateStream::from_stream(
+            OutboundKind::Responses,
+            "gpt-6",
+            "",
+            Box::pin(futures::stream::iter(chunks)),
+            Some(telemetry.clone()),
+            None,
+        );
+        let _ = drain(&mut stream).await;
+        let snapshot = telemetry.snapshot();
+        assert_eq!(
+            snapshot.route.as_ref().and_then(|route| route.pointer("/serviceTier/response")),
+            Some(&serde_json::json!("default"))
+        );
     }
 }

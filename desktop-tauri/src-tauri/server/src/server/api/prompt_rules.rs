@@ -137,8 +137,8 @@ fn resolve_preview_upstream_model(provider: &str, model: &str, explicit_upstream
                     return None;
                 }
                 Some(
-                    crate::server::core::routing_groups::catalog_model(&member.provider, raw)
-                        .map(|item| crate::server::core::models::model_id(&item))
+                    crate::server::core::routing_groups::resolve_member(&member.provider, raw)
+                        .map(|resolved| resolved.upstream_model)
                         .filter(|id| !id.is_empty())
                         .unwrap_or_else(|| raw.to_string()),
                 )

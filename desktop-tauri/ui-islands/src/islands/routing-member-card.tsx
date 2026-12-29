@@ -13,9 +13,9 @@ import { RouteIcon } from './routing-ui'
 
 const MEMBER_ACCOUNT_PAGE_SIZE = 50
 
-export function RoutingMemberCard({ member, accounts, label, name, index, first, last, open, locked, canRemove, query, drag, sorting, now, activity,
+export function RoutingMemberCard({ member, accounts, label, name, targetModel, reasoning, statusText, index, first, last, open, locked, canRemove, query, drag, sorting, now, activity,
   onOpen, onJoin, onMove, onAccounts, onToggleAccount, onMoveAccount, onOrderMode, onAccount, onSort, onRemove }: {
-  member: RouteMember; accounts: AccountRecord[]; label: string; name: string; index: number; first: boolean; last: boolean; open: boolean; locked: boolean; canRemove: boolean; query: string
+  member: RouteMember; accounts: AccountRecord[]; label: string; name: string; targetModel?: string; reasoning?: string; statusText?: string; index: number; first: boolean; last: boolean; open: boolean; locked: boolean; canRemove: boolean; query: string
   drag: ReturnType<typeof useRoutingDrag>; onOpen(open: boolean): void; onJoin(on: boolean): void; onMove(direction: number): void
   onAccounts(): void; onToggleAccount(id: string): void; onMoveAccount(id: string, direction: number): void; onOrderMode(mode: RouteAccountOrderMode): void
   onAccount(id: string): void; sorting?: AccountSorting | null; now: number; activity: RoutingCanvasActivity; onSort(): void; onRemove(): void
@@ -54,7 +54,8 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
     () => [...new Set([...joinedOrder, ...(liveOrder || []), ...available.map(account => account.id), ...Object.keys(runningAccounts)])],
     [joinedOrder, liveOrder, available, runningAccounts],
   )
-  const searchingMember = `${label} ${name} ${member.model}`.toLowerCase().includes(query)
+  const detailModel = targetModel ? `→ ${targetModel}${reasoning ? ` · ${reasoning}` : ''}` : member.model
+  const searchingMember = `${label} ${name} ${member.model} ${targetModel || ''}`.toLowerCase().includes(query)
   const orderLocked = locked || Boolean(query)
   const accountDrag = drag.state?.kind === 'account' && drag.state.provider === member.id ? drag.state : null
   const orderHint = followGroup ? t('当前跟随提供商组顺序，切为「本路由手动」后可单独调整') : undefined
@@ -69,7 +70,9 @@ export function RoutingMemberCard({ member, accounts, label, name, index, first,
       <span className='routing-config-rank'>{member.included ? String(index + 1).padStart(2, '0') : '—'}</span>
       <RoutingProviderMark id={member.provider} label={label} />
       <CollapsibleTrigger className='routing-provider-toggle'><span className='routing-provider-name'><b title={name}>{name}</b>
-        <small title={`${label} · ${member.model}`}>{label} · {member.model}</small></span><RouteIcon name='chevronDown' size={13} /></CollapsibleTrigger>
+        <small title={`${label} · ${detailModel}${statusText ? ` · ${statusText}` : ''}`}>
+          {label} · {detailModel}{statusText ? <span className='routing-member-status-warn'> · {statusText}</span> : null}
+        </small></span><RouteIcon name='chevronDown' size={13} /></CollapsibleTrigger>
       <Switch checked={member.included} disabled={locked} onCheckedChange={onJoin} aria-label={t('{model} 参与本路由', { model: name })}
         title={member.included ? t('移出本路由') : t('加入路由')} />
       <Button variant='ghost' size='icon-sm' className='routing-settings-button' disabled={locked}

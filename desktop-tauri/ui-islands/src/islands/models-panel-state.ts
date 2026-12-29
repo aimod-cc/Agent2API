@@ -505,9 +505,27 @@ export function mappings(): ManageMapping[] {
  * render 之前调用它（理论上不会，但弹窗是独立入口）也不会炸，只是显示成「未绑定」。
  */
 let reasoningOf = (_alias: unknown, _target: unknown, _provider: unknown): string => ''
+let serviceTierIndexOf = (_alias: unknown, _target: unknown, _provider: unknown): string => ''
+
+function buildServiceTierIndex(
+  list: readonly ManageMapping[],
+): (alias: unknown, target: unknown, provider: unknown) => string {
+  const index = new Map<string, string>()
+  const keyOf = (alias: unknown, target: unknown, provider: unknown) =>
+    `${String(alias ?? '').trim()}\u0001${String(target ?? '').trim().toLowerCase()}`
+    + `\u0001${String(provider ?? '').trim().toLowerCase()}`
+  for (const mapping of list) {
+    const tier = customSource.normalizeCustomServiceTier(mapping?.serviceTier)
+    if (!tier) continue
+    index.set(keyOf(mapping.alias, mapping.target, mapping.provider), tier)
+  }
+  return (alias, target, provider) => index.get(keyOf(alias, target, provider)) || ''
+}
 
 function rebuildReasoningIndex(): void {
-  reasoningOf = buildReasoningIndex(mappings())
+  const list = mappings()
+  reasoningOf = buildReasoningIndex(list)
+  serviceTierIndexOf = buildServiceTierIndex(list)
 }
 
 /** 家级摘要保留空目录；旧服务端没有摘要时仍从全量模型行统计。 */
@@ -808,7 +826,7 @@ export function addMappingError(provider: string, alias: string, target: string)
 
 /** 开关 / 新增 / 改一条绑定（alias == target 时即该模型的默认绑定） */
 export async function writeBinding(
-  provider: string, alias: string, target: string, change: { reasoning?: string; ownedBy?: string; enabled?: boolean; create?: boolean },
+  provider: string, alias: string, target: string, change: { reasoning?: string; serviceTier?: string; ownedBy?: string; enabled?: boolean; create?: boolean },
 ): Promise<unknown> {
   if (change.create) {
     const error = addMappingError(provider, alias, target)
@@ -1198,6 +1216,10 @@ declare global {
  */
 export function levelOf(alias: unknown, target: unknown, provider: unknown): string {
   return reasoningOf(alias, target, provider)
+}
+
+export function serviceTierOf(alias: unknown, target: unknown, provider: unknown): string {
+  return serviceTierIndexOf(alias, target, provider)
 }
 
 export function ownedByOf(alias: unknown, target: unknown, provider: unknown): string {

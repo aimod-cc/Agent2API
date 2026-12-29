@@ -11,7 +11,7 @@ import { useRoutingCanvasActivity } from './routing-canvas-activity'
 import { RoutingProviderCard } from './routing-provider-card'
 import { RoutingPriorityDialog, RoutingPriorityRow } from './routing-priority-dialog'
 import { routingAccountSections, routingCollapsedSections, useRoutingExpansion } from './routing-account-sections'
-import { RouteIcon, stickyLabel, strategyLabel } from './routing-ui'
+import { RouteIcon, busyPolicyLabel, stickyLabel, strategyLabel } from './routing-ui'
 import { draftDirty, type RoutingEditorState } from './routing-editor-state'
 import { RoutingLegacyAccountsDialog, type useRoutingAccounts } from './routing-accounts'
 import { bridge, errorMessage, host, notify, type RouteAccountOrderMode, type RouteProfile, type RoutingWorkspace } from './routing-types'
@@ -228,11 +228,23 @@ export function RoutingConfigPanel({ editor, scope, now, accountControl, refresh
               options={[...(scope ? [['__inherit', t('继承全局：{value}', { value: stickyLabel(workspace.globalSettings?.routingSticky) })] as [string, string]] : []),
                 ['auto', t('自动')], ['session', t('会话内')], ['turn', t('每轮')], ['off', t('已停用')]]}
               onChange={value => mutate(next => { next.sticky = value === '__inherit' ? undefined : value })} /></div>
+            <div className='routing-rule-field routing-rule-wide'><Label>{t('主力满载')}</Label><RoutingSelect label={t('主力满载')} value={profile.busyPolicy || '__inherit'} disabled={locked}
+              options={[...(scope ? [['__inherit', t('继承全局：{value}', { value: busyPolicyLabel(workspace.globalSettings?.routingBusyPolicy) })] as [string, string]] : []),
+                ['switch', t('立即切换空闲')], ['queue_primary', t('优先主力排队')]]}
+              onChange={value => mutate(next => { next.busyPolicy = value === '__inherit' ? undefined : value })} /></div>
             {!globalAccounts ? <div className='routing-rule-field routing-rule-wide'><Label>{t('参与方式')}</Label><RoutingSelect label={t('参与方式')} value={profile.providerScope || 'all'} disabled={locked}
               options={[['all', t('全部自动参与')], ['selected', t('仅加入的参与')]]} onChange={value => mutate(next => {
                 next.providerScope = value === 'all' ? 'all' : 'selected'; next.providers = allProviders; next.disabledProviders = excluded
               })} /></div> : null}
           </div>
+          {(() => {
+            const effectiveBusy = profile.busyPolicy || workspace.globalSettings?.routingBusyPolicy || workspace.settings.routingBusyPolicy || 'switch'
+            const effectiveStrategy = profile.strategy || workspace.globalSettings?.routingStrategy || workspace.settings.routingStrategy || 'order'
+            if (effectiveBusy !== 'queue_primary') return null
+            return <p className='routing-config-note'>{effectiveStrategy === 'rotate'
+              ? t('当前为负载均衡，优先主力排队仅在顺序优先或家内轮询下生效。')
+              : t('主力并发或速率满载时先按到达顺序排队，队满、超时或故障时再切换备用。')}</p>
+          })()}
           {!globalAccounts ? <p className='routing-config-note'>{profile.providerScope === 'all' ? t('新增提供商自动参与；移出本路由的不会自动加回。') : t('只有加入的提供商参与，新增提供商需要手动加入。')}</p> : null}
           {!scope ? <RoutingModelFilter value={modelFilter.model} models={workspace.models} lastUsed={workspace.modelLastUsed} disabled={disabled} onChange={modelFilter.setModel} /> : null}
           <RoutingPriorityRow

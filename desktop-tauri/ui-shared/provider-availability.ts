@@ -11,7 +11,6 @@
 export const SUSPENDED_PROVIDER_IDS: ReadonlySet<string> = new Set([
   'cline-pass',
   'qwenwork-enterprise',
-  'copilot-subscription',
   'gemini-subscription',
 ])
 

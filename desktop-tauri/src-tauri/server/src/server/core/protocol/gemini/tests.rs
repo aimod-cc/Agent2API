@@ -418,3 +418,55 @@ fn gemini4_xhigh_thinking_level_respects_model_support() {
         json!("XHIGH")
     );
 }
+
+#[test]
+fn vertex_ai_express_mode_base_url_and_models_normalization() {
+    assert_eq!(
+        versioned_base_url("https://aiplatform.googleapis.com/v1/publishers/google"),
+        "https://aiplatform.googleapis.com/v1/publishers/google"
+    );
+    assert_eq!(
+        versioned_base_url("https://aiplatform.googleapis.com/v1/publishers/google/"),
+        "https://aiplatform.googleapis.com/v1/publishers/google"
+    );
+    assert_eq!(
+        versioned_base_url("https://aiplatform.googleapis.com/v1/publishers/google/models/"),
+        "https://aiplatform.googleapis.com/v1/publishers/google"
+    );
+    assert_eq!(
+        versioned_base_url("https://aiplatform.googleapis.com/v1beta1/projects/demo/locations/us-central1/publishers/google"),
+        "https://aiplatform.googleapis.com/v1beta1/projects/demo/locations/us-central1/publishers/google"
+    );
+    assert_eq!(
+        models_list_url("https://aiplatform.googleapis.com/v1/publishers/google"),
+        "https://aiplatform.googleapis.com/v1/publishers/google/models?pageSize=1000"
+    );
+    assert_eq!(
+        endpoint_url(
+            "https://aiplatform.googleapis.com/v1/publishers/google",
+            "publishers/google/models/gemini-2.5-flash",
+            true,
+            ""
+        ),
+        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(
+        endpoint_url(
+            "https://aiplatform.googleapis.com/v1/publishers/google",
+            "gemini-2.5-flash",
+            false,
+            ""
+        ),
+        "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent"
+    );
+    let payload = json!({
+        "models": [
+            { "name": "publishers/google/models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"] },
+            { "name": "publishers/google/models/gemini-2.5-pro" }
+        ]
+    });
+    assert_eq!(
+        parse_upstream_models(&payload),
+        vec!["gemini-2.5-flash", "gemini-2.5-pro"]
+    );
+}

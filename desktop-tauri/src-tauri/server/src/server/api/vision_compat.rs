@@ -164,7 +164,7 @@ fn public_models(state: &ServerState) -> Vec<Value> {
 fn view(state: &ServerState) -> Result<Value, GatewayError> {
     let snapshot = vision_compat::current();
     let settings = snapshot.settings.as_ref().map_err(|error| GatewayError::new(error.clone()))?;
-    let mut choices = routing_groups::choices(&state.store());
+    let mut choices = routing_groups::raw_choices(&state.store());
     for choice in &mut choices {
         let provider = choice["provider"].as_str().unwrap_or("");
         let model = choice["model"].as_str().unwrap_or("");

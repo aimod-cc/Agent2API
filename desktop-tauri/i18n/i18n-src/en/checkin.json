@@ -112,6 +112,7 @@
   "主签到后等待（分钟）": "Wait after main check-in (minutes)",
   "主签到已执行": "Main check-in ran",
   "主签到已执行不等于每个账号都已领取成功；账号结果请查看签到记录。": "A completed main run does not mean every account claimed successfully. See the check-in records for account results.",
+  "人机验证加载或验证失败，请检查网络或浏览器拦截后重试。": "",
   "人机验证通道": "Verification channel",
   "仅处理窗口未开或活动暂未下发的账号，不对所有错误反复执行。": "Only retries accounts waiting for a window or campaign; it does not repeat every error.",
   "仅开通官方报价为 0 元的个人体验套餐，固定关闭自动续费；奖励另行领取": "Only activate the personal trial when the official price is CNY 0, with automatic renewal disabled. Rewards are claimed separately.",

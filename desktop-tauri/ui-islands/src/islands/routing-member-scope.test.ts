@@ -5,6 +5,7 @@ import {
   effectiveMemberAccountIds,
   isMemberAccountJoined,
   memberAccountScope,
+  routeModelKey,
 } from './routing-group-form'
 import type { RouteMember, RouteModelChoice } from './routing-types'
 
@@ -76,5 +77,26 @@ describe('routing member accountScope helpers', () => {
     // manual mode puts explicit accounts first, then appends newly added accounts in group order
     const manualMember: RouteMember = { ...member, accountOrderMode: 'manual' }
     expect(effectiveMemberAccountIds(manualMember, accounts, ['a4', 'a1', 'a2', 'a3'])).toEqual(['a2', 'a4', 'a1'])
+  })
+
+  it('creates and keys routing members from mapping alias choices', () => {
+    const aliasChoice: RouteModelChoice = {
+      provider: 'freecode',
+      providerLabel: 'FreeCode',
+      model: 'deepseek-flash',
+      name: 'deepseek-flash',
+      accountCount: 1,
+      enabled: true,
+      isAlias: true,
+      targetModel: 'free',
+      reasoning: 'high',
+      capabilities: {},
+    }
+    expect(routeModelKey(aliasChoice)).toBe('freecode\0deepseek-flash')
+    const members = createRouteMembers([aliasChoice], [makeAccount('f1', 'freecode')])
+    expect(members).toHaveLength(1)
+    expect(members[0].provider).toBe('freecode')
+    expect(members[0].model).toBe('deepseek-flash')
+    expect(members[0].accountScope).toBe('all')
   })
 })

@@ -242,6 +242,8 @@ pub(super) async fn select_target_account(
     conv_key: &str,
     request_routing: &super::route_context::RequestRouting,
     context_failover_floor: Option<u64>,
+    transient_busy: &super::account_admission::TransientBusy,
+    allow_overflow: bool,
 ) -> Result<SelectOutcome, GatewayError> {
     let service = service.clone();
     let providers: Vec<String> = providers.iter().map(|id| id.to_string()).collect();
@@ -250,10 +252,21 @@ pub(super) async fn select_target_account(
     let pinned = pinned.map(str::to_string);
     let conv_key = conv_key.to_string();
     let request_routing = request_routing.clone();
+    let transient_busy = transient_busy.clone();
     crate::server::core::blocking::run(move || {
         let providers: Vec<&str> = providers.iter().map(String::as_str).collect();
-        select_target_account_sync(&service, &providers, &routing::CooldownKeys::new(&model),
-            &tried_ids, pinned.as_deref(), &conv_key, &request_routing, context_failover_floor)
+        select_target_account_sync(
+            &service,
+            &providers,
+            &routing::CooldownKeys::new(&model),
+            &tried_ids,
+            pinned.as_deref(),
+            &conv_key,
+            &request_routing,
+            context_failover_floor,
+            &transient_busy,
+            allow_overflow,
+        )
     }).await?
 }
 
@@ -266,6 +279,8 @@ fn select_target_account_sync(
     conv_key: &str,
     request_routing: &super::route_context::RequestRouting,
     context_failover_floor: Option<u64>,
+    transient_busy: &super::account_admission::TransientBusy,
+    allow_overflow: bool,
 ) -> Result<SelectOutcome, GatewayError> {
     let accounts = scoped_accounts(service, providers, keys.request_model(), pinned, Some(request_routing));
     if accounts.is_empty() && request_routing.strict_vision {
@@ -328,12 +343,34 @@ fn select_target_account_sync(
 
     // 在途计数快照取一次（锁是纳秒级的内存操作，见 connections.rs）：
     // 第一级与第二级共用同一份，两级看到的「谁在忙」是同一时刻的事实。
-    let counts = request_connection_counts(service, tried_ids, request_routing.group.is_some());
-    let rpm_snapshot = service.rate_limiter().snapshot_with_expiry();
-    let rpm_used: HashMap<String, usize> = rpm_snapshot
+    let mut counts = request_connection_counts(service, tried_ids, request_routing.group.is_some());
+    let mut rpm_snapshot = service.rate_limiter().snapshot_with_expiry();
+    let mut rpm_used: HashMap<String, usize> = rpm_snapshot
         .iter()
         .map(|(id, (used, _))| (id.clone(), *used))
         .collect();
+    if !transient_busy.concurrency_ids.is_empty() || !transient_busy.rpm_releases.is_empty() {
+        for account in &accounts {
+            let Some(id) = routing::account_id(account) else {
+                continue;
+            };
+            if transient_busy.concurrency_ids.contains(id) {
+                let min_busy = routing::max_concurrent_of(account).max(1) as usize;
+                let slot = counts.entry(id.to_string()).or_insert(0);
+                *slot = (*slot).max(min_busy);
+            }
+            if let Some(&release_at) = transient_busy.rpm_releases.get(id) {
+                let min_busy = routing::max_rpm_of(account).max(1) as usize;
+                let used = rpm_used.entry(id.to_string()).or_insert(0);
+                *used = (*used).max(min_busy);
+                let entry = rpm_snapshot
+                    .entry(id.to_string())
+                    .or_insert((*used, release_at));
+                entry.0 = entry.0.max(*used);
+                entry.1 = entry.1.min(release_at);
+            }
+        }
+    }
     let now = logging::now_ms();
     // ── 策略与运行期状态快照（route_state.rs 的那份内存，读不改写）────
     // 粘性查找在这里顺手续了最近使用时刻 —— 「auto 档 5 分钟没往来就放手」
@@ -453,10 +490,32 @@ fn select_target_account_sync(
         decision["sessionId"] = Value::String(super::route_sticky::entry_id(conv_key, keys.request_model()));
         if ttl > 0 { decision["stickyId"] = decision["sessionId"].clone(); }
     }
+    if let Some(summary) = primary_busy_guard(
+        &plan,
+        &settings,
+        pinned,
+        context_failover_floor,
+        allow_overflow,
+        snap.sticky_hit.as_deref(),
+        &snap,
+        &limiter_deprioritized,
+        &rpm_snapshot,
+        transient_busy,
+    ) {
+        decision["primaryBusyQueued"] = Value::Bool(true);
+        return Ok(SelectOutcome::Busy {
+            summary,
+            snapshot: decision,
+        });
+    }
     let mut excluded: Vec<String> = tried_ids.to_vec();
     for entry in &plan.ordered {
-        // 队尾 state == "concurrency" / "rate-limit" 的账号当前并发或速率已满，直接跳过，避免返回后被准入层重排空转。
-        if entry.state == "concurrency" || entry.state == "rate-limit" {
+        // 队尾 state == "concurrency" / "rate-limit" 或本轮暂忙的账号跳过，避免返回后被准入层重排空转。
+        if entry.state == "concurrency"
+            || entry.state == "rate-limit"
+            || transient_busy.concurrency_ids.contains(&entry.id)
+            || transient_busy.rpm_releases.contains_key(&entry.id)
+        {
             continue;
         }
         if let Some(picked_session) = service.store.get_session_by_id(&entry.id) {
@@ -1212,6 +1271,7 @@ fn decision_json(
         "strategy": settings.strategy.as_str(),
         "sticky": settings.sticky.as_str(),
         "priority": settings.priority.as_str(),
+        "busyPolicy": settings.busy_policy.as_str(),
         "stickyHit": plan.sticky_hit,
         "picked": plan.ordered.iter().find(|entry| entry.state == "usable").map(|entry| entry.id.clone()).unwrap_or_default(),
         "ordered": plan.ordered.iter().take(12).map(entry_json).collect::<Vec<_>>(),
@@ -1221,6 +1281,113 @@ fn decision_json(
         "orderedTotal": plan.ordered.len(),
         "blockedTotal": plan.blocked.len(),
     })
+}
+
+/// 启用「优先主力排队」且当前处于有主次顺序的策略时：
+/// 若主力提供商/成员内所有健康未降级账号均暂满（并发或 RPM），且其他备选家族有空闲账号，
+/// 返回仅包含主力忙碌账号的 `BusySummary`，让请求先在主力排队等待，满队或超时再溢流至备用。
+#[allow(clippy::too_many_arguments)]
+fn primary_busy_guard(
+    plan: &routing::RoutePlan,
+    settings: &config::RoutingSettings,
+    pinned: Option<&str>,
+    context_failover_floor: Option<u64>,
+    allow_overflow: bool,
+    sticky_account: Option<&str>,
+    snap: &super::route_state::RouteSnapshot,
+    limiter_deprioritized: &HashMap<String, (String, i64)>,
+    rpm_snapshot: &HashMap<String, (usize, std::time::Instant)>,
+    transient_busy: &super::account_admission::TransientBusy,
+) -> Option<super::account_admission::BusySummary> {
+    if allow_overflow
+        || !settings.busy_policy.prefers_primary_queue()
+        || settings.strategy == config::RouteStrategy::Rotate
+        || pinned.is_some()
+        || context_failover_floor.is_some()
+    {
+        return None;
+    }
+    let is_entry_busy = |entry: &routing::PlanEntry| -> bool {
+        entry.state == "concurrency"
+            || entry.state == "rate-limit"
+            || transient_busy.concurrency_ids.contains(&entry.id)
+            || transient_busy.rpm_releases.contains_key(&entry.id)
+    };
+    if plan.sticky_hit {
+        if let Some(first) = plan.ordered.first() {
+            if first.state == "usable"
+                && !is_entry_busy(first)
+                && sticky_account == Some(crate::server::core::routing_groups::attempt_key(&first.account).as_str())
+            {
+                return None;
+            }
+        }
+    }
+    let non_degraded: Vec<&routing::PlanEntry> = plan
+        .ordered
+        .iter()
+        .filter(|entry| {
+            !snap.open.contains(entry.id.as_str())
+                && !snap.resting.get(entry.id.as_str()).is_some_and(|&until| until > 0)
+                && !snap.sunk.get(entry.id.as_str()).is_some_and(|&until| until > 0)
+                && !limiter_deprioritized.contains_key(&crate::server::core::routing_groups::attempt_key(&entry.account))
+        })
+        .collect();
+    if !non_degraded.iter().any(|entry| is_entry_busy(entry))
+        || !non_degraded.iter().any(|entry| !is_entry_busy(entry))
+    {
+        return None;
+    }
+    let best = non_degraded
+        .iter()
+        .copied()
+        .min_by(|a, b| routing::compare_by_priority(&a.account, &b.account))?;
+    let primary_family = crate::server::core::routing_groups::family_key(&best.account);
+    if non_degraded.iter().any(|entry| {
+        crate::server::core::routing_groups::family_key(&entry.account) == primary_family
+            && !is_entry_busy(entry)
+    }) {
+        return None;
+    }
+    let mut summary = super::account_admission::BusySummary {
+        all_busy: true,
+        primary_queue_only: true,
+        ..Default::default()
+    };
+    for entry in non_degraded {
+        if crate::server::core::routing_groups::family_key(&entry.account) != primary_family {
+            continue;
+        }
+        if !is_entry_busy(entry) {
+            continue;
+        }
+        summary.busy_account_ids.insert(entry.id.clone());
+        let conc_busy =
+            entry.state == "concurrency" || transient_busy.concurrency_ids.contains(&entry.id);
+        let rpm_busy =
+            entry.state == "rate-limit" || transient_busy.rpm_releases.contains_key(&entry.id);
+        if conc_busy {
+            summary.any_concurrency_busy = true;
+        }
+        if rpm_busy {
+            summary.any_rpm_busy = true;
+            summary.max_rpm_wait_seconds = summary
+                .max_rpm_wait_seconds
+                .max(routing::rpm_wait_seconds_of(&entry.account));
+            let release = rpm_snapshot
+                .get(&entry.id)
+                .map(|(_, at)| *at)
+                .or_else(|| transient_busy.rpm_releases.get(&entry.id).copied());
+            if let Some(expire) = release {
+                summary.earliest_rpm_release = Some(
+                    summary
+                        .earliest_rpm_release
+                        .map_or(expire, |prev| prev.min(expire)),
+                );
+            }
+        }
+    }
+    (!summary.busy_account_ids.is_empty()).then_some(summary)
 }
 
 /// 把被拦截和并发排队的候选聚成可读摘要，供路由收尾文案明确指出真实原因。

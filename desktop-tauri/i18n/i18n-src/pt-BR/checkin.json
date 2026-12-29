@@ -112,6 +112,7 @@
   "主签到后等待（分钟）": "Espera após o check-in principal (minutos)",
   "主签到已执行": "Check-in principal executado",
   "主签到已执行不等于每个账号都已领取成功；账号结果请查看签到记录。": "A execução principal não significa que todas as contas resgataram com sucesso. Consulte os registros de check-in.",
+  "人机验证加载或验证失败，请检查网络或浏览器拦截后重试。": "",
   "人机验证通道": "Canal de verificação",
   "仅处理窗口未开或活动暂未下发的账号，不对所有错误反复执行。": "Repete apenas contas aguardando janela ou campanha, não todos os erros.",
   "仅开通官方报价为 0 元的个人体验套餐，固定关闭自动续费；奖励另行领取": "Ativa apenas o plano de teste pessoal com preço oficial de CNY 0 e renovação automática desativada. As recompensas são resgatadas separadamente.",

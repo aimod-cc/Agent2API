@@ -98,7 +98,7 @@ export function RoutingModelPicker({ choices, accounts, lastUsed, selected, onCh
   const models = React.useMemo(() => filteredBaseChoices.filter(choice => {
     if (current ? choice.provider !== current.id : !visibleProviders.has(choice.provider)) return false
     if (onlySelected && !picked.has(routeModelKey(choice))) return false
-    if (query && !`${choice.model} ${choice.providerLabel}`.toLowerCase().includes(query)) return false
+    if (query && !`${choice.model} ${choice.targetModel || ''} ${choice.providerLabel}`.toLowerCase().includes(query)) return false
     return true
   }), [filteredBaseChoices, current, visibleProviders, onlySelected, picked, query])
 
@@ -271,11 +271,18 @@ export function RoutingModelPicker({ choices, accounts, lastUsed, selected, onCh
           {models.map(choice => {
             const key = routeModelKey(choice), checked = picked.has(key), atLimit = !checked && picked.size >= limit
             const isRecent = recentModels.has(choice.model.trim().toLowerCase())
+            const aliasHint = choice.isAlias && choice.targetModel
+              ? `→ ${choice.targetModel}${choice.reasoning ? ` · ${choice.reasoning}` : ''}`
+              : ''
+            const rowTitle = `${choice.providerLabel} · ${choice.model}${aliasHint ? ` ${aliasHint}` : ''}`
             return <label key={key} className={cn('routing-picker-row', (disabled || atLimit) && 'is-disabled')}
-              data-checked={checked ? '' : undefined} title={`${choice.providerLabel} · ${choice.model}`}>
+              data-checked={checked ? '' : undefined} title={rowTitle}>
               <Checkbox checked={checked} disabled={disabled || atLimit} onCheckedChange={on => toggle(choice, on === true)}
-                aria-label={`${choice.providerLabel} · ${choice.model}`} />
-              <span className='routing-group-model-id'>{choice.model}</span>
+                aria-label={rowTitle} />
+              <span className='routing-group-model-id'>
+                {choice.model}
+                {aliasHint ? <span className='routing-picker-alias-target'>{aliasHint}</span> : null}
+              </span>
               {!current || onlySelected ? <span className='routing-picker-provider-chip'>
                 <span className='routing-picker-chip-mark'><RoutingProviderMark id={choice.provider} label={choice.providerLabel} /></span>
                 <span>{choice.providerLabel}</span>
@@ -318,7 +325,9 @@ export function RoutingModelSummaryBar({ picked, limit = ROUTING_MEMBER_LIMIT, d
               <span className='routing-picker-mark-wrap'><RoutingProviderMark id={choice.provider} label={choice.providerLabel} /></span>
               <div className='routing-picked-popover-text'>
                 <b title={choice.model}>{choice.model}</b>
-                <small title={choice.providerLabel}>{choice.providerLabel}</small>
+                <small title={`${choice.providerLabel}${choice.isAlias && choice.targetModel ? ` · → ${choice.targetModel}` : ''}`}>
+                  {choice.providerLabel}{choice.isAlias && choice.targetModel ? ` · → ${choice.targetModel}` : ''}
+                </small>
               </div>
               <Button type='button' variant='ghost' size='icon-xs' disabled={disabled}
                 aria-label={t('移除 {model}', { model: `${choice.providerLabel} · ${choice.model}` })}

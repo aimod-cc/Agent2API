@@ -10,7 +10,7 @@ import { modelsDevOriginLabel } from './model-capability'
 import { CUSTOM_LEVEL, bindingReasoningLevel, modelReasoning, levels as reasoningLevels } from './models-reasoning'
 import {
   accept, addMappingError, addModelError, customProviderOptions, errorMessage, getSnapshot,
-  levelOf, modelRowOf, ownedByOf, providerOptions, shared, toast, upstreamOptions, writeAddModel, writeBinding,
+  levelOf, modelRowOf, ownedByOf, providerOptions, serviceTierOf, shared, toast, upstreamOptions, writeAddModel, writeBinding,
   type CustomModelContext, type MappingContext,
 } from './models-panel-state'
 import { t } from '../i18n'
@@ -65,8 +65,12 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
     if (current && candidates.includes(current)) return { select: current, custom: '' }
     return { select: current ? CUSTOM_LEVEL : '', custom: current }
   })
+  const [serviceTier, setServiceTier] = React.useState(() =>
+    editing ? serviceTierOf(context.alias, context.target, context.provider) : '',
+  )
 
   const targetModel = modelRowOf(provider, upstream)
+  const supportsServiceTier = customSource.isCustom(provider) && targetModel?.effectiveProtocol === 'responses'
   const reasoningInfo = modelReasoning(targetModel)
   const candidates = reasoningLevels(getSnapshot().data, targetModel)
   const allowsCustomLevel = reasoningInfo.bindingSupported === null
@@ -151,14 +155,22 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
       // `reasoning` **总是显式给出**（空串 = 清空绑定）：三元组相同走的也是这条接口，而用户
       // 在这个弹窗里看到的就是他要的结果 —— 传 undefined（= 不改）会让「从 high 改成不覆盖」
       // 这一步静默无效
-      accept(await writeBinding(provider, wanted, target, { reasoning: level, ownedBy: ownedBy.trim(), create: !editing }))
+      accept(await writeBinding(provider, wanted, target, {
+        reasoning: level,
+        ...(supportsServiceTier ? { serviceTier } : {}),
+        ownedBy: ownedBy.trim(),
+        create: !editing,
+      }))
       setSaving(false)
       onClose()
-      const suffix = level ? t(' · 思考等级 {level}', { level }) : ''
+      const levelSuffix = level ? t(' · 思考等级 {level}', { level }) : ''
+      const tierSuffix = supportsServiceTier && serviceTier
+        ? t(' · 速度档位 {tier}', { tier: serviceTier === 'ultrafast' ? 'Ultrafast' : 'Fast' })
+        : ''
       // 展示名走注册表 / 自定义目录：直接印 provider id 时，自定义家会显示成一串
       // custom-3f2a91b04c7e，用户认不出是哪一家
       const label = t(shared().wbProviders?.labelOf?.(provider) || provider)
-      toast(editing ? t('✅ 已更新 {name} 的思考等级', { name: wanted }) : t('✅ 已添加映射 {name} → {target}（{label}）{suffix}', { name: wanted, target, label, suffix }))
+      toast(editing ? t('✅ 已更新 {name} 的思考等级', { name: wanted }) : t('✅ 已添加映射 {name} → {target}（{label}）{suffix}', { name: wanted, target, label, suffix: `${levelSuffix}${tierSuffix}` }))
     } catch (error) {
       setStatus(t('保存失败：{message}', { message: errorMessage(error) }))
       setSaving(false)
@@ -227,6 +239,7 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
             {t('下游请求 ')}<b className='text-primary-fg'>{alias.trim() || t('<对外名>')}</b>{t(' → 转发')}{' '}
             <b className='text-primary-fg'>{upstream || t('<上游模型>')}</b>{t('（{label}）', { label: providerLabel })}
             {level ? <>{t(' · 思考等级 ')}<b className='text-primary-fg'>{level}</b></> : null}
+            {supportsServiceTier && serviceTier ? <>{' · '}<b className='text-primary-fg'>{serviceTier === 'ultrafast' ? '⚡⚡ Ultrafast' : '⚡ Fast'}</b></> : null}
           </div>
           <div className='flex flex-col gap-1.5'>
             <div className='flex items-center gap-[7px]'>
@@ -271,6 +284,29 @@ export function MappingDialog({ context, onClose }: { context: MappingContext; o
             {reasoningInfo.defaultLevel && !reasoningInfo.fixedLevel
               ? <p className='text-xs text-subtle'>{t('默认档位：{level}', { level: reasoningInfo.defaultLevel })}</p> : null}
           </div>
+          {supportsServiceTier ? (
+            <div className='flex flex-col gap-1.5'>
+              <Label htmlFor='mapping-service-tier'>{t('速度档位')}</Label>
+              <Select
+                value={serviceTier || '__none__'}
+                disabled={saving}
+                onValueChange={next => setServiceTier(String(next) === '__none__' ? '' : String(next))}
+              >
+                <SelectTrigger id='mapping-service-tier' className='w-full'>
+                  <SelectValue>
+                    {serviceTier === 'priority' ? t('快速 (Fast)')
+                      : serviceTier === 'ultrafast' ? t('超高速 (Ultrafast)')
+                        : t('不覆盖（跟随客户端）')}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='__none__'>{t('不覆盖（跟随客户端）')}</SelectItem>
+                  <SelectItem value='priority'>{t('快速 (Fast)')}</SelectItem>
+                  <SelectItem value='ultrafast'>{t('超高速 (Ultrafast)')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          ) : null}
           {!customSource.isCustom(provider) ? (
             <div className='flex flex-col gap-1.5'>
               <Label htmlFor='mapping-owned-by'>{t('归属厂商（owned_by，可选）')}</Label>

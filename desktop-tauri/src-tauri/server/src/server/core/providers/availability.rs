@@ -67,9 +67,8 @@ const SCOPED_RUNTIME_IDS: [&str; 3] = [
 ///
 /// 订阅身份不向插件开放。Claude、ChatGPT、Codex 由本体执行；
 /// Copilot 与 Gemini 的订阅身份仍保留在停用名单中。
-const SUSPENDED_IDS: [&str; 3] = [
+const SUSPENDED_IDS: [&str; 2] = [
     "qwenwork-enterprise",
-    "copilot-subscription",
     "gemini-subscription",
 ];
 

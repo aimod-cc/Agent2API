@@ -76,6 +76,7 @@ pub(crate) fn refresh_meta(kind: ProviderKind) -> (bool, i64) {
         ProviderKind::ClaudeSubscription => super::claude_subscription::refresh_meta(),
         ProviderKind::ChatgptSubscription => super::chatgpt_subscription::refresh_meta(),
         ProviderKind::CodexSubscription => super::codex_subscription::refresh_meta(),
+        ProviderKind::CopilotSubscription => super::copilot_subscription::refresh_meta(),
         _ => (false, 0),
     }
 }

@@ -10,6 +10,22 @@ use std::collections::{HashMap, HashSet};
 
 use crate::server::errors::GatewayError;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedBinding {
+    pub model: String,
+    pub reasoning: Option<String>,
+    pub service_tier: Option<String>,
+}
+
+fn service_tier_of(entry: &Value) -> Option<String> {
+    entry
+        .get("serviceTier")
+        .and_then(Value::as_str)
+        .and_then(crate::server::core::service_tier::normalize)
+        .filter(|tier| matches!(*tier, "priority" | "ultrafast"))
+        .map(str::to_string)
+}
+
 pub(super) fn normalize(models: &mut [Value], mappings: &mut Vec<Value>) {
     for model in models.iter_mut() {
         let id = model_id(model);
@@ -19,6 +35,9 @@ pub(super) fn normalize(models: &mut [Value], mappings: &mut Vec<Value>) {
             model["enabled"] = Value::Bool(enabled(model) && enabled(legacy));
             if !text(legacy, "reasoning").is_empty() {
                 model["reasoning"] = legacy["reasoning"].clone();
+            }
+            if let Some(tier) = service_tier_of(legacy) {
+                model["serviceTier"] = Value::String(tier);
             }
         }
     }
@@ -136,7 +155,7 @@ pub(super) fn validate_change(
     Ok(())
 }
 
-pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<String>)> {
+pub fn resolve_binding(provider: &Value, requested: &str) -> Option<ResolvedBinding> {
     if !provider
         .get("enabled")
         .and_then(Value::as_bool)
@@ -184,10 +203,11 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
                     .unwrap_or(true)
             })
         {
-            return Some((
-                native_id,
-                default.and_then(level).or_else(|| level(model)),
-            ));
+            return Some(ResolvedBinding {
+                model: native_id,
+                reasoning: default.and_then(level).or_else(|| level(model)),
+                service_tier: default.and_then(service_tier_of).or_else(|| service_tier_of(model)),
+            });
         }
     }
     mappings.iter().find_map(|mapping| {
@@ -209,13 +229,21 @@ pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<Stri
         if alias == native_id {
             return None;
         }
-        Some((native_id, level(mapping)))
+        Some(ResolvedBinding {
+            model: native_id,
+            reasoning: level(mapping),
+            service_tier: service_tier_of(mapping),
+        })
     })
 }
 
+pub fn resolve(provider: &Value, requested: &str) -> Option<(String, Option<String>)> {
+    resolve_binding(provider, requested).map(|binding| (binding.model, binding.reasoning))
+}
+
 /// 已由路由分组选定上游目标模型时的直接解析（不经别名重定向）：
-/// 只查 `models[]` 中对应的原始模型条目，返回清单中的精确大小写与默认思考等级绑定。
-pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, Option<String>)> {
+/// 只查 `models[]` 中对应的原始模型条目，返回清单中的精确大小写、默认思考等级与速度档位绑定。
+pub fn resolve_direct_binding(provider: &Value, target_model: &str) -> Option<ResolvedBinding> {
     if !provider
         .get("enabled")
         .and_then(Value::as_bool)
@@ -251,7 +279,15 @@ pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, O
                 .and_then(Value::as_str)
                 .is_some_and(|target| target.eq_ignore_ascii_case(&native_id))
     });
-    Some((native_id, default.and_then(level).or_else(|| level(model))))
+    Some(ResolvedBinding {
+        model: native_id,
+        reasoning: default.and_then(level).or_else(|| level(model)),
+        service_tier: default.and_then(service_tier_of).or_else(|| service_tier_of(model)),
+    })
+}
+
+pub fn resolve_direct(provider: &Value, target_model: &str) -> Option<(String, Option<String>)> {
+    resolve_direct_binding(provider, target_model).map(|binding| (binding.model, binding.reasoning))
 }
 
 /// 把一条自定义提供商模型条目补齐 `models.dev` 元数据并叠加用户能力覆盖。
@@ -621,5 +657,60 @@ mod tests {
             Some(("Gemini-4-Neon".to_string(), Some("xhigh".to_string())))
         );
         assert_eq!(resolve_direct(&provider, "unknown-model"), None);
+    }
+
+    #[test]
+    fn resolve_binding_isolates_alias_service_tier_and_normalizes_legacy_self_mapping() {
+        let mut models = vec![
+            json!({ "id": "gpt-6", "enabled": true, "reasoning": "high", "serviceTier": "priority" }),
+        ];
+        let mut mappings = vec![
+            json!({ "alias": "gpt-6", "target": "gpt-6", "enabled": true, "serviceTier": "fast" }),
+            json!({ "alias": "gpt-6-plain", "target": "gpt-6", "enabled": true }),
+            json!({ "alias": "gpt-6-ultra", "target": "gpt-6", "enabled": true, "serviceTier": "ultrafast" }),
+        ];
+        normalize(&mut models, &mut mappings);
+        assert_eq!(models[0]["serviceTier"], json!("priority"));
+        assert_eq!(mappings.len(), 2);
+
+        let provider = json!({
+            "id": "custom-tier01",
+            "enabled": true,
+            "models": models,
+            "mappings": mappings,
+        });
+        assert_eq!(
+            resolve_binding(&provider, "gpt-6"),
+            Some(ResolvedBinding {
+                model: "gpt-6".to_string(),
+                reasoning: Some("high".to_string()),
+                service_tier: Some("priority".to_string()),
+            })
+        );
+        // 别名未配置 serviceTier 时不得继承目标模型的默认档位
+        assert_eq!(
+            resolve_binding(&provider, "gpt-6-plain"),
+            Some(ResolvedBinding {
+                model: "gpt-6".to_string(),
+                reasoning: None,
+                service_tier: None,
+            })
+        );
+        assert_eq!(
+            resolve_binding(&provider, "gpt-6-ultra"),
+            Some(ResolvedBinding {
+                model: "gpt-6".to_string(),
+                reasoning: None,
+                service_tier: Some("ultrafast".to_string()),
+            })
+        );
+        assert_eq!(
+            resolve_direct_binding(&provider, "GPT-6"),
+            Some(ResolvedBinding {
+                model: "gpt-6".to_string(),
+                reasoning: Some("high".to_string()),
+                service_tier: Some("priority".to_string()),
+            })
+        );
     }
 }

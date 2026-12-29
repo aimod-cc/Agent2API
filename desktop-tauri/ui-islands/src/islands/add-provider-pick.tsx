@@ -86,7 +86,7 @@ function typeLabelOf(type: AccountType): string {
   return 'Agent'
 }
 
-const API_SUBSCRIPTION_PROVIDERS = ['claude-subscription', 'chatgpt-subscription', 'codex-subscription']
+const API_SUBSCRIPTION_PROVIDERS = ['claude-subscription', 'chatgpt-subscription', 'codex-subscription', 'copilot-subscription']
 
 function isApiSubscriptionProvider(id: string): boolean {
   return API_SUBSCRIPTION_PROVIDERS.includes(id)

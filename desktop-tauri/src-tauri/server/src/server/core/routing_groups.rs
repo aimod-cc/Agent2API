@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 use crate::server::config::{self, RoutingGroup};
 use super::{account_store::AccountStore, capability, custom_providers, key_scope::{self, KeyScope}, model_rules, models::model_id, providers, routing};
 
+mod bindings;
+pub use bindings::ResolvedMember;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestNeeds {
@@ -99,39 +102,19 @@ pub fn catalog_model(provider: &str, model: &str) -> Option<Value> {
     manifest(provider).into_iter().find(|item| model_id(item).eq_ignore_ascii_case(model))
 }
 
-pub fn choices(store: &AccountStore) -> Vec<Value> {
-    let accounts = store.routing_snapshot();
+pub fn resolve_member(provider: &str, model: &str) -> Option<ResolvedMember> {
     let rules = model_rules::shared();
-    let mut ids: Vec<_> = accounts.accounts.iter().map(|account| routing::provider_of(account).to_string()).collect();
-    ids.extend(providers::executable_provider_ids());
-    ids.extend(custom_providers::list().iter().filter_map(|provider| provider.get("id").and_then(Value::as_str).map(str::to_string)));
-    ids.sort(); ids.dedup();
-    let mut result = Vec::new();
-    for provider in ids {
-        if !super::account_store::store_view::account_visible(&provider) { continue; }
-        let custom_owner = custom_providers::get(&provider);
-        let account_count = accounts.accounts.iter().filter(|account| routing::provider_of(account) == provider).count();
-        let models = manifest(&provider);
-        let mut seen = HashSet::new();
-        for item in models {
-            let model = model_id(&item);
-            if model.is_empty() || !seen.insert(model.to_ascii_lowercase()) { continue; }
-            if providers::images::model_is_image(&item)
-                || providers::embeddings::model_is_embedding(&item)
-                || providers::speech::model_is_speech(&item)
-                || providers::transcription::model_is_transcription(&item)
-                || providers::rerank::model_is_rerank(&item)
-                || providers::decisions::model_is_decision(&item)
-            {
-                continue;
-            }
-            let enabled = model_enabled_with(&rules, custom_owner.as_ref(), &provider, &model);
-            result.push(json!({ "provider": provider, "providerLabel": providers::label_of(&provider), "model": model,
-                "name": item.get("name").and_then(Value::as_str).unwrap_or(&model), "capabilities": capability::effective(&item),
-                "accountCount": account_count, "enabled": enabled }));
-        }
-    }
-    result
+    let owner = custom_providers::get(provider);
+    let items = manifest(provider);
+    bindings::resolve_member_with(&rules, owner.as_ref(), &items, provider, model)
+}
+
+pub fn choices(store: &AccountStore) -> Vec<Value> {
+    bindings::member_choices(store)
+}
+
+pub fn raw_choices(store: &AccountStore) -> Vec<Value> {
+    bindings::raw_choices(store)
 }
 
 pub fn candidate_key(member: &str, account: &str) -> String { format!("{member}\0{account}") }
@@ -140,7 +123,40 @@ pub fn member_key(key: &str) -> Option<&str> { key.split_once('\0').map(|(member
 pub fn attempt_key(account: &Value) -> String {
     account.get("routingCandidateId").and_then(Value::as_str).unwrap_or_else(|| routing::account_id(account).unwrap_or("")).to_string()
 }
+pub fn candidate_member_id(account: &Value) -> Option<&str> { account.get("routingMemberId").and_then(Value::as_str) }
 pub fn candidate_model(account: &Value) -> Option<&str> { account.get("routingModel").and_then(Value::as_str) }
+pub fn candidate_member_model(account: &Value) -> Option<&str> { account.get("routingMemberModel").and_then(Value::as_str) }
+pub fn candidate_reasoning(account: &Value) -> Option<&str> {
+    account.get("routingReasoning").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+}
+pub fn candidate_service_tier(account: &Value) -> Option<&str> {
+    account.get("routingServiceTier").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
+}
+pub fn candidate_cache_model(account: &Value) -> Option<&str> {
+    candidate_member_model(account).or_else(|| candidate_model(account))
+}
+pub fn candidate_wire_target(account: &Value, provider_id: &str) -> Option<providers::catalog::WireTarget> {
+    let model = candidate_model(account)?;
+    if candidate_member_id(account).is_some() {
+        Some(providers::catalog::WireTarget {
+            model: model.to_string(),
+            reasoning: candidate_reasoning(account).map(str::to_string),
+        })
+    } else {
+        Some(providers::catalog::direct_wire_target_for_provider(model, provider_id))
+    }
+}
+pub fn candidate_custom_binding(account: &Value) -> Option<custom_providers::ResolvedBinding> {
+    if candidate_member_id(account).is_none() {
+        return None;
+    }
+    let model = candidate_model(account)?;
+    Some(custom_providers::ResolvedBinding {
+        model: model.to_string(),
+        reasoning: candidate_reasoning(account).map(str::to_string),
+        service_tier: candidate_service_tier(account).map(str::to_string),
+    })
+}
 pub fn family_key(account: &Value) -> &str {
     account.get("routingMemberId").and_then(Value::as_str).unwrap_or_else(|| routing::provider_of(account))
 }
@@ -244,31 +260,11 @@ fn resolve_member_account_ids(
     ids
 }
 
-fn custom_model_enabled(owner: &Value, model: &str) -> bool {
-    owner
-        .get("models")
-        .and_then(Value::as_array)
-        .and_then(|models| models.iter().find(|item| model_id(item).eq_ignore_ascii_case(model)))
-        .is_none_or(|item| item.get("enabled") != Some(&Value::Bool(false)))
-}
-
-fn model_enabled_with(
-    rules: &model_rules::ModelRules,
-    custom_owner: Option<&Value>,
-    provider: &str,
-    model: &str,
-) -> bool {
-    match custom_owner {
-        Some(owner) => custom_model_enabled(owner, model),
-        None => rules.default_enabled(provider, model),
-    }
-}
-
 fn member_block_reason(
     member: &config::RoutingMember,
-    item: Option<&Value>,
+    resolved: Option<&ResolvedMember>,
+    active_aliases: &[String],
     provider_is_active: bool,
-    model_is_enabled: bool,
     needs: &RequestNeeds,
     scope: Option<&KeyScope>,
     vision: Option<&config::vision_compat::VisionSettings>,
@@ -281,36 +277,34 @@ fn member_block_reason(
     if !provider_is_active {
         return Some("提供商当前不可用".to_string());
     }
-    let Some(item) = item else {
-        return Some("模型已不在提供商目录中，配置保留但不参与转发".to_string());
+    let Some(resolved) = resolved else {
+        return Some("模型或映射已不在提供商目录中，配置保留但不参与转发".to_string());
     };
-    if providers::images::model_is_image(item) {
-        return Some("生图模型不能用于对话路由".to_string());
+    if let Some(reason) = bindings::non_chat_block_reason(&resolved.item) {
+        return Some(reason.to_string());
     }
-    if providers::embeddings::model_is_embedding(item) {
-        return Some("嵌入模型不能用于对话路由".to_string());
-    }
-    if providers::rerank::model_is_rerank(item) {
-        return Some("重排模型不能用于对话路由".to_string());
-    }
-    if providers::decisions::model_is_decision(item) {
-        return Some("决策模型不能用于对话路由".to_string());
-    }
-    if !model_is_enabled {
-        // 模型管理里的「启用 / 映射」开关与自定义模型启停开关控制全局可见性；
-        // 关掉后路由组也不应继续转发，同时保留成员配置便于随时重新打开。
-        return Some("模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发".to_string());
+    if !resolved.enabled {
+        // 模型管理里的「启用 / 映射」开关与自定义模型启停开关控制该绑定可见性；
+        // 关掉后路由组不应继续转发，同时保留成员配置便于随时重新打开。
+        let mut reason = "模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发".to_string();
+        if !resolved.is_alias && !active_aliases.is_empty() {
+            reason.push_str("；可改选已启用的映射别名：");
+            reason.push_str(&active_aliases.join("、"));
+        }
+        return Some(reason);
     }
     let mut requirements = needs.clone();
     if vision.is_some_and(|settings| {
-        settings.mode_for_request(group_model, &member.provider, &member.model).is_some()
+        settings.mode_for_request(group_model, &member.provider, &resolved.upstream_model).is_some()
+            || settings.mode_for_request(group_model, &member.provider, &member.model).is_some()
             || requested_model.is_some_and(|model| {
-                settings.mode_for_request(model, &member.provider, &member.model).is_some()
+                settings.mode_for_request(model, &member.provider, &resolved.upstream_model).is_some()
+                    || settings.mode_for_request(model, &member.provider, &member.model).is_some()
             })
     }) {
         requirements.images = false;
     }
-    requirements.reason(item)
+    requirements.reason(&resolved.item)
 }
 
 pub fn active_member_channels(store: &AccountStore, group: &RoutingGroup) -> Vec<(String, String)> {
@@ -320,13 +314,15 @@ pub fn active_member_channels(store: &AccountStore, group: &RoutingGroup) -> Vec
         .filter(|member| {
             member.included
                 && provider_active(&member.provider)
-                && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
                 && snapshot.available_providers.contains(&member.provider)
                 && member_has_enabled_account(member, &snapshot.accounts, None)
         })
         .filter_map(|member| {
-            let item = catalog_model(&member.provider, &member.model)?;
-            is_chat_model(&item).then(|| (member.provider.clone(), model_id(&item)))
+            let owner = custom_providers::get(&member.provider);
+            let items = manifest(&member.provider);
+            let resolved = bindings::resolve_member_with(&rules, owner.as_ref(), &items, &member.provider, &member.model)?;
+            (resolved.enabled && bindings::is_chat_model(&resolved.item))
+                .then(|| (member.provider.clone(), resolved.upstream_model))
         })
         .collect()
 }
@@ -347,29 +343,52 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
     let custom_owners: HashMap<String, Option<Value>> = provider_ids.iter().map(|id| (id.clone(), custom_providers::get(id))).collect();
     let manifests: HashMap<_, _> = provider_ids.into_iter().map(|id| { let items = manifest(&id); (id, items) }).collect();
     for member in group.members.iter().filter(|member| member.included) {
-        let item = manifests.get(&member.provider).and_then(|items| items.iter().find(|item| model_id(item).eq_ignore_ascii_case(&member.model))).cloned();
         let owner = custom_owners.get(&member.provider).and_then(|entry| entry.as_ref());
+        let items = manifests.get(&member.provider).map(Vec::as_slice).unwrap_or(&[]);
+        let resolved = bindings::resolve_member_with(&rules, owner, items, &member.provider, &member.model);
+        let active_aliases = match resolved.as_ref() {
+            Some(entry) if !entry.enabled && !entry.is_alias => {
+                bindings::active_aliases_for_target(&rules, owner, items, &member.provider, &entry.upstream_model)
+            }
+            _ => Vec::new(),
+        };
         let reason = member_block_reason(
             member,
-            item.as_ref(),
+            resolved.as_ref(),
+            &active_aliases,
             provider_active(&member.provider),
-            model_enabled_with(&rules, owner, &member.provider, &member.model),
             needs,
             scope,
             vision,
             &group.model,
             requested_model,
         );
-        let actual = item.as_ref().map(model_id).unwrap_or_else(|| member.model.clone());
+        let display = resolved.as_ref().map(|entry| entry.display_model.clone()).unwrap_or_else(|| member.model.clone());
+        let target_model = resolved.as_ref().filter(|entry| entry.is_alias).map(|entry| entry.upstream_model.clone());
+        let push_blocked = |blocked: &mut Vec<Value>, id: &str, name: &str, state: &str, reason: &str| {
+            let mut row = json!({
+                "id": id,
+                "memberId": member.id,
+                "provider": member.provider,
+                "providerLabel": providers::label_of(&member.provider),
+                "model": display,
+                "name": name,
+                "state": state,
+                "reason": reason,
+            });
+            if let Some(target) = &target_model {
+                row["targetModel"] = target.clone().into();
+            }
+            blocked.push(row);
+        };
         if let Some(reason) = reason {
-            result.blocked.push(json!({ "id": member.id, "memberId": member.id, "provider": member.provider,
-                "providerLabel": providers::label_of(&member.provider), "model": actual, "name": actual, "state": "unavailable", "reason": reason }));
+            push_blocked(&mut result.blocked, &member.id, &display, "unavailable", &reason);
             continue;
         }
+        let Some(resolved) = resolved else { continue; };
         let ordered_ids = resolve_member_account_ids(member, accounts, &sorting);
         if ordered_ids.is_empty() {
-            result.blocked.push(json!({ "id": member.id, "memberId": member.id, "provider": member.provider, "model": actual,
-                "name": actual, "state": "excluded", "reason": "该成员没有参与账号" }));
+            push_blocked(&mut result.blocked, &member.id, &display, "excluded", "该成员没有参与账号");
         }
         for id in &ordered_ids {
             if !key_scope::allows_account(scope, id) {
@@ -377,19 +396,24 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
                     .get(id.as_str())
                     .map(|account| routing::account_name(account, id))
                     .unwrap_or_else(|| id.clone());
-                result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
-                    "name": name, "state": "unavailable", "reason": "网关 Key 不允许此账号" }));
+                push_blocked(&mut result.blocked, id, &name, "unavailable", "网关 Key 不允许此账号");
                 continue;
             }
             let Some(account) = by_id.get(id.as_str()).filter(|account| routing::provider_of(account) == member.provider) else {
-                result.blocked.push(json!({ "id": id, "memberId": member.id, "provider": member.provider, "model": actual,
-                    "name": id, "state": "unavailable", "reason": "参与账号已移除或不属于此提供商" }));
+                push_blocked(&mut result.blocked, id, id, "unavailable", "参与账号已移除或不属于此提供商");
                 continue;
             };
             let mut account = (*account).clone();
             account["routingCandidateId"] = candidate_key(&member.id, id).into();
             account["routingMemberId"] = member.id.clone().into();
-            account["routingModel"] = actual.clone().into();
+            account["routingModel"] = resolved.upstream_model.clone().into();
+            account["routingMemberModel"] = resolved.display_model.clone().into();
+            if let Some(level) = &resolved.reasoning {
+                account["routingReasoning"] = level.clone().into();
+            }
+            if let Some(tier) = &resolved.service_tier {
+                account["routingServiceTier"] = tier.clone().into();
+            }
             account["routingPriority"] = result.accounts.len().into();
             result.accounts.push(account);
         }
@@ -398,15 +422,19 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
 }
 
 pub fn validate_members(group: &RoutingGroup, old: Option<&RoutingGroup>, accounts: &[Value]) -> Result<(), String> {
+    let rules = model_rules::shared();
     for member in &group.members {
         let previous = old.and_then(|group| group.members.iter().find(|item| item.id == member.id && item.provider == member.provider && item.model == member.model));
-        match catalog_model(&member.provider, &member.model) {
-            Some(item) if providers::images::model_is_image(&item) => return Err("对话路由组不能加入生图模型".into()),
-            Some(item) if providers::embeddings::model_is_embedding(&item) => return Err("对话路由组不能加入嵌入模型".into()),
-            Some(item) if providers::rerank::model_is_rerank(&item) => return Err("对话路由组不能加入重排模型".into()),
-            Some(item) if providers::decisions::model_is_decision(&item) => return Err("对话路由组不能加入决策模型".into()),
-            None if previous.is_none() => return Err(format!("提供商中找不到模型 {}，请刷新后重试", member.model)),
-            _ => {},
+        let owner = custom_providers::get(&member.provider);
+        let items = manifest(&member.provider);
+        match bindings::resolve_member_with(&rules, owner.as_ref(), &items, &member.provider, &member.model) {
+            Some(resolved) => {
+                if let Some(reason) = bindings::non_chat_block_reason(&resolved.item) {
+                    return Err(format!("对话路由组不能加入{}", reason.replace("不能用于对话路由", "")));
+                }
+            }
+            None if previous.is_none() => return Err(format!("提供商中找不到模型或映射 {}，请刷新后重试", member.model)),
+            None => {},
         }
         for id in &member.accounts {
             if let Some(account) = accounts.iter().find(|account| routing::account_id(account) == Some(id)) {
@@ -439,15 +467,20 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
     let accounts = store.routing_snapshot();
     let profiles = config::routing_profiles();
     let rules = model_rules::shared();
+    let mut custom_owners = HashMap::new();
+    let mut manifests = HashMap::new();
     let mut entries = HashMap::new();
     for group in profiles.groups.values() {
         if !key_scope::allows_routing_group(scope, &group.id, &group.model) { continue; }
         let members: Vec<_> = group.members.iter().filter(|member| member.included && key_scope::allows_provider(scope, &member.provider)
             && provider_active(&member.provider)
-            && model_enabled_with(&rules, custom_providers::get(&member.provider).as_ref(), &member.provider, &member.model)
             && accounts.available_providers.contains(&member.provider) && member_has_enabled_account(member, &accounts.accounts, scope))
-            .filter_map(|member| catalog_model(&member.provider, &member.model))
-            .filter(is_chat_model)
+            .filter_map(|member| {
+                let owner = custom_owners.entry(member.provider.clone()).or_insert_with(|| custom_providers::get(&member.provider));
+                let items = manifests.entry(member.provider.clone()).or_insert_with(|| manifest(&member.provider));
+                let resolved = bindings::resolve_member_with(&rules, owner.as_ref(), items, &member.provider, &member.model)?;
+                (resolved.enabled && bindings::is_chat_model(&resolved.item)).then_some(resolved.item)
+            })
             .collect();
         if members.is_empty() { continue; }
         let owned_by = crate::server::core::models::resolve_owned_by(
@@ -537,10 +570,7 @@ fn member_has_enabled_account<A: std::borrow::Borrow<Value>>(
 }
 
 fn is_chat_model(item: &Value) -> bool {
-    !providers::images::model_is_image(item)
-        && !providers::embeddings::model_is_embedding(item)
-        && !providers::rerank::model_is_rerank(item)
-        && !providers::decisions::model_is_decision(item)
+    bindings::is_chat_model(item)
 }
 
 #[cfg(test)]
@@ -582,9 +612,14 @@ mod tests {
                 "mappings": [{ "alias": "m-map-off", "target": "m-map-off", "provider": "demo", "enabled": false }]
             }
         }).as_object().unwrap());
-        assert!(model_enabled_with(&disabled, None, "demo", "m-on"));
-        assert!(!model_enabled_with(&disabled, None, "demo", "m-off"));
-        assert!(!model_enabled_with(&disabled, None, "demo", "m-map-off"));
+        let demo_manifest = vec![
+            json!({ "id": "m-on" }),
+            json!({ "id": "m-off" }),
+            json!({ "id": "m-map-off" }),
+        ];
+        assert!(bindings::resolve_member_with(&disabled, None, &demo_manifest, "demo", "m-on").unwrap().enabled);
+        assert!(!bindings::resolve_member_with(&disabled, None, &demo_manifest, "demo", "m-off").unwrap().enabled);
+        assert!(!bindings::resolve_member_with(&disabled, None, &demo_manifest, "demo", "m-map-off").unwrap().enabled);
 
         let custom = json!({
             "id": "custom-demo",
@@ -594,10 +629,15 @@ mod tests {
                 { "id": "c-legacy" }
             ]
         });
+        let custom_manifest = vec![
+            json!({ "id": "c-on" }),
+            json!({ "id": "c-off" }),
+            json!({ "id": "c-legacy" }),
+        ];
         let empty = model_rules::ModelRules::from_raw(&serde_json::Map::new());
-        assert!(model_enabled_with(&empty, Some(&custom), "custom-demo", "c-on"));
-        assert!(!model_enabled_with(&empty, Some(&custom), "custom-demo", "c-off"));
-        assert!(model_enabled_with(&empty, Some(&custom), "custom-demo", "c-legacy"));
+        assert!(bindings::resolve_member_with(&empty, Some(&custom), &custom_manifest, "custom-demo", "c-on").unwrap().enabled);
+        assert!(!bindings::resolve_member_with(&empty, Some(&custom), &custom_manifest, "custom-demo", "c-off").unwrap().enabled);
+        assert!(bindings::resolve_member_with(&empty, Some(&custom), &custom_manifest, "custom-demo", "c-legacy").unwrap().enabled);
 
         let member = config::RoutingMember {
             id: "m1".into(),
@@ -609,13 +649,24 @@ mod tests {
             excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
-        let item = json!({ "id": "m-off" });
-        let blocked = member_block_reason(&member, Some(&item), true, false, &RequestNeeds::default(), None, None, "", None);
+        let off = ResolvedMember {
+            display_model: "m-off".into(),
+            upstream_model: "m-off".into(),
+            item: json!({ "id": "m-off" }),
+            enabled: false,
+            is_alias: false,
+            reasoning: None,
+            service_tier: None,
+        };
+        let on = ResolvedMember { enabled: true, ..off.clone() };
+        let blocked = member_block_reason(&member, Some(&off), &[], true, &RequestNeeds::default(), None, None, "", None);
         assert_eq!(blocked.as_deref(), Some("模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发"));
-        assert_eq!(member_block_reason(&member, Some(&item), true, true, &RequestNeeds::default(), None, None, "", None), None);
+        let hinted = member_block_reason(&member, Some(&off), &["flash-alias".into()], true, &RequestNeeds::default(), None, None, "", None);
+        assert_eq!(hinted.as_deref(), Some("模型已在模型管理中关闭（启用/映射开关），配置保留但不参与转发；可改选已启用的映射别名：flash-alias"));
+        assert_eq!(member_block_reason(&member, Some(&on), &[], true, &RequestNeeds::default(), None, None, "", None), None);
         assert_eq!(
-            member_block_reason(&member, None, true, false, &RequestNeeds::default(), None, None, "", None).as_deref(),
-            Some("模型已不在提供商目录中，配置保留但不参与转发")
+            member_block_reason(&member, None, &[], true, &RequestNeeds::default(), None, None, "", None).as_deref(),
+            Some("模型或映射已不在提供商目录中，配置保留但不参与转发")
         );
     }
 
@@ -624,14 +675,22 @@ mod tests {
         let member = config::RoutingMember {
             id: "m1".into(),
             provider: "demo".into(),
-            model: "text-only".into(),
+            model: "text-alias".into(),
             included: true,
             accounts: vec!["a1".into()],
             account_scope: None,
             excluded_accounts: Vec::new(),
             account_order_mode: None,
         };
-        let item = json!({ "id": "text-only", "supportsImages": false });
+        let resolved = ResolvedMember {
+            display_model: "text-alias".into(),
+            upstream_model: "text-only".into(),
+            item: json!({ "id": "text-only", "supportsImages": false }),
+            enabled: true,
+            is_alias: true,
+            reasoning: None,
+            service_tier: None,
+        };
         let needs = RequestNeeds { images: true, ..Default::default() };
         let vision = config::vision_compat::VisionSettings {
             enabled: true,
@@ -644,15 +703,15 @@ mod tests {
             ..config::vision_compat::VisionSettings::default()
         };
         assert_eq!(
-            member_block_reason(&member, Some(&item), true, true, &needs, None, Some(&vision), "my-group", None),
+            member_block_reason(&member, Some(&resolved), &[], true, &needs, None, Some(&vision), "my-group", None),
             None
         );
         assert_eq!(
-            member_block_reason(&member, Some(&item), true, true, &needs, None, Some(&vision), "other-group", Some("my-group")),
+            member_block_reason(&member, Some(&resolved), &[], true, &needs, None, Some(&vision), "other-group", Some("my-group")),
             None
         );
         assert!(
-            member_block_reason(&member, Some(&item), true, true, &needs, None, Some(&vision), "other-group", Some("other-alias")).is_some()
+            member_block_reason(&member, Some(&resolved), &[], true, &needs, None, Some(&vision), "other-group", Some("other-alias")).is_some()
         );
     }
 
@@ -770,6 +829,7 @@ mod tests {
                 strategy: "order".into(),
                 sticky: "off".into(),
                 priority: None,
+                busy_policy: None,
                 members: Vec::new(),
             },
         );

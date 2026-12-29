@@ -1237,6 +1237,11 @@ pub const KEY_ROUTING_STICKY: &str = "routingSticky";
 ///   - `Sticky`（默认）：会话粘滞 > 消耗顺序（同一会话继续留在原账号）；
 ///   - `Consumption`：消耗顺序 > 会话粘滞（队列首位变化时立即切到新首位）。
 pub const KEY_ROUTING_PRIORITY: &str = "routingPriority";
+/// 主力满载策略：有主次顺序的路由下主力提供商暂时满载时如何调度（`routingBusyPolicy`）。
+///
+///   - `Switch`（默认）：立即切换其他空闲提供商/账号；
+///   - `QueuePrimary`：先在主力提供商内排队，队满、超时或故障/冷却时再溢流至备用。
+pub const KEY_ROUTING_BUSY_POLICY: &str = "routingBusyPolicy";
 /// 失败退避：转发失败的账号休息一会儿再回来（`routingFailoverBackoff`，默认开）
 pub const KEY_ROUTING_FAILOVER_BACKOFF: &str = "routingFailoverBackoff";
 /// 限流垫底（Sink）：还有额度时被 429 的账号排到队尾，**30 分钟后自动回到队列**，
@@ -1272,6 +1277,9 @@ pub const STICKY_AUTO: &str = "auto";
 
 pub const ROUTING_PRIORITY_STICKY: &str = "sticky";
 pub const ROUTING_PRIORITY_CONSUMPTION: &str = "consumption";
+
+pub const ROUTING_BUSY_POLICY_SWITCH: &str = "switch";
+pub const ROUTING_BUSY_POLICY_QUEUE_PRIMARY: &str = "queue_primary";
 
 /// 熔断阈值合法范围：1~20 次
 pub const ROUTING_BREAKER_MIN_THRESHOLD: i64 = 1;
@@ -1385,6 +1393,34 @@ impl RoutingPriority {
     }
 }
 
+/// 主力满载策略（`RoutingBusyPolicy`）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutingBusyPolicy {
+    Switch,
+    QueuePrimary,
+}
+
+impl RoutingBusyPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Switch => ROUTING_BUSY_POLICY_SWITCH,
+            Self::QueuePrimary => ROUTING_BUSY_POLICY_QUEUE_PRIMARY,
+        }
+    }
+
+    pub fn from_id(value: &str) -> Self {
+        match value {
+            ROUTING_BUSY_POLICY_QUEUE_PRIMARY => Self::QueuePrimary,
+            _ => Self::Switch,
+        }
+    }
+
+    /// 主力满载时是否先在主力内排队再溢流备用
+    pub fn prefers_primary_queue(&self) -> bool {
+        matches!(self, Self::QueuePrimary)
+    }
+}
+
 /// 独立路由内单个提供商的账号消耗顺序来源（跟随提供商组 / 本路由手动）。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1400,6 +1436,7 @@ pub struct RoutingSettings {
     pub strategy: RouteStrategy,
     pub sticky: StickyMode,
     pub priority: RoutingPriority,
+    pub busy_policy: RoutingBusyPolicy,
     pub failover_backoff: bool,
     pub sink: bool,
     pub breaker_enabled: bool,
@@ -1415,6 +1452,7 @@ impl Default for RoutingSettings {
             strategy: RouteStrategy::Order,
             sticky: StickyMode::Auto,
             priority: RoutingPriority::Sticky,
+            busy_policy: RoutingBusyPolicy::Switch,
             failover_backoff: true,
             sink: true,
             breaker_enabled: false,
@@ -1432,6 +1470,7 @@ pub struct RoutingPatch {
     pub strategy: Option<RouteStrategy>,
     pub sticky: Option<StickyMode>,
     pub priority: Option<RoutingPriority>,
+    pub busy_policy: Option<RoutingBusyPolicy>,
     pub failover_backoff: Option<bool>,
     pub sink: Option<bool>,
     pub breaker_enabled: Option<bool>,

@@ -81,6 +81,8 @@ pub struct RoutingGroup {
     pub sticky: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub priority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_policy: Option<String>,
     pub members: Vec<RoutingMember>,
 }
 
@@ -98,6 +100,9 @@ impl RoutingGroup {
         if let Some(priority) = &self.priority {
             base.priority = super::RoutingPriority::from_id(priority);
         }
+        if let Some(busy_policy) = &self.busy_policy {
+            base.busy_policy = super::RoutingBusyPolicy::from_id(busy_policy);
+        }
         base
     }
 
@@ -108,7 +113,7 @@ impl RoutingGroup {
         }
         RoutingProfile { provider_scope: Some(super::RoutingProviderScope::Selected), providers,
             strategy: Some(self.strategy.clone()), sticky: Some(self.sticky.clone()),
-            priority: self.priority.clone(), ..Default::default() }
+            priority: self.priority.clone(), busy_policy: self.busy_policy.clone(), ..Default::default() }
     }
 }
 
@@ -353,5 +358,32 @@ mod model_match_tests {
         assert_eq!(legacy.members[0].account_scope(), MemberAccountScope::Selected);
         assert!(legacy.members[0].excluded_accounts.is_empty());
         assert!(validate(&legacy).is_ok());
+    }
+
+    #[test]
+    fn busy_policy_roundtrips_validates_and_omits_when_unset() {
+        let legacy: RoutingGroup = serde_json::from_value(json!({
+            "id": "bp",
+            "name": "BP",
+            "model": "bp-auto",
+            "strategy": "order",
+            "sticky": "auto",
+            "members": []
+        })).unwrap();
+        assert!(legacy.busy_policy.is_none());
+        assert!(serde_json::to_value(&legacy).unwrap().get("busyPolicy").is_none());
+        assert!(validate(&legacy).is_ok());
+
+        let mut queued = legacy.clone();
+        queued.busy_policy = Some(super::super::ROUTING_BUSY_POLICY_QUEUE_PRIMARY.into());
+        assert!(validate(&queued).is_ok());
+        assert_eq!(
+            queued.settings(RoutingSettings::default()).busy_policy,
+            super::super::RoutingBusyPolicy::QueuePrimary
+        );
+
+        let mut invalid = legacy;
+        invalid.busy_policy = Some("bad".into());
+        assert!(validate(&invalid).is_err());
     }
 }

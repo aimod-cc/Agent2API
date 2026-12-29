@@ -435,7 +435,7 @@ pub fn accounts_of(snapshot: &Value) -> Vec<Value> {
 
 /// 选路排序：优先级升序，同优先级按加入时间（复用 account-store 的规则实现，
 /// 保证「界面排序」与「转发顺序」永远同一套判据）。
-fn compare_by_priority(a: &Value, b: &Value) -> std::cmp::Ordering {
+pub(crate) fn compare_by_priority(a: &Value, b: &Value) -> std::cmp::Ordering {
     let key = |account: &Value| {
         (
             normalize_priority(account.get("routingPriority").or_else(|| account.get("priority")), crate::server::core::account_store::priority::DEFAULT_PRIORITY),

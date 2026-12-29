@@ -42,10 +42,18 @@ pub fn get_str<'a>(value: &'a Value, camel: &str, snake: &str) -> Option<&'a str
         .filter(|text| !text.is_empty())
 }
 
-/// 剥离模型名前缀中至多一个 `models/`（兼容 `models/gemini-2.5-pro` 与 `google/gemini-2.5-pro`）。
+/// 剥离模型名前缀中至多一个 `models/` 或 `publishers/<p>/models/`（兼容 Vertex AI 与 AI Studio）。
 pub fn strip_models_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
-    trimmed.strip_prefix("models/").unwrap_or(trimmed)
+    if let Some(rest) = trimmed.strip_prefix("models/") {
+        return rest;
+    }
+    if let Some(rest) = trimmed.strip_prefix("publishers/") {
+        if let Some((_, model)) = rest.split_once("/models/") {
+            return model;
+        }
+    }
+    trimmed
 }
 
 /// 提取 Gemini part 上携带的 `thoughtSignature` / `thought_signature`（去空白，空串按无处理）。
@@ -91,9 +99,17 @@ pub fn error_body(status: u16, message: &str) -> Value {
     })
 }
 
+/// 判断路径是否已是 Vertex AI 带版本号的完整前缀（不再追加 `/v1beta`）。
+fn has_vertex_versioned_path(lower: &str) -> bool {
+    ["/v1/publishers/", "/v1beta1/publishers/", "/v1/projects/", "/v1beta1/projects/"]
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
 /// 规范化 Gemini 上游的带版本基址：
 ///   1. 去掉末尾 `/` 与可选的尾部 `/models`；
-///   2. 若末尾已是 `/v1beta` / `/v1` / `/v1alpha`（忽略大小写），原样保留；
+///   2. 若末尾已是 `/v1beta` / `/v1` / `/v1alpha`（忽略大小写），或路径含 Vertex AI
+///      带版本前缀（`/v1/publishers/`、`/v1beta1/publishers/`、`/v1/projects/`、`/v1beta1/projects/`），原样保留；
 ///   3. 否则追加 `/v1beta`。
 pub fn versioned_base_url(base_url: &str) -> String {
     let mut base = base_url.trim().trim_end_matches('/');
@@ -103,7 +119,11 @@ pub fn versioned_base_url(base_url: &str) -> String {
         base = base[..keep].trim_end_matches('/');
     }
     let lower = base.to_ascii_lowercase();
-    if lower.ends_with("/v1beta") || lower.ends_with("/v1") || lower.ends_with("/v1alpha") {
+    if lower.ends_with("/v1beta")
+        || lower.ends_with("/v1")
+        || lower.ends_with("/v1alpha")
+        || has_vertex_versioned_path(&lower)
+    {
         base.to_string()
     } else {
         format!("{base}/v1beta")

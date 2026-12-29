@@ -14,7 +14,7 @@ import { useRoutingCanvasActivity } from './routing-canvas-activity'
 import { RoutingMemberCard } from './routing-member-card'
 import { RoutingPriorityDialog, RoutingPriorityRow } from './routing-priority-dialog'
 import { routingAccountSections, routingCollapsedSections, useRoutingExpansion } from './routing-account-sections'
-import { IconButton, RouteIcon } from './routing-ui'
+import { IconButton, RouteIcon, busyPolicyLabel } from './routing-ui'
 import { errorMessage, notify, type RouteAccountOrderMode, type RouteGroup, type RouteMember, type RoutingWorkspace } from './routing-types'
 import { RoutingParallelTargetDialog } from '../../../ui-shared/routing-parallel-dialog'
 import {
@@ -25,8 +25,8 @@ import {
   type ParallelSettings,
 } from '../../../ui-shared/routing-parallel-types'
 
-export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUrl, sorting, globalPriority, now, refreshToken, paused, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: {
-  editor: RouteGroupEditor; accounts: AccountRecord[]; lastUsed?: Record<string, number>; reserved: string[]; baseUrl: string; sorting?: AccountSorting | null; globalPriority?: string; now: number
+export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUrl, sorting, globalPriority, globalBusyPolicy, now, refreshToken, paused, onWorkspace, onAccount, onSort, parallelSettings, onOpenParallel, onSaveParallel }: {
+  editor: RouteGroupEditor; accounts: AccountRecord[]; lastUsed?: Record<string, number>; reserved: string[]; baseUrl: string; sorting?: AccountSorting | null; globalPriority?: string; globalBusyPolicy?: string; now: number
   refreshToken: number; paused: boolean; onWorkspace(workspace: RoutingWorkspace): void
   onAccount(id: string): void; onSort(provider: string): void
   parallelSettings?: ParallelSettings | null; onOpenParallel?(): void
@@ -72,7 +72,11 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
   const orderingPeers = (id: string) => (Object.values(sections).find(members => members.some(member => member.id === id)) || []).filter(member => member.included)
   const dirty = groupDirty(editor.draft)
   const label = (provider: string) => editor.data?.catalog.find(choice => choice.provider === provider)?.providerLabel || provider
-  const name = (member: RouteMember) => editor.data?.catalog.find(choice => choice.provider === member.provider && choice.model.toLowerCase() === member.model.toLowerCase())?.name || member.model
+  const choiceOf = (member: RouteMember) => editor.data?.catalog.find(choice => choice.provider === member.provider && choice.model.toLowerCase() === member.model.toLowerCase())
+  const name = (member: RouteMember) => {
+    const choice = choiceOf(member)
+    return choice?.isAlias ? member.model : (choice?.name || member.model)
+  }
   const editMember = (id: string, mutate: (member: RouteMember) => void) => update(next => { const member = next.members.find(item => item.id === id); if (member) mutate(member) })
   const removeMember = (id: string) => {
     if (group.members.length <= 1) return
@@ -117,13 +121,21 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
   }
   const request = JSON.stringify({ model: group.model, messages: [{ role: 'user', content: 'Hello' }], stream: true }, null, 2)
   const snippet = `POST ${baseUrl.replace(/\/$/, '')}/v1/chat/completions\nAuthorization: Bearer <YOUR_GATEWAY_KEY>\nContent-Type: application/json\n\n${request}`
-  const matches = (member: RouteMember) => !query || `${name(member)} ${label(member.provider)} ${member.model}`.toLowerCase().includes(query)
-    || accounts.some(account => account.provider === member.provider && displayNameOf(account).toLowerCase().includes(query))
+  const matches = (member: RouteMember) => {
+    if (!query) return true
+    const target = choiceOf(member)?.targetModel || ''
+    return `${name(member)} ${label(member.provider)} ${member.model} ${target}`.toLowerCase().includes(query)
+      || accounts.some(account => account.provider === member.provider && displayNameOf(account).toLowerCase().includes(query))
+  }
   const visible = sections.active.filter(matches)
   const expandable = [...sections.active, ...routingCollapsedSections.flatMap(({ key }) => sectionOpen[key] ? sections[key] : [])].filter(matches)
   const allOpen = expandable.length > 0 && expandable.every(member => isOpen(member.id))
-  const renderMember = (member: RouteMember) => <RoutingMemberCard key={member.id} member={member} accounts={accounts} name={name(member)} label={label(member.provider)}
-    index={active.indexOf(member)} first={orderingPeers(member.id)[0]?.id === member.id} last={orderingPeers(member.id).at(-1)?.id === member.id}
+  const renderMember = (member: RouteMember) => {
+    const choice = choiceOf(member)
+    const statusText = editor.data ? (!choice ? t('已失效') : choice.enabled === false ? t('已停用') : undefined) : undefined
+    return <RoutingMemberCard key={member.id} member={member} accounts={accounts} name={name(member)} label={label(member.provider)}
+      targetModel={choice?.isAlias ? choice.targetModel : undefined} reasoning={choice?.reasoning} statusText={statusText}
+      index={active.indexOf(member)} first={orderingPeers(member.id)[0]?.id === member.id} last={orderingPeers(member.id).at(-1)?.id === member.id}
     open={isOpen(member.id)} locked={locked} canRemove={group.members.length > 1} query={query} drag={drag} activity={activity}
     onOpen={open => setOpened(current => ({ ...current, [member.id]: open }))} onJoin={on => editMember(member.id, next => { next.included = on })}
     onMove={direction => move(member.id, direction)} onAccounts={() => setAccountMember(member.id)} onMoveAccount={(id, direction) => moveAccount(member, id, direction)}
@@ -142,6 +154,7 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
     })}
     onOrderMode={mode => setMemberOrderMode(member, mode)}
     onAccount={onAccount} sorting={sorting} now={now} onSort={() => onSort(member.provider)} onRemove={() => removeMember(member.id)} />
+  }
   const selectedAccountMember = group.members.find(member => member.id === accountMember)
   const members = <section className='routing-groups-column'>
     <div className='routing-column-head'><RouteIcon name='plugins' size={14} /><b>{t('成员模型')}</b><span>{t('{n} 项参与', { n: active.length })}</span>
@@ -202,7 +215,20 @@ export function RoutingGroupPanel({ editor, accounts, lastUsed, reserved, baseUr
               options={[[ 'order', t('顺序优先') ], ['rotate', t('负载均衡')], ['provider', t('成员内轮询')]]} onChange={value => update(next => { next.strategy = value })} /></div>
             <div className='routing-rule-field'><Label>{t('会话粘滞')}</Label><RoutingSelect label={t('会话粘滞')} value={group.sticky} disabled={locked}
               options={[[ 'auto', t('自动') ], ['session', t('会话内')], ['turn', t('每轮')], ['off', t('已停用')]]} onChange={value => update(next => { next.sticky = value })} /></div>
+            <div className='routing-rule-field routing-rule-wide'><Label>{t('主力满载')}</Label><RoutingSelect label={t('主力满载')} value={group.busyPolicy || '__inherit'} disabled={locked}
+              options={[
+                ['__inherit', t('继承全局：{value}', { value: busyPolicyLabel(globalBusyPolicy || 'switch') })],
+                ['switch', t('立即切换空闲')],
+                ['queue_primary', t('优先主力排队')],
+              ]} onChange={value => update(next => { next.busyPolicy = value === '__inherit' ? undefined : value })} /></div>
           </div>
+          {(() => {
+            const effectiveBusy = group.busyPolicy || globalBusyPolicy || 'switch'
+            if (effectiveBusy !== 'queue_primary') return null
+            return <p className='routing-config-note'>{group.strategy === 'rotate'
+              ? t('当前为负载均衡，优先主力排队仅在顺序优先或成员内轮询下生效。')
+              : t('主力并发或速率满载时先按到达顺序排队，队满、超时或故障时再切换备用。')}</p>
+          })()}
           <p className='routing-config-note'>{group.sticky === 'auto' || group.sticky === 'session' ? t('同一会话优先保持模型与账号，不可用时才顺延。') : t('每轮重新选路，不保留跨请求的账号绑定。')}</p>
           <RoutingPriorityRow
             priority={group.priority}

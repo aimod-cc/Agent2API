@@ -66,6 +66,7 @@ pub mod catalog_refresh;
 pub mod chatgpt_subscription;
 pub mod claude_subscription;
 pub mod codex_subscription;
+pub mod copilot_subscription;
 pub mod subscriptions;
 pub mod cline;
 pub mod content_block;
@@ -204,6 +205,7 @@ pub enum ProviderKind {
     ClaudeSubscription,
     ChatgptSubscription,
     CodexSubscription,
+    CopilotSubscription,
 }
 
 /// 一个提供商的静态元数据。
@@ -265,6 +267,7 @@ pub const PROVIDERS: &[ProviderMeta] = &[
     ProviderMeta { id: claude_subscription::ID, label: "Claude 订阅" },
     ProviderMeta { id: chatgpt_subscription::ID, label: "ChatGPT API 订阅" },
     ProviderMeta { id: codex_subscription::ID, label: "Codex 订阅" },
+    ProviderMeta { id: copilot_subscription::ID, label: "Copilot 订阅" },
 ];
 
 /// provider id 在注册表里的下标（未知 id → None）。
@@ -357,6 +360,7 @@ pub fn kind_from_id(id: &str) -> Option<ProviderKind> {
         claude_subscription::ID => Some(ProviderKind::ClaudeSubscription),
         chatgpt_subscription::ID => Some(ProviderKind::ChatgptSubscription),
         codex_subscription::ID => Some(ProviderKind::CodexSubscription),
+        copilot_subscription::ID => Some(ProviderKind::CopilotSubscription),
         // 走到这里 = 上面的注册表判定已放行、这个 match 却没有对应分支：
         // 只可能是有人给 `PROVIDERS` 加了条目忘了加这里。开发期喊出来；
         // release 返回 None（见上：宁可为「未知」，不可误认成别家）。
@@ -407,6 +411,7 @@ pub const fn kind_id(kind: ProviderKind) -> &'static str {
         ProviderKind::ClaudeSubscription => claude_subscription::ID,
         ProviderKind::ChatgptSubscription => chatgpt_subscription::ID,
         ProviderKind::CodexSubscription => codex_subscription::ID,
+        ProviderKind::CopilotSubscription => copilot_subscription::ID,
     }
 }
 

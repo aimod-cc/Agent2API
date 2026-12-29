@@ -1003,3 +1003,279 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* ─── Routing Scope, Grouping & Reorder Controls ─────────── */
+
+.fc-routing-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--fc-divider);
+  border-radius: var(--fc-r-lg);
+  background: var(--fc-card);
+  color: var(--fc-text);
+  cursor: pointer;
+  text-align: left;
+  box-shadow: var(--fc-shadow-card);
+  transition: transform 140ms ease, background 140ms ease, border-color 140ms ease;
+}
+
+.fc-routing-scope-bar:active {
+  transform: scale(0.99);
+  background: var(--fc-block);
+}
+
+.fc-routing-scope-bar.is-dirty {
+  border-color: var(--fc-warning);
+}
+
+.fc-routing-scope-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fc-routing-scope-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--fc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-routing-scope-sub {
+  font-size: 11.5px;
+  color: var(--fc-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-routing-rank {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 7px;
+  background: var(--fc-primary-soft);
+  color: var(--fc-primary);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.fc-routing-rank.is-muted {
+  background: var(--fc-block);
+  color: var(--fc-text-tertiary);
+}
+
+.fc-routing-rank.is-warning {
+  background: var(--fc-warning-soft);
+  color: var(--fc-warning);
+}
+
+.fc-routing-order-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--fc-divider);
+}
+
+.fc-routing-order-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fc-routing-order-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: var(--fc-r-full);
+  border: 1px solid var(--fc-divider);
+  background: var(--fc-block);
+  color: var(--fc-text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex: none;
+  transition: transform 120ms ease, background 140ms ease, opacity 140ms ease;
+}
+
+.fc-routing-order-btn:active:not(:disabled) {
+  transform: scale(0.94);
+  background: var(--fc-inset);
+}
+
+.fc-routing-order-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.fc-routing-order-btn.is-icon {
+  width: 30px;
+  padding: 0;
+}
+
+.fc-routing-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--fc-r-full);
+  background: var(--fc-block);
+  border: 1px solid var(--fc-divider);
+  gap: 2px;
+}
+
+.fc-routing-mode-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--fc-r-full);
+  border: none;
+  background: transparent;
+  color: var(--fc-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.fc-routing-mode-btn.is-active {
+  background: var(--fc-card);
+  color: var(--fc-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.fc-routing-mode-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fc-routing-accounts-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--fc-divider);
+}
+
+.fc-routing-account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: var(--fc-r-md);
+  background: var(--fc-block);
+}
+
+.fc-routing-account-row.is-off {
+  opacity: 0.68;
+}
+
+.fc-routing-account-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fc-routing-account-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-routing-account-meta {
+  font-size: 11.5px;
+  color: var(--fc-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fc-routing-account-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.fc-routing-section-note {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fc-text-secondary);
+  padding: 6px 9px;
+  border-radius: var(--fc-r-md);
+  background: var(--fc-block);
+}
+
+.fc-routing-save-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--fc-r-lg);
+  background: var(--fc-card);
+  border: 1px solid var(--fc-warning);
+  box-shadow: var(--fc-shadow-card);
+}
+
+.fc-routing-save-bar.is-error {
+  border-color: var(--fc-danger);
+}
+
+.fc-routing-save-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fc-routing-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--fc-r-md);
+  border: none;
+  background: var(--fc-card);
+  color: var(--fc-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.fc-routing-subhead:active {
+  background: var(--fc-block);
+}
+
+.fc-routing-hint-inline {
+  font-size: 11.5px;
+  color: var(--fc-text-tertiary);
+  padding: 0 4px;
+}

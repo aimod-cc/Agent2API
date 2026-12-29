@@ -144,7 +144,14 @@ pub(in super::super) async fn attempt_custom(
         let direct_model = ctx.direct_model.as_ref().map(|_| model_of(ctx.body));
         let route_model = direct_model.as_deref()
             .or_else(|| ctx.routing.group.as_ref().map(|group| group.model.as_str()));
-        let inherit_default_reasoning = ctx.direct_model.is_none() && ctx.routing.group.is_some();
+        let route_binding = if ctx.direct_model.is_none() && ctx.routing.group.is_some() {
+            target
+                .account
+                .as_ref()
+                .and_then(crate::server::core::routing_groups::candidate_custom_binding)
+        } else {
+            None
+        };
         let attempt = if let Some(operation) = ctx.images {
             Box::pin(custom_forward::forward_images(
                 &service.store,
@@ -228,7 +235,7 @@ pub(in super::super) async fn attempt_custom(
                 native.map(|native| native.protocol),
                 ctx.client_headers,
                 route_model,
-                inherit_default_reasoning,
+                route_binding.as_ref(),
                 proxy.clone(),
                 system_proxy_when_unset,
                 ctx.stream,
@@ -253,11 +260,8 @@ pub(in super::super) async fn attempt_custom(
                 cap_cleared(
                     service,
                     &target,
-                    &custom_forward::cooldown_model(&provider_id, &model_of(ctx.body)),
-                    &limit_model_label(
-                        &model_of(ctx.body),
-                        &custom_forward::cooldown_model(&provider_id, &model_of(ctx.body)),
-                    ),
+                    &wire_model,
+                    &limit_model_label(&model_of(ctx.body), &wire_model),
                     &Value::Null,
                     &provider_id,
                 ).await;

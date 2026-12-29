@@ -464,6 +464,8 @@ fn custom_provider_catalog_aliases_from_meta(preset: &str, base_url: &str) -> Ve
     match preset {
         "openai" => return vec!["openai"],
         "anthropic" => return vec!["anthropic"],
+        "google-ai-studio" => return vec!["google"],
+        "vertex-ai" => return vec!["google-vertex", "google"],
         "openrouter" => return vec!["openrouter"],
         "deepseek" => return vec!["deepseek"],
         "glm" => return vec!["zai"],
@@ -472,9 +474,10 @@ fn custom_provider_catalog_aliases_from_meta(preset: &str, base_url: &str) -> Ve
         "minimax-cn" => return vec!["minimax-cn"],
         "moonshot" => return vec!["moonshotai"],
         "moonshot-cn" => return vec!["moonshotai-cn"],
-        "alicode" | "alitp-cn" => return vec!["alibaba-cn"],
+        "kimi-code" => return vec!["moonshotai-cn", "moonshotai"],
+        "alicode" | "alitp-cn" | "dashscope-cn" => return vec!["alibaba-cn"],
         "alicode-intl" | "alims-intl" | "alitp-intl" => return vec!["alibaba"],
-        "volcengine-ark" => return vec!["volcengine"],
+        "volcengine-ark" | "volcengine-ark-payg" => return vec!["volcengine"],
         "xai" => return vec!["xai"],
         "mistral" => return vec!["mistral"],
         "groq" => return vec!["groq"],
@@ -488,10 +491,15 @@ fn custom_provider_catalog_aliases_from_meta(preset: &str, base_url: &str) -> Ve
                 vec!["siliconflow"]
             };
         }
-        "stepfun" => return vec!["stepfun"],
-        "stepfun-cn" => return vec!["stepfun-cn"],
+        "stepfun" | "step-plan" => return vec!["stepfun"],
+        "stepfun-cn" | "step-plan-cn" => return vec!["stepfun-cn"],
         "tencent-tokenhub" => return vec!["tencent-tokenhub"],
         "tencent-tokenhub-cn" | "tencent-tokenplan-cn" => return vec!["tencent-tokenhub-cn"],
+        "cloudflare-ai" => return vec!["cloudflare-workers-ai"],
+        "cloudflare-gateway" => return vec!["cloudflare-ai-gateway"],
+        "vercel-ai" => return vec!["vercel"],
+        "302ai" => return vec!["302ai"],
+        "zenmux" => return vec!["zenmux"],
         "aihubmix" => return vec!["aihubmix"],
         "xiaomi" | "xiaomi-tokenplan" => return vec!["xiaomi"],
         "opencode-go" => return vec!["opencode-go"],
@@ -521,10 +529,23 @@ fn custom_provider_catalog_aliases_from_meta(preset: &str, base_url: &str) -> Ve
         vec!["moonshotai"]
     } else if base_url.contains(".moonshot.cn") {
         vec!["moonshotai-cn"]
-    } else if base_url.contains("token-plan.cn-") || base_url.contains("coding.dashscope.aliyuncs.com") {
+    } else if base_url.contains("api.kimi.com") {
+        vec!["moonshotai-cn", "moonshotai"]
+    } else if base_url.contains("aiplatform.googleapis.com") {
+        vec!["google-vertex", "google"]
+    } else if base_url.contains("token-plan.cn-")
+        || base_url.contains("coding.dashscope.aliyuncs.com")
+        || (base_url.contains("dashscope.aliyuncs.com") && !base_url.contains("dashscope-intl"))
+    {
         vec!["alibaba-cn"]
     } else if base_url.contains("tokenhub.tencentmaas.com") {
         vec!["tencent-tokenhub-cn"]
+    } else if base_url.contains("ai-gateway.vercel.sh") {
+        vec!["vercel"]
+    } else if base_url.contains("api.302.ai") {
+        vec!["302ai"]
+    } else if base_url.contains("zenmux.ai") {
+        vec!["zenmux"]
     } else if base_url.contains("api.x.ai") {
         vec!["xai"]
     } else if base_url.contains("api.mistral.ai") {

@@ -99,6 +99,22 @@ pub async fn put_routing(State(_state): State<ServerState>, body: Bytes) -> Resp
         }
         patch.priority = Some(config::RoutingPriority::from_id(text));
     }
+    if let Some(value) = object.get(config::KEY_ROUTING_BUSY_POLICY) {
+        let Some(text) = value.as_str() else {
+            return errors::management_error(400, "busyPolicy 必须是字符串");
+        };
+        let known = [
+            config::ROUTING_BUSY_POLICY_SWITCH,
+            config::ROUTING_BUSY_POLICY_QUEUE_PRIMARY,
+        ];
+        if !known.contains(&text) {
+            return errors::management_error(
+                400,
+                format!("未知的主力满载策略「{text}」（只支持 {}）", known.join(" / ")),
+            );
+        }
+        patch.busy_policy = Some(config::RoutingBusyPolicy::from_id(text));
+    }
     let bool_field = |key: &str| -> Result<Option<bool>, Response> {
         match object.get(key) {
             None => Ok(None),
@@ -177,6 +193,7 @@ pub(crate) fn routing_json(settings: RoutingSettings) -> Value {
         config::KEY_ROUTING_STRATEGY: settings.strategy.as_str(),
         config::KEY_ROUTING_STICKY: settings.sticky.as_str(),
         config::KEY_ROUTING_PRIORITY: settings.priority.as_str(),
+        config::KEY_ROUTING_BUSY_POLICY: settings.busy_policy.as_str(),
         config::KEY_ROUTING_FAILOVER_BACKOFF: settings.failover_backoff,
         config::KEY_ROUTING_SINK: settings.sink,
         config::KEY_ROUTING_BREAKER_ENABLED: settings.breaker_enabled,
@@ -302,6 +319,7 @@ pub(crate) fn queue_for_accounts(state: &ServerState, model: Option<String>, acc
         "strategy": settings.strategy.as_str(),
         "sticky": settings.sticky.as_str(),
         "priority": settings.priority.as_str(),
+        "busyPolicy": settings.busy_policy.as_str(),
         "model": model.clone().map(Value::String).unwrap_or(Value::Null),
         "modelKnown": model.as_ref().map(|_| !providers.is_empty()),
         "lastRequestModel": snapshot.last_request_model(),

@@ -12,15 +12,42 @@ use super::{
 use crate::server::core::routing;
 use crate::server::errors::GatewayError;
 
-/// 全部存活候选都因并发上限或本地 RPM 上限暂时满载时的汇总事实。
+/// 全部存活候选（或启用「优先主力排队」时的主力家族）都因并发或本地 RPM 上限暂时满载时的汇总事实。
 #[derive(Clone, Debug, Default)]
 pub(super) struct BusySummary {
     pub all_busy: bool,
+    pub primary_queue_only: bool,
     pub any_concurrency_busy: bool,
     pub any_rpm_busy: bool,
     pub earliest_rpm_release: Option<std::time::Instant>,
     pub max_rpm_wait_seconds: u64,
     pub busy_account_ids: HashSet<String>,
+}
+
+/// 本轮选路中已被判定暂时满载或被更早等待者占位的账号（不记入 `tried`，以免误判为失败跳过排队）。
+#[derive(Clone, Debug, Default)]
+pub(super) struct TransientBusy {
+    pub concurrency_ids: HashSet<String>,
+    pub rpm_releases: HashMap<String, std::time::Instant>,
+}
+
+impl TransientBusy {
+    fn len(&self) -> usize {
+        self.concurrency_ids.len() + self.rpm_releases.len()
+    }
+
+    fn clear(&mut self) {
+        self.concurrency_ids.clear();
+        self.rpm_releases.clear();
+    }
+}
+
+fn overflow_reason_text(outcome: &str) -> &'static str {
+    if outcome == "overflow_queue_full" {
+        "主力排队已满，已溢流至备用"
+    } else {
+        "主力排队超时，已溢流至备用"
+    }
 }
 
 pub(super) async fn select(
@@ -36,13 +63,18 @@ pub(super) async fn select(
     telemetry: &Arc<RequestTelemetry>,
 ) -> Result<RouteTarget, GatewayError> {
     let wait_started = Instant::now();
-    let mut excluded = tried.to_vec();
+    let excluded = tried.to_vec();
+    let mut transient_busy = TransientBusy::default();
+    let mut allow_overflow = false;
+    let mut overflow_reason: Option<&'static str> = None;
+    let mut overflow_waited_ms: u64 = 0;
     let mut last_snapshot: Option<Value> = None;
     let mut ticket: Option<QueueTicket> = None;
     let mut waited_concurrency = false;
     let mut waited_rpm = false;
     let mut round_concurrency_busy = false;
     let mut round_rpm_busy = false;
+    let mut round_primary_queue_only = false;
     let mut round_rpm_wait_budget: Option<u64> = None;
     let mut next_rpm_wake: Option<std::time::Instant> = None;
     let mut round_busy_accounts: HashSet<String> = HashSet::new();
@@ -56,6 +88,12 @@ pub(super) async fn select(
                 let reason = queue_wait_reason(waited_concurrency, waited_rpm);
                 drop(t);
                 telemetry.note_local_queue_finished(reason, waited_ms, "cancelled");
+            } else if let Some(ov_outcome) = overflow_reason {
+                telemetry.note_local_queue_finished(
+                    overflow_reason_text(ov_outcome),
+                    overflow_waited_ms,
+                    "cancelled",
+                );
             }
             return Err(cancellation::cancelled_error());
         }
@@ -65,6 +103,12 @@ pub(super) async fn select(
                 let reason = queue_wait_reason(waited_concurrency, waited_rpm);
                 drop(t);
                 telemetry.note_local_queue_finished(reason, waited_ms, "shutdown");
+            } else if let Some(ov_outcome) = overflow_reason {
+                telemetry.note_local_queue_finished(
+                    overflow_reason_text(ov_outcome),
+                    overflow_waited_ms,
+                    "shutdown",
+                );
             }
             return Err(shutting_down_error(last_snapshot.as_ref()));
         }
@@ -87,12 +131,14 @@ pub(super) async fn select(
             conversation,
             routing_ctx,
             context_failover_floor,
+            &transient_busy,
+            allow_overflow,
         )
         .await;
 
         match selected {
             Ok(rotate::SelectOutcome::Target(target))
-                if target.account_id.is_none() && excluded.len() > tried.len() => {}
+                if target.account_id.is_none() && transient_busy.len() > 0 => {}
             Ok(rotate::SelectOutcome::Target(mut target)) => {
                 if let Some(decision) = &target.decision {
                     last_snapshot = Some(decision.clone());
@@ -110,14 +156,10 @@ pub(super) async fn select(
                     waited_concurrency = true;
                     if let Some(id) = target.account_id.as_deref() {
                         round_busy_accounts.insert(id.to_string());
+                        transient_busy.concurrency_ids.insert(id.to_string());
                     }
-                    if pinned.is_none() {
-                        if let Some(key) = target.attempt_key() {
-                            excluded.push(key);
-                        }
-                        if excluded.len().saturating_sub(tried.len()) < super::MAX_ROUTE_ATTEMPTS {
-                            continue;
-                        }
+                    if pinned.is_none() && transient_busy.len() < super::MAX_ROUTE_ATTEMPTS {
+                        continue;
                     }
                 } else if connection.try_rebind(target.account_id.clone(), conc_limit) {
                     let rpm_result = match target.account_id.as_deref() {
@@ -148,6 +190,37 @@ pub(super) async fn select(
                                     "[Upstream]",
                                     &format!("⏳ {reason}放行（等待 {waited_ms}ms）"),
                                 );
+                            } else if let Some(ov_outcome) = overflow_reason {
+                                let ov_reason_text = overflow_reason_text(ov_outcome);
+                                telemetry.note_local_queue_finished(
+                                    ov_reason_text,
+                                    overflow_waited_ms,
+                                    ov_outcome,
+                                );
+                                if let Some(decision) =
+                                    target.decision.as_mut().and_then(Value::as_object_mut)
+                                {
+                                    if overflow_waited_ms > 0 {
+                                        decision.insert(
+                                            "localQueueWaitMs".into(),
+                                            Value::from(overflow_waited_ms),
+                                        );
+                                    }
+                                    decision.insert(
+                                        "localQueueReason".into(),
+                                        Value::String(ov_reason_text.into()),
+                                    );
+                                    decision.insert(
+                                        "localQueueOutcome".into(),
+                                        Value::String(ov_outcome.into()),
+                                    );
+                                }
+                                crate::server::logging::console_line(
+                                    "[Upstream]",
+                                    &format!(
+                                        "↪ {ov_reason_text}（等待 {overflow_waited_ms}ms）"
+                                    ),
+                                );
                             }
                             return Ok(target);
                         }
@@ -157,6 +230,11 @@ pub(super) async fn select(
                             waited_rpm = true;
                             if let Some(id) = target.account_id.as_deref() {
                                 round_busy_accounts.insert(id.to_string());
+                                transient_busy
+                                    .rpm_releases
+                                    .entry(id.to_string())
+                                    .and_modify(|prev| *prev = (*prev).min(release_at))
+                                    .or_insert(release_at);
                             }
                             let wait_secs = target
                                 .account
@@ -166,13 +244,8 @@ pub(super) async fn select(
                             round_rpm_wait_budget =
                                 Some(round_rpm_wait_budget.unwrap_or(0).max(wait_secs));
                             next_rpm_wake = Some(next_rpm_wake.map_or(release_at, |prev| prev.min(release_at)));
-                            if pinned.is_none() {
-                                if let Some(key) = target.attempt_key() {
-                                    excluded.push(key);
-                                }
-                                if excluded.len().saturating_sub(tried.len()) < super::MAX_ROUTE_ATTEMPTS {
-                                    continue;
-                                }
+                            if pinned.is_none() && transient_busy.len() < super::MAX_ROUTE_ATTEMPTS {
+                                continue;
                             }
                         }
                     }
@@ -181,19 +254,16 @@ pub(super) async fn select(
                     waited_concurrency = true;
                     if let Some(id) = target.account_id.as_deref() {
                         round_busy_accounts.insert(id.to_string());
+                        transient_busy.concurrency_ids.insert(id.to_string());
                     }
-                    if pinned.is_none() {
-                        if let Some(key) = target.attempt_key() {
-                            excluded.push(key);
-                        }
-                        if excluded.len().saturating_sub(tried.len()) < super::MAX_ROUTE_ATTEMPTS {
-                            continue;
-                        }
+                    if pinned.is_none() && transient_busy.len() < super::MAX_ROUTE_ATTEMPTS {
+                        continue;
                     }
                 }
             }
             Ok(rotate::SelectOutcome::Busy { summary, snapshot }) => {
                 last_snapshot = Some(snapshot);
+                round_primary_queue_only |= summary.primary_queue_only;
                 round_busy_accounts.extend(summary.busy_account_ids);
                 if summary.any_concurrency_busy {
                     round_concurrency_busy = true;
@@ -213,18 +283,19 @@ pub(super) async fn select(
                 }
             }
             Err(error) => {
-                if let Some(snapshot) = error.route_snapshot() {
-                    last_snapshot = Some(snapshot.clone());
+                if let Some(t) = ticket.take() {
+                    let waited_ms = t.waited_ms();
+                    let reason = queue_wait_reason(waited_concurrency, waited_rpm);
+                    drop(t);
+                    telemetry.note_local_queue_finished(reason, waited_ms, "failed");
+                } else if let Some(ov_outcome) = overflow_reason {
+                    telemetry.note_local_queue_finished(
+                        overflow_reason_text(ov_outcome),
+                        overflow_waited_ms,
+                        "failed",
+                    );
                 }
-                if excluded.len() <= tried.len() {
-                    if let Some(t) = ticket.take() {
-                        let waited_ms = t.waited_ms();
-                        let reason = queue_wait_reason(waited_concurrency, waited_rpm);
-                        drop(t);
-                        telemetry.note_local_queue_finished(reason, waited_ms, "failed");
-                    }
-                    return Err(error);
-                }
+                return Err(error);
             }
         }
 
@@ -290,8 +361,22 @@ pub(super) async fn select(
                     Duration::from_millis(ms)
                 })
                 .unwrap_or_else(|| wait_started.elapsed());
-            telemetry.note_local_queue_finished(reason, waited.as_millis() as u64, "timeout");
-            return Err(build_timeout(waited));
+            if !allow_overflow && round_primary_queue_only {
+                allow_overflow = true;
+                overflow_reason = Some("overflow_timeout");
+                overflow_waited_ms = waited.as_millis() as u64;
+                transient_busy.clear();
+                round_concurrency_busy = false;
+                round_rpm_busy = false;
+                round_primary_queue_only = false;
+                round_rpm_wait_budget = None;
+                next_rpm_wake = None;
+                round_busy_accounts.clear();
+                continue;
+            }
+            let final_waited = waited.max(Duration::from_millis(overflow_waited_ms));
+            telemetry.note_local_queue_finished(reason, final_waited.as_millis() as u64, "timeout");
+            return Err(build_timeout(final_waited));
         }
 
         // 首次需要排队时登记进 FIFO 队列；纯 RPM 等待在并发排队关闭（max=0）时保留基础排队名额。
@@ -311,16 +396,29 @@ pub(super) async fn select(
                     ticket = Some(new_ticket);
                     telemetry.note_local_queue_started(reason);
                     // 入队后立即再探一次（此时顶部已 armed notify），彻底消除「查忙 → 释放 → 入队」丢唤醒窗口。
-                    excluded.clear();
-                    excluded.extend_from_slice(tried);
+                    transient_busy.clear();
                     round_concurrency_busy = false;
                     round_rpm_busy = false;
+                    round_primary_queue_only = false;
                     round_rpm_wait_budget = None;
                     next_rpm_wake = None;
                     round_busy_accounts.clear();
                     continue;
                 }
                 Err(queued_count) => {
+                    if !allow_overflow && round_primary_queue_only {
+                        allow_overflow = true;
+                        overflow_reason = Some("overflow_queue_full");
+                        overflow_waited_ms = 0;
+                        transient_busy.clear();
+                        round_concurrency_busy = false;
+                        round_rpm_busy = false;
+                        round_primary_queue_only = false;
+                        round_rpm_wait_budget = None;
+                        next_rpm_wake = None;
+                        round_busy_accounts.clear();
+                        continue;
+                    }
                     let outcome = if effective_max_queue == 0 {
                         "queue_disabled"
                     } else {
@@ -364,6 +462,7 @@ pub(super) async fn select(
         };
 
         let token = telemetry.cancel_token();
+        let mut overflow_now = false;
         tokio::select! {
             biased;
             _ = async {
@@ -376,6 +475,12 @@ pub(super) async fn select(
                     let waited_ms = t.waited_ms();
                     drop(t);
                     telemetry.note_local_queue_finished(reason, waited_ms, "cancelled");
+                } else if let Some(ov_outcome) = overflow_reason {
+                    telemetry.note_local_queue_finished(
+                        overflow_reason_text(ov_outcome),
+                        overflow_waited_ms,
+                        "cancelled",
+                    );
                 }
                 return Err(cancellation::cancelled_error());
             }
@@ -384,6 +489,12 @@ pub(super) async fn select(
                     let waited_ms = t.waited_ms();
                     drop(t);
                     telemetry.note_local_queue_finished(reason, waited_ms, "shutdown");
+                } else if let Some(ov_outcome) = overflow_reason {
+                    telemetry.note_local_queue_finished(
+                        overflow_reason_text(ov_outcome),
+                        overflow_waited_ms,
+                        "shutdown",
+                    );
                 }
                 return Err(shutting_down_error(last_snapshot.as_ref()));
             }
@@ -401,8 +512,16 @@ pub(super) async fn select(
                         Duration::from_millis(ms)
                     })
                     .unwrap_or_else(|| wait_started.elapsed());
-                telemetry.note_local_queue_finished(reason, waited.as_millis() as u64, "timeout");
-                return Err(build_timeout(waited));
+                if !allow_overflow && round_primary_queue_only {
+                    allow_overflow = true;
+                    overflow_reason = Some("overflow_timeout");
+                    overflow_waited_ms = waited.as_millis() as u64;
+                    overflow_now = true;
+                } else {
+                    let final_waited = waited.max(Duration::from_millis(overflow_waited_ms));
+                    telemetry.note_local_queue_finished(reason, final_waited.as_millis() as u64, "timeout");
+                    return Err(build_timeout(final_waited));
+                }
             }
             _ = async {
                 match ticket_notify.as_mut().as_pin_mut() {
@@ -413,10 +532,21 @@ pub(super) async fn select(
             _ = tokio::time::sleep_until(sleep_target) => {},
         }
 
-        excluded.clear();
-        excluded.extend_from_slice(tried);
+        if overflow_now {
+            transient_busy.clear();
+            round_concurrency_busy = false;
+            round_rpm_busy = false;
+            round_primary_queue_only = false;
+            round_rpm_wait_budget = None;
+            next_rpm_wake = None;
+            round_busy_accounts.clear();
+            continue;
+        }
+
+        transient_busy.clear();
         round_concurrency_busy = false;
         round_rpm_busy = false;
+        round_primary_queue_only = false;
         round_rpm_wait_budget = None;
         next_rpm_wake = None;
         round_busy_accounts.clear();

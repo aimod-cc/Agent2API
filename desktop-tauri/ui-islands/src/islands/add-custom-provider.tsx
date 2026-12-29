@@ -160,9 +160,22 @@ function detectTrailingEndpoint(baseUrl: string, protocol: string): string | nul
     return null
   }
   if (protocol === 'gemini') {
+    const lower = trimmed.toLowerCase()
+    const isVertexVersioned =
+      lower.includes('/v1/publishers/')
+      || lower.includes('/v1beta1/publishers/')
+      || lower.includes('/v1/projects/')
+      || lower.includes('/v1beta1/projects/')
+    const bareModels = /\/models(?:[/:].*)?(?:\?.*)?$/i
+    if (isVertexVersioned) {
+      if (bareModels.test(trimmed)) return trimmed.replace(bareModels, '')
+      if (/:(?:stream)?generateContent(?:\?.*)?$/i.test(trimmed)) {
+        return trimmed.replace(/\/[^/]*:(?:stream)?generateContent(?:\?.*)?$/i, '')
+      }
+      return null
+    }
     const versionedModels = /\/(?:v1beta|v1alpha|v1)\/models(?:[/:].*)?(?:\?.*)?$/i
     if (versionedModels.test(trimmed)) return trimmed.replace(versionedModels, '')
-    const bareModels = /\/models(?:[/:].*)?(?:\?.*)?$/i
     if (bareModels.test(trimmed)) return trimmed.replace(bareModels, '')
     if (/:(?:stream)?generateContent(?:\?.*)?$/i.test(trimmed)) {
       return trimmed.replace(/\/[^/]*:(?:stream)?generateContent(?:\?.*)?$/i, '')
@@ -349,7 +362,7 @@ export function CustomProviderBlock({
     const presetNoAuth = preset.account?.noAuth === true
     const presetHeaders = headersRecordToRows(preset.quirks?.headers)
     const presetEditStyle = normalizeImagesEditStyle(preset.quirks?.imagesEditStyle)
-    setDraftValue(NAME_ID, preset.baseUrl ? preset.name : '')
+    setDraftValue(NAME_ID, preset.baseUrl || preset.keepName ? preset.name : '')
     setDraftValue(BASEURL_ID, preset.baseUrl || '')
     setBaseUrlDraft(preset.baseUrl || '')
     if (preset.protocol) {

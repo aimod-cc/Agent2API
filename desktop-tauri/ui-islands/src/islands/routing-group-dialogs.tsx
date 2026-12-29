@@ -38,6 +38,7 @@ export function RoutingGroupDialog({ group, choices, accounts, lastUsed, reserve
           model: member.model,
           name: member.model,
           accountCount: 0,
+          enabled: false,
           capabilities: {},
         })
       }

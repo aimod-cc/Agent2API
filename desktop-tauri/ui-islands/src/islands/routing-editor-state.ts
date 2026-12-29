@@ -13,6 +13,7 @@ export function editableProfile(workspace: RoutingWorkspace): RouteProfile {
     profile.strategy = workspace.settings.routingStrategy
     profile.sticky = workspace.settings.routingSticky
     profile.priority = workspace.settings.routingPriority || 'sticky'
+    profile.busyPolicy = workspace.settings.routingBusyPolicy || 'switch'
   }
   return profile
 }

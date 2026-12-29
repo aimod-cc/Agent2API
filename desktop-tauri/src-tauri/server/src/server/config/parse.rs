@@ -582,6 +582,11 @@ pub(super) fn routing_from(map: &Map<String, Value>) -> RoutingSettings {
         .and_then(Value::as_str)
         .map(RoutingPriority::from_id)
         .unwrap_or(defaults.priority);
+    let busy_policy = map
+        .get(KEY_ROUTING_BUSY_POLICY)
+        .and_then(Value::as_str)
+        .map(RoutingBusyPolicy::from_id)
+        .unwrap_or(defaults.busy_policy);
     let bool_field = |key: &str, default: bool| -> bool {
         map.get(key).and_then(Value::as_bool).unwrap_or(default)
     };
@@ -589,6 +594,7 @@ pub(super) fn routing_from(map: &Map<String, Value>) -> RoutingSettings {
         strategy,
         sticky,
         priority,
+        busy_policy,
         failover_backoff: bool_field(KEY_ROUTING_FAILOVER_BACKOFF, defaults.failover_backoff),
         sink: bool_field(KEY_ROUTING_SINK, defaults.sink),
         breaker_enabled: bool_field(KEY_ROUTING_BREAKER_ENABLED, defaults.breaker_enabled),

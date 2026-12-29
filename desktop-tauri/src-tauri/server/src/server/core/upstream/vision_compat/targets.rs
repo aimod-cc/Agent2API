@@ -76,7 +76,11 @@ pub(super) fn resolve_all(service: &UpstreamService, ctx: &ProviderContext<'_>, 
             let member_target = VisionTarget {
                 provider: provider.to_string(),
                 model: model.to_string(),
-                reasoning: target.reasoning.clone(),
+                reasoning: if target.reasoning.is_empty() {
+                    routing_groups::candidate_reasoning(account).unwrap_or_default().to_string()
+                } else {
+                    target.reasoning.clone()
+                },
             };
             record(resolve_in_route(service, ctx, member_target, &target.model, needs, &routing));
         }
@@ -173,12 +177,17 @@ pub(super) fn original(service: &UpstreamService, ctx: &ProviderContext<'_>, ori
             crate::server::core::custom_providers::wire_model_for(&target.provider, &request_model).1
         } else { catalog::wire_target_for_provider(&request_model, &target.provider, original.account.as_ref()).reasoning }.unwrap_or_default();
     } else {
-        target.reasoning = if crate::server::core::custom_providers::is_custom_provider_id(&target.provider) {
-            crate::server::core::custom_providers::direct_wire_model_for(&target.provider, &target.model).1
+        target.reasoning = if let Some(account) = original
+            .account
+            .as_ref()
+            .filter(|account| routing_groups::candidate_member_id(account).is_some())
+        {
+            routing_groups::candidate_reasoning(account).unwrap_or_default().to_string()
+        } else if crate::server::core::custom_providers::is_custom_provider_id(&target.provider) {
+            crate::server::core::custom_providers::direct_wire_model_for(&target.provider, &target.model).1.unwrap_or_default()
         } else {
-            catalog::direct_wire_target_for_provider(&target.model, &target.provider).reasoning
-        }
-        .unwrap_or_default();
+            catalog::direct_wire_target_for_provider(&target.model, &target.provider).reasoning.unwrap_or_default()
+        };
     }
     let routing = ctx.routing.for_vision_target(&service.store, &target.provider, &target.model,
         ctx.key_scope, ctx.pinned_account, original.account.as_ref().map(routing_groups::attempt_key).as_deref(), None)?;
@@ -215,7 +224,11 @@ pub(super) fn reroute_targets(service: &UpstreamService, ctx: &ProviderContext<'
                 let provider = routing::provider_of(account);
                 let Some(model) = routing_groups::candidate_model(account) else { continue; };
                 if supports_images(provider, model) != Some(true) { continue; }
-                add(VisionTarget { provider: provider.to_string(), model: model.to_string(), reasoning: String::new() }, requested, true);
+                add(VisionTarget {
+                    provider: provider.to_string(),
+                    model: model.to_string(),
+                    reasoning: routing_groups::candidate_reasoning(account).unwrap_or_default().to_string(),
+                }, requested, true);
             }
         } else {
             for provider in ctx.routing.providers(catalog::forwarding_providers(requested)) {

@@ -1,16 +1,26 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  batchAccountsAction,
+  buildInitialModelProfile,
+  editableRoutingProfile,
+  fetchRoutingGroups,
   fetchRoutingQueue,
+  fetchRoutingWorkspace,
+  normalizeRoutingModel,
   saveRoutingConfig,
+  saveRoutingGroup,
+  saveRoutingProfile,
+  type RouteGroup,
+  type RouteGroupsPayload,
+  type RouteProfile,
   type RouteQueuePayload,
   type RouteSettings,
+  type RoutingWorkspace,
 } from '../core/api'
-import { formatRelativeTime, providerDisplayName } from '../core/format'
 import { t } from '../core/i18n'
 import {
-  getCachedRoutingConfig,
   getCachedRoutingQueue,
-  isRoutingCacheFresh,
+  invalidateRoutingQueueCache,
   loadCachedRouting,
   subscribePageCache,
   updateCachedRoutingConfig,
@@ -19,166 +29,597 @@ import {
 import { serverIdentity } from '../core/servers'
 import { store, useStore } from '../core/store'
 import {
-  CommonCard,
   CommonScaffold,
-  CommonSwitch,
-  DashboardCard,
   EmptyBlock,
-  ListGroup,
-  ListItem,
-  SectionHeader,
+  SearchField,
   SegmentedControl,
   TonalChip,
   TonalIconButton,
 } from '../ui/components'
-import { ProviderAvatar } from '../ui/icons'
-import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
+import { GlyphIcon } from '../ui/icons'
 import { RoutingErrorsPanel } from './RoutingErrorsPanel'
+import { RoutingGroupMobilePanel } from './RoutingGroupMobilePanel'
 import { RoutingParallelPanel } from './RoutingParallelPanel'
+import { RoutingProfilePanel } from './RoutingProfilePanel'
+import { buildOrderedQueueProviders, RoutingQueuePanel } from './RoutingQueuePanel'
+import {
+  RoutingCreateModelSheet,
+  RoutingScopeSheet,
+  type RoutingActiveScope,
+} from './RoutingScopeSheet'
 import { RoutingStickySheet } from './RoutingStickySheet'
 
-type RoutingTab = 'strategy' | 'queue' | 'parallel' | 'errors'
+type RoutingTab = 'config' | 'queue' | 'parallel' | 'errors'
 
-const STRATEGY_OPTIONS: ReadonlyArray<PickerOption> = [
-  { value: 'order', label: '顺序优先（按账号优先级）', subtitle: '优先使用排在前面的健康账号，最稳定' },
-  { value: 'rotate', label: '全局轮询（所有账号轮转）', subtitle: '按请求依次轮流分发到不同账号' },
-  { value: 'provider_rotate', label: '提供商内轮询（家内轮转）', subtitle: '先定提供商顺序，再在同家账号内轮转' },
-]
+type ProfileDraft = {
+  workspace: RoutingWorkspace
+  mode: 'inherit' | 'custom'
+  profile: RouteProfile
+  baseline: RouteProfile | null
+  revision: string
+}
 
-const STICKY_OPTIONS: ReadonlyArray<PickerOption> = [
-  { value: 'auto', label: '自动识别会话粘性', subtitle: '自动识别多轮对话并尽量固定同一账号' },
-  { value: 'session', label: '整段会话固定账号', subtitle: '同一对话期间优先始终绑定同一个账号' },
-  { value: 'turn', label: '单轮工具链内固定', subtitle: '同一轮工具调用内固定账号，下轮重新选' },
-  { value: 'off', label: '关闭粘性（逐请求选路）', subtitle: '每次请求都重新按策略选号' },
-]
+type GroupDraft = {
+  group: RouteGroup
+  baseline: RouteGroup
+  revision: string
+}
 
-const PRIORITY_OPTIONS: ReadonlyArray<PickerOption> = [
-  { value: 'sticky', label: '会话粘滞 > 消耗顺序', subtitle: '同一对话优先留在原账号，保持缓存命中' },
-  { value: 'consumption', label: '消耗顺序 > 会话粘滞', subtitle: '队首临期积分或高优账号变化时立即切号' },
-]
+const QUEUE_COLLAPSED_KEY = 'agent2api.mobile.routing.queue.collapsed'
 
-const QUEUE_PAGE_SIZE = 50
+function loadCollapsedQueueKeys(): Set<string> {
+  try {
+    const raw = localStorage.getItem(QUEUE_COLLAPSED_KEY)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0))
+  } catch {
+    return new Set()
+  }
+}
+
+function persistCollapsedQueueKeys(next: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(QUEUE_COLLAPSED_KEY, JSON.stringify([...next]))
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+function isProfileDirty(draft?: ProfileDraft): boolean {
+  if (!draft) return false
+  return JSON.stringify(draft.mode === 'inherit' ? null : draft.profile) !== JSON.stringify(draft.baseline)
+}
+
+function isGroupDirty(draft?: GroupDraft): boolean {
+  if (!draft) return false
+  return JSON.stringify(draft.group) !== JSON.stringify(draft.baseline)
+}
+
+function draftFromWorkspace(workspace: RoutingWorkspace, scopeKey: string, forceMode?: 'inherit' | 'custom'): ProfileDraft {
+  const profile = editableRoutingProfile(workspace)
+  const independent = forceMode === 'custom' ? true : forceMode === 'inherit' ? false : !scopeKey || workspace.customized
+  return {
+    workspace,
+    mode: independent ? 'custom' : 'inherit',
+    profile,
+    baseline: independent ? structuredClone(profile) : null,
+    revision: workspace.revision || '',
+  }
+}
 
 export function RoutingView({ active = true }: { active?: boolean }) {
   const { server, refreshSeq, navTabs } = useStore()
-  const [tab, setTab] = useState<RoutingTab>('strategy')
-  const [routing, setRouting] = useState<RouteSettings | null>(() => getCachedRoutingConfig())
+  const [tab, setTab] = useState<RoutingTab>('config')
+  const [activeScope, setActiveScope] = useState<RoutingActiveScope>({ kind: 'global' })
+  const [profileDrafts, setProfileDrafts] = useState<Record<string, ProfileDraft>>({})
+  const [groupsData, setGroupsData] = useState<RouteGroupsPayload | null>(null)
+  const [groupDrafts, setGroupDrafts] = useState<Record<string, GroupDraft>>({})
   const [queue, setQueue] = useState<RouteQueuePayload | null>(() => getCachedRoutingQueue(''))
   const [queueModel, setQueueModel] = useState('')
-  const [shownOrdered, setShownOrdered] = useState(QUEUE_PAGE_SIZE)
-  const [shownBlocked, setShownBlocked] = useState(QUEUE_PAGE_SIZE)
-  const [loading, setLoading] = useState(() => !getCachedRoutingConfig() && Boolean(server?.base))
-  const [saving, setSaving] = useState(false)
-  const [picker, setPicker] = useState<'strategy' | 'sticky' | 'priority' | null>(null)
+  const [queueSearch, setQueueSearch] = useState('')
+  const [queueCollapsed, setQueueCollapsed] = useState<Set<string>>(() => loadCollapsedQueueKeys())
+
+  const [loadingConfig, setLoadingConfig] = useState(() => Boolean(server?.base))
+  const [loadingQueue, setLoadingQueue] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [savingSettings, setSavingSettings] = useState(false)
+  const [configError, setConfigError] = useState('')
+  const [scopeSheetOpen, setScopeSheetOpen] = useState(false)
+  const [createModelOpen, setCreateModelOpen] = useState(false)
   const [stickySheetOpen, setStickySheetOpen] = useState(false)
   const [errorsNonce, setErrorsNonce] = useState(0)
   const [parallelNonce, setParallelNonce] = useState(0)
 
-  const [breakerThreshold, setBreakerThreshold] = useState(() => {
-    const cfg = getCachedRoutingConfig()
-    return cfg?.routingBreakerThreshold !== undefined ? String(cfg.routingBreakerThreshold) : '3'
-  })
-  const [breakerTimeout, setBreakerTimeout] = useState(() => {
-    const cfg = getCachedRoutingConfig()
-    return cfg?.routingBreakerTimeoutSeconds !== undefined ? String(cfg.routingBreakerTimeoutSeconds) : '60'
-  })
-  const [breakerSuccess, setBreakerSuccess] = useState(() => {
-    const cfg = getCachedRoutingConfig()
-    return cfg?.routingBreakerSuccessThreshold !== undefined ? String(cfg.routingBreakerSuccessThreshold) : '1'
-  })
+  const serverKeyRef = useRef(serverIdentity())
+  const seqRef = useRef(0)
 
-  const applyRoutingState = useCallback((cfg: RouteSettings, q: RouteQueuePayload) => {
-    setRouting(cfg)
-    setQueue(q)
-    setShownOrdered(QUEUE_PAGE_SIZE)
-    setShownBlocked(QUEUE_PAGE_SIZE)
-    if (cfg.routingBreakerThreshold !== undefined) setBreakerThreshold(String(cfg.routingBreakerThreshold))
-    if (cfg.routingBreakerTimeoutSeconds !== undefined) setBreakerTimeout(String(cfg.routingBreakerTimeoutSeconds))
-    if (cfg.routingBreakerSuccessThreshold !== undefined) setBreakerSuccess(String(cfg.routingBreakerSuccessThreshold))
-  }, [])
+  useEffect(() => {
+    const id = serverIdentity()
+    if (serverKeyRef.current !== id) {
+      serverKeyRef.current = id
+      setProfileDrafts({})
+      setGroupsData(null)
+      setGroupDrafts({})
+      setActiveScope({ kind: 'global' })
+      setConfigError('')
+    }
+  }, [server?.base])
 
   useEffect(() => {
     return subscribePageCache(() => {
-      const cfg = getCachedRoutingConfig()
       const q = getCachedRoutingQueue(queueModel)
-      if (cfg) setRouting(cfg)
       if (q) setQueue(q)
     })
   }, [queueModel])
 
-  const loadRouting = useCallback(async (force = false) => {
+  const applyGroupsPayload = useCallback((next: RouteGroupsPayload, savedId?: string) => {
+    setGroupsData(next)
+    setGroupDrafts(prev => {
+      const updated: Record<string, GroupDraft> = {}
+      for (const row of next.groups) {
+        const old = prev[row.group.id]
+        updated[row.group.id] =
+          old && isGroupDirty(old) && row.group.id !== savedId
+            ? old
+            : {
+                group: structuredClone(row.group),
+                baseline: structuredClone(row.group),
+                revision: row.revision,
+              }
+      }
+      return updated
+    })
+  }, [])
+
+  const applyWorkspace = useCallback((ws: RoutingWorkspace, scopeKey: string, forceReplace = false) => {
+    setProfileDrafts(prev => {
+      const existing = prev[scopeKey]
+      const keepDirty = !forceReplace && existing && isProfileDirty(existing)
+      const nextMap: Record<string, ProfileDraft> = { ...prev }
+      if (!keepDirty) {
+        nextMap[scopeKey] = draftFromWorkspace(ws, scopeKey)
+      } else if (existing) {
+        nextMap[scopeKey] = {
+          ...existing,
+          workspace: {
+            ...existing.workspace,
+            accounts: ws.accounts,
+            sorting: ws.sorting,
+            configuredModels: ws.configuredModels,
+            models: ws.models,
+            globalSettings: ws.globalSettings,
+            settings: ws.settings,
+            legacyGlobalParticipation: ws.legacyGlobalParticipation,
+            globalAccountControl: ws.globalAccountControl,
+          },
+        }
+      }
+      // 同步其他已缓存作用域的公共元数据
+      for (const [key, item] of Object.entries(nextMap)) {
+        if (key === scopeKey) continue
+        nextMap[key] = {
+          ...item,
+          workspace: {
+            ...item.workspace,
+            configuredModels: ws.configuredModels,
+            models: ws.models,
+            globalSettings: ws.globalSettings || item.workspace.globalSettings,
+            sorting: ws.sorting || item.workspace.sorting,
+          },
+        }
+      }
+      return nextMap
+    })
+    if (!scopeKey && ws.settings) {
+      updateCachedRoutingConfig(ws.settings)
+    }
+  }, [])
+
+  const loadQueue = useCallback(async (force = false) => {
     const id = serverIdentity()
-    if (!server?.base) {
-      setLoading(false)
-      return
-    }
-    const cachedCfg = getCachedRoutingConfig()
-    const cachedQ = getCachedRoutingQueue(queueModel)
-    if (cachedCfg) setRouting(cachedCfg)
-    if (cachedQ) setQueue(cachedQ)
-    if (!force && isRoutingCacheFresh(queueModel)) {
-      setLoading(false)
-      return
-    }
-    setLoading(true)
+    if (!server?.base) return
+    setLoadingQueue(true)
     try {
-      const { config, queue: q } = await loadCachedRouting(queueModel, { force })
+      const { queue: q } = await loadCachedRouting(queueModel, { force })
       if (serverIdentity() !== id) return
-      applyRoutingState(config, q)
+      setQueue(q)
     } catch (err) {
       if (serverIdentity() === id) {
-        store.toast(err instanceof Error ? err.message : t('加载路由配置失败'), 'danger')
+        store.toast(err instanceof Error ? err.message : t('加载候选队列失败'), 'danger')
       }
     } finally {
-      if (serverIdentity() === id) setLoading(false)
+      if (serverIdentity() === id) setLoadingQueue(false)
     }
-  }, [queueModel, server?.base, applyRoutingState])
+  }, [queueModel, server?.base])
+
+  const loadWorkspaceAndGroups = useCallback(async (scopeKey = '', force = false) => {
+    const id = serverIdentity()
+    if (!server?.base) {
+      setLoadingConfig(false)
+      return
+    }
+    const seq = ++seqRef.current
+    if (!force && profileDrafts[scopeKey] && isProfileDirty(profileDrafts[scopeKey])) {
+      setConfigError('')
+      return
+    }
+    setLoadingConfig(true)
+    setConfigError('')
+    try {
+      const [ws, groups] = await Promise.all([
+        fetchRoutingWorkspace(scopeKey || undefined),
+        fetchRoutingGroups().catch(() => null),
+      ])
+      if (serverIdentity() !== id || seq !== seqRef.current) return
+      applyWorkspace(ws, scopeKey, force)
+      if (groups) applyGroupsPayload(groups)
+      if (!scopeKey && ws.queue) {
+        setQueue(prev => (queueModel ? prev : ws.queue))
+        updateCachedRoutingQueue('', ws.queue)
+      }
+    } catch (err) {
+      if (serverIdentity() === id && seq === seqRef.current) {
+        const msg = err instanceof Error ? err.message : t('加载路由配置失败')
+        setConfigError(msg)
+        store.toast(msg, 'danger')
+      }
+    } finally {
+      if (serverIdentity() === id && seq === seqRef.current) setLoadingConfig(false)
+    }
+  }, [server?.base, applyWorkspace, applyGroupsPayload, queueModel, profileDrafts])
+
+  const currentScopeKey = activeScope.kind === 'model' ? normalizeRoutingModel(activeScope.model) : ''
 
   useEffect(() => {
     if (!active || !server?.base) return
-    void loadRouting(false)
-  }, [active, loadRouting, refreshSeq, server?.base])
+    if (tab === 'queue') {
+      void loadQueue(false)
+      return
+    }
+    if (tab === 'config') {
+      const targetKey = activeScope.kind === 'group' ? '' : currentScopeKey
+      if (!profileDrafts[targetKey]) {
+        void loadWorkspaceAndGroups(targetKey, false)
+      }
+    }
+  }, [active, tab, activeScope.kind, currentScopeKey, refreshSeq, server?.base])
 
-  const patchSetting = async (patch: Partial<RouteSettings>, okMsg = t('路由策略已保存')) => {
-    if (saving) return
-    setSaving(true)
+  const refreshAfterMutation = useCallback(async (modelForQueue?: string) => {
+    invalidateRoutingQueueCache()
+    const target = (modelForQueue ?? queueModel).trim()
+    const fresh = await fetchRoutingQueue(target || undefined).catch(() => null)
+    if (fresh) {
+      updateCachedRoutingQueue(target, fresh)
+      if (target === queueModel.trim()) setQueue(fresh)
+    }
+  }, [queueModel])
+
+  const mutateProfile = (scopeKey: string, fn: (draft: RouteProfile) => void) => {
+    setProfileDrafts(prev => {
+      const current = prev[scopeKey]
+      if (!current) return prev
+      const nextProfile = structuredClone(current.profile)
+      fn(nextProfile)
+      return { ...prev, [scopeKey]: { ...current, profile: nextProfile } }
+    })
+  }
+
+  const handleSaveProfile = async (scopeKey: string) => {
+    const draft = profileDrafts[scopeKey]
+    if (!draft || busy || !isProfileDirty(draft)) return
+    setBusy(true)
+    setConfigError('')
+    try {
+      const saved = await saveRoutingProfile({
+        model: scopeKey || null,
+        profile: draft.mode === 'inherit' ? null : draft.profile,
+        revision: draft.revision,
+      })
+      applyWorkspace(saved, scopeKey, true)
+      await refreshAfterMutation(scopeKey || undefined)
+      store.toast(t('路由配置已保存，仅影响后续选路'), 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('保存路由配置失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDiscardProfile = (scopeKey: string) => {
+    setConfigError('')
+    setProfileDrafts(prev => {
+      const current = prev[scopeKey]
+      if (!current) return prev
+      return {
+        ...prev,
+        [scopeKey]: {
+          ...current,
+          mode: current.baseline ? 'custom' : 'inherit',
+          profile: current.baseline ? structuredClone(current.baseline) : editableRoutingProfile(current.workspace),
+        },
+      }
+    })
+  }
+
+  const handleCreateModel = async (rawModel: string): Promise<boolean> => {
+    const target = normalizeRoutingModel(rawModel)
+    if (!target || busy) return false
+    setBusy(true)
+    setConfigError('')
+    try {
+      const ws = await fetchRoutingWorkspace(target)
+      if (!ws.revision) throw new Error(t('路由配置版本不可用，请更新网关后重试'))
+      const profile = buildInitialModelProfile(ws)
+      const saved = await saveRoutingProfile({
+        model: target,
+        profile,
+        revision: ws.revision,
+      })
+      applyWorkspace(saved, target, true)
+      setActiveScope({ kind: 'model', model: target })
+      setTab('config')
+      await refreshAfterMutation(target)
+      store.toast(t('路由配置已保存，仅影响后续选路'), 'success')
+      return true
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('创建独立配置失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDeleteModel = async (scopeKey: string) => {
+    const draft = profileDrafts[scopeKey]
+    if (!scopeKey || !draft || busy) return
+    setBusy(true)
+    setConfigError('')
+    try {
+      const saved = await saveRoutingProfile({
+        model: scopeKey,
+        profile: null,
+        revision: draft.revision,
+      })
+      setProfileDrafts(prev => {
+        const next = { ...prev }
+        delete next[scopeKey]
+        for (const [k, item] of Object.entries(next)) {
+          next[k] = {
+            ...item,
+            workspace: { ...item.workspace, configuredModels: saved.configuredModels },
+          }
+        }
+        return next
+      })
+      setActiveScope({ kind: 'global' })
+      await refreshAfterMutation('')
+      store.toast(t('已删除独立配置，改为跟随全局'), 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('删除独立配置失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleToggleGlobalAccounts = async (ids: string[], enabled: boolean) => {
+    if (busy || !ids.length) return
+    setBusy(true)
+    setConfigError('')
+    try {
+      const res = await batchAccountsAction({ action: enabled ? 'enable' : 'disable', ids })
+      const failed = res.failed || []
+      const skipped = res.skipped || []
+      const fresh = await fetchRoutingWorkspace('')
+      applyWorkspace(fresh, '', false)
+      await refreshAfterMutation()
+      if (failed.length || skipped.length) {
+        store.toast(
+          t('账号启停部分完成：成功 {ok} 个，失败 {fail} 个，跳过 {skip} 个。', {
+            ok: res.ok?.length || 0,
+            fail: failed.length,
+            skip: skipped.length,
+          }),
+          'info',
+        )
+      } else {
+        store.toast(enabled ? t('已启用 {n} 个账号', { n: ids.length }) : t('已禁用 {n} 个账号', { n: ids.length }), 'success')
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('操作失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleMigrateLegacy = async (revision: string) => {
+    if (busy) return
+    setBusy(true)
+    setConfigError('')
+    try {
+      const ws = await saveRoutingProfile({ migrateGlobalAccounts: revision })
+      applyWorkspace(ws, '', true)
+      await refreshAfterMutation('')
+      store.toast(t('已转换为账号启停，独立路由参与名单保持不变'), 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('转换失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handlePatchGlobalSettings = async (patch: Partial<RouteSettings>, okMsg = t('路由策略已保存')) => {
+    if (savingSettings) return
+    setSavingSettings(true)
     try {
       const saved = await saveRoutingConfig(patch)
-      setRouting(saved)
       updateCachedRoutingConfig(saved)
-      const freshQueue = await fetchRoutingQueue(queueModel.trim() || undefined).catch(() => null)
-      if (freshQueue) {
-        setQueue(freshQueue)
-        updateCachedRoutingQueue(queueModel, freshQueue)
-      }
+      setProfileDrafts(prev => {
+        const global = prev['']
+        if (!global) return prev
+        return {
+          ...prev,
+          '': {
+            ...global,
+            workspace: {
+              ...global.workspace,
+              settings: { ...global.workspace.settings, ...saved },
+              globalSettings: { ...(global.workspace.globalSettings || global.workspace.settings), ...saved },
+            },
+          },
+        }
+      })
+      await refreshAfterMutation()
       store.toast(okMsg, 'success')
     } catch (err) {
       store.toast(err instanceof Error ? err.message : t('保存策略失败'), 'danger')
     } finally {
-      setSaving(false)
+      setSavingSettings(false)
     }
   }
 
-  const saveBreaker = () => {
-    void patchSetting(
-      {
-        routingBreakerThreshold: Number(breakerThreshold) || 3,
-        routingBreakerTimeoutSeconds: Number(breakerTimeout) || 60,
-        routingBreakerSuccessThreshold: Number(breakerSuccess) || 1,
-      },
-      t('熔断器参数已保存'),
-    )
+  const mutateGroup = (groupId: string, fn: (draft: RouteGroup) => void) => {
+    setGroupDrafts(prev => {
+      const current = prev[groupId]
+      if (!current) return prev
+      const next = structuredClone(current.group)
+      fn(next)
+      return { ...prev, [groupId]: { ...current, group: next } }
+    })
   }
 
-  const currentStrategy = routing?.routingStrategy || 'order'
-  const currentSticky = routing?.routingSticky || 'auto'
-  const currentPriority = routing?.routingPriority || 'sticky'
-  const strategyLabel =
-    STRATEGY_OPTIONS.find(o => o.value === currentStrategy)?.label || currentStrategy
-  const stickyLabel =
-    STICKY_OPTIONS.find(o => o.value === currentSticky)?.label || currentSticky
-  const priorityLabel =
-    PRIORITY_OPTIONS.find(o => o.value === currentPriority)?.label || currentPriority
+  const handleSaveGroup = async (groupId: string) => {
+    const draft = groupDrafts[groupId]
+    if (!draft || busy || !isGroupDirty(draft)) return
+    setBusy(true)
+    setConfigError('')
+    try {
+      const res = await saveRoutingGroup({
+        id: groupId,
+        group: draft.group,
+        revision: draft.revision,
+      })
+      applyGroupsPayload(res, groupId)
+      await refreshAfterMutation(draft.group.model)
+      store.toast(t('路由配置已保存，仅影响后续选路'), 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('保存路由组失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDeleteGroup = async (groupId: string) => {
+    const draft = groupDrafts[groupId]
+    if (!draft || busy) return
+    setBusy(true)
+    setConfigError('')
+    try {
+      const res = await saveRoutingGroup({
+        id: groupId,
+        group: null,
+        revision: draft.revision,
+      })
+      applyGroupsPayload(res, groupId)
+      setActiveScope({ kind: 'global' })
+      await refreshAfterMutation('')
+      store.toast(t('路由组已删除'), 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('删除路由组失败')
+      setConfigError(msg)
+      store.toast(msg, 'danger')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleDiscardGroup = (groupId: string) => {
+    setConfigError('')
+    setGroupDrafts(prev => {
+      const current = prev[groupId]
+      if (!current) return prev
+      return { ...prev, [groupId]: { ...current, group: structuredClone(current.baseline) } }
+    })
+  }
+
+  const globalDraft = profileDrafts['']
+  const configuredModels = globalDraft?.workspace.configuredModels || []
+  const groupList = useMemo(() => Object.values(groupDrafts).map(d => d.group), [groupDrafts])
+  const dirtyModels = useMemo(
+    () => new Set(Object.entries(profileDrafts).filter(([, d]) => isProfileDirty(d)).map(([k]) => k)),
+    [profileDrafts],
+  )
+  const dirtyGroups = useMemo(
+    () => new Set(Object.entries(groupDrafts).filter(([, d]) => isGroupDirty(d)).map(([k]) => k)),
+    [groupDrafts],
+  )
+  const extraModels = useMemo(() => Object.keys(profileDrafts).filter(Boolean), [profileDrafts])
+  const totalScopes = 1 + new Set([...configuredModels.map(normalizeRoutingModel), ...extraModels]).size + groupList.length
+
+  const queueGroupKeys = useMemo(() => buildOrderedQueueProviders(queue), [queue])
+  const allQueueCollapsed = queueGroupKeys.length > 0 && queueGroupKeys.every(k => queueCollapsed.has(k))
+
+  const toggleQueueGroup = (key: string) => {
+    setQueueCollapsed(prev => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      persistCollapsedQueueKeys(next)
+      return next
+    })
+  }
+
+  const toggleAllQueueGroups = () => {
+    if (!queueGroupKeys.length) return
+    const next = new Set(queueCollapsed)
+    if (allQueueCollapsed) {
+      for (const k of queueGroupKeys) next.delete(k)
+    } else {
+      for (const k of queueGroupKeys) next.add(k)
+    }
+    persistCollapsedQueueKeys(next)
+    setQueueCollapsed(next)
+  }
+
+  const activeProfileDraft = activeScope.kind === 'group' ? undefined : profileDrafts[currentScopeKey]
+  const activeGroupDraft = activeScope.kind === 'group' ? groupDrafts[activeScope.id] : undefined
+
+  const activeScopeTitle =
+    activeScope.kind === 'global'
+      ? t('全局默认')
+      : activeScope.kind === 'group'
+        ? activeGroupDraft?.group.name || activeScope.id
+        : currentScopeKey
+  const activeScopeBadge =
+    activeScope.kind === 'global'
+      ? t('默认规则')
+      : activeScope.kind === 'group'
+        ? t('自定义路由组')
+        : activeProfileDraft?.mode === 'inherit'
+          ? t('继承全局')
+          : t('独立配置')
+  const activeScopeDirty =
+    activeScope.kind === 'group' ? isGroupDirty(activeGroupDraft) : isProfileDirty(activeProfileDraft)
+
+  const stickyModel =
+    activeScope.kind === 'model'
+      ? currentScopeKey
+      : activeScope.kind === 'group'
+        ? activeGroupDraft?.group.model || ''
+        : queueModel
 
   const stickyHeader = (
     <>
@@ -186,19 +627,50 @@ export function RoutingView({ active = true }: { active?: boolean }) {
         value={tab}
         onChange={setTab}
         options={[
-          { id: 'strategy', label: t('调度策略') },
+          { id: 'config', label: t('路由配置') },
           { id: 'queue', label: t('候选队列') },
           { id: 'parallel', label: t('并发请求') },
           { id: 'errors', label: t('错误处理') },
         ]}
       />
+
+      {tab === 'config' ? (
+        <button
+          type='button'
+          className={`fc-routing-scope-bar ${activeScopeDirty ? 'is-dirty' : ''}`}
+          onClick={() => setScopeSheetOpen(true)}
+        >
+          <div className='fc-routing-scope-left'>
+            <span className='fc-icon-badge' style={{ width: 32, height: 32 }}>
+              <GlyphIcon
+                name={activeScope.kind === 'global' ? 'globe' : activeScope.kind === 'group' ? 'cube' : 'route'}
+                size={16}
+              />
+            </span>
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div className={`fc-routing-scope-title ${activeScope.kind === 'model' ? 'fc-mono' : ''}`}>
+                {activeScopeTitle}
+              </div>
+              <div className='fc-routing-scope-sub'>
+                {activeScopeBadge}
+                {activeScopeDirty ? ` · ${t('未保存')}` : ''}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <TonalChip tone={activeScopeDirty ? 'warning' : 'primary'}>{totalScopes}</TonalChip>
+            <GlyphIcon name='chevron-down' size={16} />
+          </div>
+        </button>
+      ) : null}
+
       {tab === 'queue' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
               type='text'
               className='fc-input fc-mono'
-              style={{ height: 40 }}
+              style={{ height: 38 }}
               value={queueModel}
               onChange={e => setQueueModel(e.target.value)}
               placeholder={t('输入模型名预演候选队列（留空查全局）')}
@@ -206,11 +678,31 @@ export function RoutingView({ active = true }: { active?: boolean }) {
             <button
               type='button'
               className='fc-btn is-primary is-sm'
-              style={{ height: 40, flex: 'none' }}
-              onClick={() => void loadRouting(true)}
+              style={{ height: 38, flex: 'none' }}
+              onClick={() => void loadQueue(true)}
             >
               {t('预演')}
             </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <SearchField
+                value={queueSearch}
+                onChange={setQueueSearch}
+                placeholder={t('搜索提供商或账号')}
+              />
+            </div>
+            {queueGroupKeys.length > 0 && !queueSearch.trim() ? (
+              <button
+                type='button'
+                className={`fc-filter-pill ${allQueueCollapsed ? 'is-active' : ''}`}
+                style={{ flex: 'none', height: 38 }}
+                onClick={toggleAllQueueGroups}
+              >
+                <GlyphIcon name={allQueueCollapsed ? 'chevron-down' : 'chevron-right'} size={14} />
+                <span>{allQueueCollapsed ? t('展开') : t('折叠')}</span>
+              </button>
+            ) : null}
           </div>
           {queue?.lastRequestModel && !queueModel ? (
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
@@ -246,6 +738,15 @@ export function RoutingView({ active = true }: { active?: boolean }) {
       stickyHeader={stickyHeader}
       actions={
         <>
+          {tab === 'config' ? (
+            <TonalIconButton
+              icon='plus'
+              label={t('新增')}
+              primary
+              disabled={busy || !globalDraft}
+              onClick={() => setCreateModelOpen(true)}
+            />
+          ) : null}
           <TonalIconButton
             icon='sliders'
             label={t('参数')}
@@ -253,316 +754,122 @@ export function RoutingView({ active = true }: { active?: boolean }) {
           />
           <TonalIconButton
             icon='refresh'
-            disabled={loading}
-            spinning={loading}
+            disabled={loadingConfig || loadingQueue}
+            spinning={loadingConfig || loadingQueue}
             onClick={() => {
               if (tab === 'errors') setErrorsNonce(n => n + 1)
               else if (tab === 'parallel') setParallelNonce(n => n + 1)
-              else void loadRouting(true)
+              else if (tab === 'queue') void loadQueue(true)
+              else void loadWorkspaceAndGroups(activeScope.kind === 'group' ? '' : currentScopeKey, true)
             }}
             title={t('刷新')}
           />
         </>
       }
     >
-      {tab === 'strategy' ? (
-        loading && !routing ? (
-          <EmptyBlock icon='route' title={t('正在加载路由设置…')} />
+      {tab === 'config' ? (
+        activeScope.kind === 'group' ? (
+          activeGroupDraft ? (
+            <RoutingGroupMobilePanel
+              group={activeGroupDraft.group}
+              accounts={globalDraft?.workspace.accounts || []}
+              catalog={groupsData?.catalog || []}
+              sorting={globalDraft?.workspace.sorting}
+              globalPriority={globalDraft?.workspace.globalSettings?.routingPriority || globalDraft?.workspace.settings.routingPriority}
+              globalBusyPolicy={globalDraft?.workspace.globalSettings?.routingBusyPolicy || globalDraft?.workspace.settings.routingBusyPolicy}
+              dirty={isGroupDirty(activeGroupDraft)}
+              busy={busy}
+              error={configError}
+              onMutate={fn => mutateGroup(activeGroupDraft.group.id, fn)}
+              onSave={() => void handleSaveGroup(activeGroupDraft.group.id)}
+              onDiscard={() => handleDiscardGroup(activeGroupDraft.group.id)}
+              onDelete={() => void handleDeleteGroup(activeGroupDraft.group.id)}
+              onOpenSticky={() => setStickySheetOpen(true)}
+            />
+          ) : (
+            <EmptyBlock icon='route' title={t('未找到该路由组')} />
+          )
+        ) : activeProfileDraft ? (
+          <RoutingProfilePanel
+            scope={currentScopeKey}
+            workspace={activeProfileDraft.workspace}
+            profile={activeProfileDraft.profile}
+            mode={activeProfileDraft.mode}
+            dirty={isProfileDirty(activeProfileDraft)}
+            busy={busy || loadingConfig}
+            savingSettings={savingSettings}
+            error={configError}
+            onMutate={fn => mutateProfile(currentScopeKey, fn)}
+            onSave={() => void handleSaveProfile(currentScopeKey)}
+            onDiscard={() => handleDiscardProfile(currentScopeKey)}
+            onCreateIndependent={() => void handleCreateModel(currentScopeKey)}
+            onDeleteIndependent={() => void handleDeleteModel(currentScopeKey)}
+            onToggleGlobalAccounts={handleToggleGlobalAccounts}
+            onMigrateLegacy={rev => void handleMigrateLegacy(rev)}
+            onPatchGlobalSettings={(patch, msg) => void handlePatchGlobalSettings(patch, msg)}
+            onOpenSticky={() => setStickySheetOpen(true)}
+          />
         ) : (
-          <>
-            <CommonCard>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div>
-                  <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', fontWeight: 600, marginBottom: 6 }}>
-                    {t('账号选路策略')}
-                  </div>
-                  <PickerTrigger
-                    valueLabel={t(strategyLabel)}
-                    disabled={saving}
-                    onClick={() => setPicker('strategy')}
-                    ariaLabel={t('账号选路策略')}
-                  />
-                </div>
-
-                <div>
-                  <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', fontWeight: 600, marginBottom: 6 }}>
-                    {t('会话粘性（保持同一账号）')}
-                  </div>
-                  <PickerTrigger
-                    valueLabel={t(stickyLabel)}
-                    disabled={saving}
-                    onClick={() => setPicker('sticky')}
-                    ariaLabel={t('会话粘性')}
-                  />
-                </div>
-
-                <div>
-                  <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', fontWeight: 600, marginBottom: 6 }}>
-                    {t('生效优先级')}
-                  </div>
-                  <PickerTrigger
-                    valueLabel={t(priorityLabel)}
-                    disabled={saving}
-                    onClick={() => setPicker('priority')}
-                    ariaLabel={t('生效优先级')}
-                  />
-                </div>
-              </div>
-            </CommonCard>
-
-            <ListGroup>
-              <ListItem
-                icon='history'
-                title={t('查看活跃粘性会话')}
-                subtitle={t('可检查或解除当前已绑定账号的会话')}
-                chevron
-                onClick={() => setStickySheetOpen(true)}
-              />
-            </ListGroup>
-
-            <SectionHeader title={t('容错与保护')} />
-            <ListGroup>
-              <ListItem
-                icon='shield'
-                title={t('失败退避冷却')}
-                subtitle={t('请求报错后按退避时长短暂跳过该账号')}
-                trailing={
-                  <CommonSwitch
-                    checked={Boolean(routing?.routingFailoverBackoff)}
-                    disabled={saving}
-                    onChange={next => void patchSetting({ routingFailoverBackoff: next })}
-                  />
-                }
-              />
-              <ListItem
-                icon='bolt'
-                title={t('报错账号自动下沉')}
-                subtitle={t('异常账号自动排到候选队尾，优先使用健康账号')}
-                trailing={
-                  <CommonSwitch
-                    checked={Boolean(routing?.routingSink)}
-                    disabled={saving}
-                    onChange={next => void patchSetting({ routingSink: next })}
-                  />
-                }
-              />
-              <ListItem
-                icon='alert'
-                title={t('连续失败熔断保护')}
-                subtitle={t('达到阈值后隔离保护，到期后半开探测恢复')}
-                trailing={
-                  <CommonSwitch
-                    checked={Boolean(routing?.routingBreakerEnabled)}
-                    disabled={saving}
-                    onChange={next => void patchSetting({ routingBreakerEnabled: next })}
-                  />
-                }
-              />
-            </ListGroup>
-
-            {routing?.routingBreakerEnabled ? (
-              <CommonCard>
-                <div style={{ fontSize: 14, fontWeight: 700, marginBottom: 10 }}>{t('熔断器阈值设置')}</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-                  <div>
-                    <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginBottom: 4 }}>{t('连续失败(次)')}</div>
-                    <input
-                      className='fc-input fc-mono'
-                      type='number'
-                      value={breakerThreshold}
-                      onChange={e => setBreakerThreshold(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginBottom: 4 }}>{t('隔离冷却(秒)')}</div>
-                    <input
-                      className='fc-input fc-mono'
-                      type='number'
-                      value={breakerTimeout}
-                      onChange={e => setBreakerTimeout(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', marginBottom: 4 }}>{t('恢复成功(次)')}</div>
-                    <input
-                      className='fc-input fc-mono'
-                      type='number'
-                      value={breakerSuccess}
-                      onChange={e => setBreakerSuccess(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <button
-                  type='button'
-                  className='fc-btn is-primary is-sm'
-                  style={{ width: '100%', marginTop: 10 }}
-                  disabled={saving}
-                  onClick={saveBreaker}
-                >
-                  {saving ? t('保存中…') : t('保存熔断器参数')}
-                </button>
-              </CommonCard>
-            ) : null}
-          </>
+          <EmptyBlock
+            icon='route'
+            title={loadingConfig ? t('正在加载路由设置…') : configError || t('暂未读取到路由配置')}
+          />
         )
       ) : tab === 'queue' ? (
-        <>
-          <DashboardCard
-            icon='accounts'
-            title={t('可用候选顺序')}
-            subtitle={
-              queue?.model
-                ? t('按模型 {model} 预演', { model: queue.model })
-                : t('当前下一次请求将按此顺序选号')
-            }
-            trailing={<TonalChip tone='primary'>{queue?.ordered?.length || 0}</TonalChip>}
-          >
-            {(queue?.ordered || []).length === 0 ? (
-              <div
-                className='fc-inner-block'
-                style={{ fontSize: 13, color: 'var(--fc-text-secondary)', textAlign: 'center' }}
-              >
-                {t('当前暂无可用的就绪候选账号')}
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {(queue?.ordered || []).slice(0, shownOrdered).map((entry, idx) => {
-                  const isPicked = queue?.pickedId === entry.id || idx === 0
-                  return (
-                    <div
-                      key={entry.id}
-                      className='fc-inner-block'
-                      style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                        <ProviderAvatar provider={entry.provider} label={entry.providerLabel} size={30} />
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div
-                            style={{
-                              fontSize: 13.5,
-                              fontWeight: 700,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {entry.name || entry.id}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)' }}>
-                            {providerDisplayName(entry.provider, entry.providerLabel)}
-                            {entry.reason ? ` · ${entry.reason}` : ''}
-                          </div>
-                        </div>
-                      </div>
-                      <TonalChip tone={isPicked ? 'primary' : 'neutral'}>
-                        {isPicked ? t('首选') : `#${idx + 1}`}
-                      </TonalChip>
-                    </div>
-                  )
-                })}
-                {(queue?.ordered?.length || 0) > shownOrdered ? (
-                  <button
-                    type='button'
-                    className='fc-btn is-tonal is-sm'
-                    style={{ width: '100%' }}
-                    onClick={() => setShownOrdered(count => count + QUEUE_PAGE_SIZE)}
-                  >
-                    {t('加载更多（已显示 {shown} / {total}）', {
-                      shown: Math.min(shownOrdered, queue?.ordered?.length || 0),
-                      total: queue?.ordered?.length || 0,
-                    })}
-                  </button>
-                ) : null}
-              </div>
-            )}
-          </DashboardCard>
-
-          {(queue?.blocked || []).length > 0 ? (
-            <DashboardCard
-              icon='alert'
-              title={t('已跳过 / 暂不可用')}
-              trailing={<TonalChip tone='warning'>{queue?.blocked?.length || 0}</TonalChip>}
-            >
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {(queue?.blocked || []).slice(0, shownBlocked).map(entry => (
-                  <div
-                    key={entry.id}
-                    className='fc-inner-block'
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      fontSize: 12.5,
-                    }}
-                  >
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontWeight: 600 }}>{entry.name || entry.id}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)' }}>
-                        {providerDisplayName(entry.provider, entry.providerLabel)}
-                      </div>
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--fc-warning)', textAlign: 'right' }}>
-                      {entry.reason || t('冷却中')}
-                      {entry.resetAt ? ` · ${formatRelativeTime(entry.resetAt)}` : ''}
-                    </div>
-                  </div>
-                ))}
-                {(queue?.blocked?.length || 0) > shownBlocked ? (
-                  <button
-                    type='button'
-                    className='fc-btn is-tonal is-sm'
-                    style={{ width: '100%' }}
-                    onClick={() => setShownBlocked(count => count + QUEUE_PAGE_SIZE)}
-                  >
-                    {t('加载更多（已显示 {shown} / {total}）', {
-                      shown: Math.min(shownBlocked, queue?.blocked?.length || 0),
-                      total: queue?.blocked?.length || 0,
-                    })}
-                  </button>
-                ) : null}
-              </div>
-            </DashboardCard>
-          ) : null}
-        </>
+        <RoutingQueuePanel
+          queue={queue}
+          loading={loadingQueue}
+          search={queueSearch}
+          collapsed={queueCollapsed}
+          onToggleGroup={toggleQueueGroup}
+        />
       ) : tab === 'parallel' ? (
         <RoutingParallelPanel refreshNonce={parallelNonce} />
       ) : (
         <RoutingErrorsPanel refreshNonce={errorsNonce} />
       )}
 
-      <PickerSheet
-        open={picker === 'strategy'}
-        title={t('选择账号选路策略')}
-        options={STRATEGY_OPTIONS.map(o => ({ ...o, label: t(o.label), subtitle: o.subtitle ? t(o.subtitle) : undefined }))}
-        value={currentStrategy}
-        onSelect={next => void patchSetting({ routingStrategy: next })}
-        onClose={() => setPicker(null)}
+      <RoutingScopeSheet
+        open={scopeSheetOpen}
+        activeScope={activeScope}
+        configuredModels={configuredModels}
+        dirtyModels={dirtyModels}
+        extraModels={extraModels}
+        groups={groupList}
+        dirtyGroups={dirtyGroups}
+        onSelect={next => {
+          setConfigError('')
+          setActiveScope(next)
+          setTab('config')
+          if (next.kind === 'model') {
+            const k = normalizeRoutingModel(next.model)
+            if (!profileDrafts[k]) void loadWorkspaceAndGroups(k, false)
+          }
+        }}
+        onCreateModel={() => setCreateModelOpen(true)}
+        onClose={() => setScopeSheetOpen(false)}
       />
 
-      <PickerSheet
-        open={picker === 'sticky'}
-        title={t('选择会话粘性档位')}
-        options={STICKY_OPTIONS.map(o => ({ ...o, label: t(o.label), subtitle: o.subtitle ? t(o.subtitle) : undefined }))}
-        value={currentSticky}
-        onSelect={next => void patchSetting({ routingSticky: next })}
-        onClose={() => setPicker(null)}
-      />
-
-      <PickerSheet
-        open={picker === 'priority'}
-        title={t('选择生效优先级')}
-        options={PRIORITY_OPTIONS.map(o => ({ ...o, label: t(o.label), subtitle: o.subtitle ? t(o.subtitle) : undefined }))}
-        value={currentPriority}
-        onSelect={next => void patchSetting({ routingPriority: next })}
-        onClose={() => setPicker(null)}
+      <RoutingCreateModelSheet
+        open={createModelOpen}
+        workspace={globalDraft?.workspace || null}
+        groups={groupList}
+        busy={busy}
+        onOpenExisting={model => {
+          setConfigError('')
+          setActiveScope({ kind: 'model', model })
+          setTab('config')
+          if (!profileDrafts[model]) void loadWorkspaceAndGroups(model, false)
+        }}
+        onCreate={handleCreateModel}
+        onClose={() => setCreateModelOpen(false)}
       />
 
       <RoutingStickySheet
         open={stickySheetOpen}
-        model={queueModel}
+        model={stickyModel}
         onClose={() => setStickySheetOpen(false)}
-        onChanged={() => void loadRouting()}
+        onChanged={() => void refreshAfterMutation(stickyModel)}
       />
     </CommonScaffold>
   )

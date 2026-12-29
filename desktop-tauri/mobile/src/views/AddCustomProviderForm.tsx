@@ -52,7 +52,7 @@ export function AddCustomProviderForm({
   useEffect(() => {
     if (mode === 'preset' && currentPreset) {
       setTargetExistingId('')
-      setName(currentPreset.baseUrl ? currentPreset.name : '')
+      setName(currentPreset.baseUrl || currentPreset.keepName ? currentPreset.name : '')
       setProtocol(currentPreset.protocol || 'chat_completions')
       setBaseUrl(currentPreset.baseUrl || '')
       setNoAuth(Boolean(currentPreset.account?.noAuth))

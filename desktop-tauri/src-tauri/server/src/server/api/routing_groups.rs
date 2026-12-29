@@ -113,10 +113,17 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
         let cooling = account.get("upstreamCooldownUntil").and_then(Value::as_i64).is_some_and(|until| until > now);
         let gated = any_ready && crate::server::core::providers::readiness::gated(routing::provider_of(account));
         if cooling || gated {
-            member_blocked.push(json!({ "id": routing::account_id(account), "candidateId": routing_groups::attempt_key(account),
-                "memberId": account.get("routingMemberId"), "model": account.get("routingModel"), "provider": routing::provider_of(account),
+            let model = routing_groups::candidate_model(account);
+            let member_model = routing_groups::candidate_member_model(account)
+                .filter(|value| Some(*value) != model);
+            let mut row = json!({ "id": routing::account_id(account), "candidateId": routing_groups::attempt_key(account),
+                "memberId": account.get("routingMemberId"), "model": model, "provider": routing::provider_of(account),
                 "name": routing::account_name(account, routing::account_id(account).unwrap_or("")), "state": if cooling { "cooldown" } else { "unavailable" },
-                "reason": if cooling { "账号处于上游冷却" } else { "提供商暂未就绪" } }));
+                "reason": if cooling { "账号处于上游冷却" } else { "提供商暂未就绪" } });
+            if let Some(member_model) = member_model {
+                row["memberModel"] = member_model.into();
+            }
+            member_blocked.push(row);
             return false;
         }
         true
@@ -153,13 +160,23 @@ fn preview_json(state: &ServerState, payload: Preview) -> Value {
             plan = routing::plan_route(&candidates, &keys, &counts, &excluded, now, &meta);
         }
     }
-    let row = |entry: &routing::PlanEntry| json!({ "id": entry.id, "candidateId": routing_groups::attempt_key(&entry.account),
-        "memberId": entry.account.get("routingMemberId"), "model": keys.for_account(&entry.account), "name": entry.name,
-        "provider": entry.provider, "providerLabel": crate::server::core::providers::label_of(&entry.provider),
-        "state": entry.state, "reason": if payload.fail_first && entry.state == "tried" { "模拟首选成员失败，未实际发送" } else { &entry.reason }, "resetAt": entry.reset_at });
+    let row = |entry: &routing::PlanEntry| {
+        let model = keys.for_account(&entry.account);
+        let member_model = routing_groups::candidate_member_model(&entry.account)
+            .filter(|value| *value != model);
+        let mut item = json!({ "id": entry.id, "candidateId": routing_groups::attempt_key(&entry.account),
+            "memberId": entry.account.get("routingMemberId"), "model": model, "name": entry.name,
+            "provider": entry.provider, "providerLabel": crate::server::core::providers::label_of(&entry.provider),
+            "state": entry.state, "reason": if payload.fail_first && entry.state == "tried" { "模拟首选成员失败，未实际发送" } else { &entry.reason }, "resetAt": entry.reset_at });
+        if let Some(member_model) = member_model {
+            item["memberModel"] = member_model.into();
+        }
+        item
+    };
     let mut blocked: Vec<_> = plan.blocked.iter().map(row).collect(); blocked.extend(member_blocked);
     json!({ "model": payload.model, "customized": group.is_some() || profiles.model_profile(&payload.model).is_some(),
         "group": group, "preview": true, "settings": super::routing_api::routing_json(settings),
         "queue": { "strategy": settings.strategy.as_str(), "sticky": settings.sticky.as_str(), "priority": settings.priority.as_str(),
+            "busyPolicy": settings.busy_policy.as_str(),
             "pickedId": plan.ordered.first().map(|entry| &entry.id), "ordered": plan.ordered.iter().map(row).collect::<Vec<_>>(), "blocked": blocked } })
 }

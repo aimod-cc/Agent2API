@@ -580,6 +580,7 @@ mod tests {
             strategy: "priority".to_string(),
             sticky: "off".to_string(),
             priority: None,
+            busy_policy: None,
             members: vec![
                 RoutingMember {
                     id: "m1".to_string(),

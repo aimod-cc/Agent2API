@@ -1009,7 +1009,8 @@ pub async fn add_account(state: &ServerState, body: &Bytes) -> Response {
         // 所以统一回 503 并指路去装插件。
         Some(crate::server::core::providers::ProviderKind::ClaudeSubscription
             | crate::server::core::providers::ProviderKind::ChatgptSubscription
-            | crate::server::core::providers::ProviderKind::CodexSubscription) => {
+            | crate::server::core::providers::ProviderKind::CodexSubscription
+            | crate::server::core::providers::ProviderKind::CopilotSubscription) => {
             management_error(503, "内置订阅提供商尚未就绪，请重启网关")
         }
         Some(crate::server::core::providers::ProviderKind::WorkBuddy)

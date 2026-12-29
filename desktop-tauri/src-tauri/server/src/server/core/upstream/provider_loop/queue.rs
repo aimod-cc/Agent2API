@@ -184,7 +184,7 @@ pub(super) async fn attempt_queue(
             return Err(last_error.unwrap_or_else(upstream::replay_guard::blocked_error));
         }
         let attempt_key = target.attempt_key().unwrap_or_default();
-        let selected_model = target.account.as_ref().and_then(crate::server::core::routing_groups::candidate_model)
+        let selected_model = target.account.as_ref().and_then(crate::server::core::routing_groups::candidate_cache_model)
             .map(str::to_string).unwrap_or_else(|| model.clone());
         budget.model = selected_model.clone();
         // ── 自定义提供商的分流（第二阶段；与下面的 is_stateful 同形状）──

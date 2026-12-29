@@ -42,20 +42,14 @@ pub fn build_request(model: &str, input: &str, voice: Option<&str>) -> Value {
     })
 }
 
-/// 上游 URL：`{base}/models/{model}:generateContent`（base 允许带或不带 `/v1beta`）。
+/// 上游 URL：`{versioned_base}/models/{model}:generateContent`（复用 Gemini 统一基址规范化，
+/// 同时兼容 AI Studio 与 Vertex AI 极速模式 `/v1/publishers/google`）。
 ///
-/// 模型 ID 可能自带 `models/` 前缀（用户从 Gemini 目录里整段复制过来时
-/// 常这样），拼接前先剥掉，避免出现 `/models/models/xxx`。
+/// 模型 ID 可能自带 `models/` 或 `publishers/google/models/` 前缀，拼接前先剥掉。
 pub fn endpoint(base_url: &str, model: &str) -> String {
-    let base = base_url.trim().trim_end_matches('/');
-    let base = if base.ends_with("/v1beta") || base.ends_with("/v1") {
-        base.to_string()
-    } else {
-        format!("{base}/v1beta")
-    };
-    let model = model.trim();
-    let model = model.strip_prefix("models/").unwrap_or(model);
-    format!("{base}/models/{model}:generateContent")
+    let versioned = crate::server::core::protocol::gemini::versioned_base_url(base_url);
+    let model = crate::server::core::protocol::gemini::strip_models_prefix(model);
+    format!("{versioned}/models/{model}:generateContent")
 }
 
 /// 从 Gemini 响应里取出音频字节与 MIME。
@@ -186,6 +180,14 @@ mod tests {
         assert_eq!(
             endpoint("https://generativelanguage.googleapis.com", "models/m"),
             "https://generativelanguage.googleapis.com/v1beta/models/m:generateContent"
+        );
+        assert_eq!(
+            endpoint("https://aiplatform.googleapis.com/v1/publishers/google", "gemini-2.5-flash-preview-tts"),
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-preview-tts:generateContent"
+        );
+        assert_eq!(
+            endpoint("https://aiplatform.googleapis.com/v1/publishers/google/", "publishers/google/models/gemini-2.5-flash-preview-tts"),
+            "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash-preview-tts:generateContent"
         );
     }
 

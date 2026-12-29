@@ -1876,6 +1876,7 @@ pub fn adapter_for(kind: ProviderKind) -> &'static dyn ProviderAdapter {
         ProviderKind::ClaudeSubscription => &super::claude_subscription::ADAPTER,
         ProviderKind::ChatgptSubscription => &super::chatgpt_subscription::ADAPTER,
         ProviderKind::CodexSubscription => &super::codex_subscription::ADAPTER,
+        ProviderKind::CopilotSubscription => &super::copilot_subscription::ADAPTER,
         _ => super::missing_plugin::placeholder(kind),
     }
 }

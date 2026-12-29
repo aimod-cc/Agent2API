@@ -50,12 +50,18 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
     : customized ? { dot: 'muted' as const, text: t('独立配置') }
       : { dot: 'success' as const, text: t('继承全局') }
 
+  const entryModelLabel = (entry: RouteEntry) =>
+    entry.memberModel && entry.memberModel !== entry.model
+      ? `${entry.memberModel} → ${entry.model || ''}`
+      : (entry.model || '')
+
   const side = (entry: RouteEntry) => {
     const label = entry.providerLabel || entry.provider
+    const modelLabel = entryModelLabel(entry)
     const reset = entry.resetAt && entry.resetAt > now
       ? t('{time} 后恢复', { time: formatDuration(entry.resetAt - now) })
       : ''
-    return <div className='routing-live-side'><span>{label}</span>{entry.model ? <code>{entry.model}</code> : null}{reset ? <span className='routing-live-reset'>{reset}</span> : null}</div>
+    return <div className='routing-live-side'><span>{label}</span>{modelLabel ? <code>{modelLabel}</code> : null}{reset ? <span className='routing-live-reset'>{reset}</span> : null}</div>
   }
 
   if (compact) return <div className='routing-preview-summary' aria-label={t('草稿预演')}>
@@ -68,7 +74,7 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
         : workspace ? <>
           {available.slice(0, 3).map((entry, index) => <div className={`routing-preview-row${index === 0 ? ' is-first' : ''}`} key={entry.candidateId || `${entry.memberId || ''}:${entry.id}`}>
             <span className='routing-live-rank'>{String(index + 1).padStart(2, '0')}</span>
-            <div className='routing-preview-row-main'><b title={entry.name}>{entry.name}</b><span title={entry.reason}>{entry.providerLabel || entry.provider}{entry.model ? ` · ${entry.model}` : ''}</span></div>
+            <div className='routing-preview-row-main'><b title={entry.name}>{entry.name}</b><span title={entry.reason}>{entry.providerLabel || entry.provider}{entry.model ? ` · ${entryModelLabel(entry)}` : ''}</span></div>
             <Badge shape='tag' variant={index === 0 ? 'brand' : 'ghost'}>{index === 0 ? t('预演首选') : t('候选')}</Badge>
           </div>)}
           {!available.length ? <p className='routing-live-empty'>{t('没有可用账号')}</p> : null}
@@ -102,7 +108,7 @@ export function RoutingLivePanel({ workspace, model, loading, error, dirty, glob
       <div className='routing-live-summary'>
         {next ? <>
           <div className='routing-live-eyebrow'>{preview ? t('预演首选') : t('当前可用队首')}</div>
-          <div className='routing-live-name'>{next.model || next.name}</div>
+          <div className='routing-live-name'>{next.model ? entryModelLabel(next) : next.name}</div>
           {next.model ? <p className='routing-live-reason'>{next.providerLabel || next.provider} · {next.name}</p> : null}
           <p className='routing-live-reason'>{next.reason}</p>
         </> : <>

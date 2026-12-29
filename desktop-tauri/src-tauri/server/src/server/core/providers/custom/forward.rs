@@ -64,7 +64,7 @@ pub(crate) async fn forward(
     native_protocol: Option<WireProtocol>,
     client_headers: &HeaderMap,
     route_model: Option<&str>,
-    inherit_default_reasoning: bool,
+    route_binding: Option<&custom_providers::ResolvedBinding>,
     proxy: Option<ResolvedProxy>,
     system_proxy_when_unset: bool,
     stream: bool,
@@ -193,7 +193,7 @@ pub(crate) async fn forward(
         }
         return Box::pin(native::forward(
             native_protocol, provider_id, account_id, &credential.api_key, user_agent,
-            &base_url, &quirks, body, route_model, inherit_default_reasoning, client_headers, proxy, system_proxy_when_unset, stream, telemetry, slot, connections,
+            &base_url, &quirks, body, route_model, route_binding, client_headers, proxy, system_proxy_when_unset, stream, telemetry, slot, connections,
         ))
         .await;
     }
@@ -208,7 +208,7 @@ pub(crate) async fn forward(
             &quirks,
             body,
             route_model,
-            inherit_default_reasoning,
+            route_binding,
             proxy,
             system_proxy_when_unset,
             stream,
@@ -258,7 +258,7 @@ pub(crate) async fn forward(
         .unwrap_or("")
         .trim()
         .to_string();
-    let (mut outbound, rewrite) = rewrite_for_route(body, provider_id, &requested, route_model, inherit_default_reasoning);
+    let (mut outbound, rewrite, _) = rewrite_for_route(body, provider_id, &requested, route_model, route_binding);
     // 客户端形态伪装（OpenCode 免费档）：补桩工具。未开启时不碰请求体。
     // 放在 `rewrite_body` 之后、序列化之前 —— 会话种子取自**改写后**的体，
     // 与最终发出去的字节同源（模型名换了不影响 messages，两种取法等价，
@@ -597,7 +597,7 @@ async fn forward_translated(
     quirks: &ProviderQuirks,
     body: &Value,
     route_model: Option<&str>,
-    inherit_default_reasoning: bool,
+    route_binding: Option<&custom_providers::ResolvedBinding>,
     proxy: Option<ResolvedProxy>,
     system_proxy_when_unset: bool,
     stream: bool,
@@ -615,7 +615,8 @@ async fn forward_translated(
         .unwrap_or("")
         .trim()
         .to_string();
-    let (mut outbound_chat, rewrite) = rewrite_for_route(body, provider_id, &requested, route_model, inherit_default_reasoning);
+    let (mut outbound_chat, rewrite, binding_service_tier) =
+        rewrite_for_route(body, provider_id, &requested, route_model, route_binding);
     // 客户端形态伪装：与 chat 分支同一时机（改写后、翻译前）—— 桩工具要由
     // 转换器一起翻成上游协议的形态（anthropic 的 tools 数组）；Go 面不改请求体
     quirks.apply_emulation_to_body(&mut outbound_chat, base_url);
@@ -639,6 +640,7 @@ async fn forward_translated(
         String::new()
     };
 
+    let mut injected_service_tier = None;
     let (url, headers, mut payload) = match kind {
         OutboundKind::Responses => {
             let url = format!(
@@ -657,6 +659,8 @@ async fn forward_translated(
             if let Some(object) = payload.as_object_mut() {
                 object.insert("stream".to_string(), Value::Bool(true));
             }
+            injected_service_tier =
+                inject_responses_service_tier(&mut payload, binding_service_tier.as_deref());
             let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
             if has_key {
                 headers.push(("Authorization".to_string(), format!("Bearer {api_key}")));
@@ -737,6 +741,11 @@ async fn forward_translated(
         }
     };
     quirks.apply_extra_body(&mut payload);
+    if matches!(kind, OutboundKind::Responses) {
+        let decision =
+            build_responses_service_tier_decision(body, &payload, injected_service_tier);
+        telemetry.record_service_tier_decision(&decision);
+    }
     let level = match kind {
         OutboundKind::Anthropic => crate::server::core::protocol::anthropic_thinking::effort(&payload),
         OutboundKind::Responses => payload.pointer("/reasoning/effort").and_then(Value::as_str).map(str::to_string),
@@ -846,31 +855,102 @@ fn strip_assistant_reasoning<'a>(body: &'a Value, provider: &Value, protocol: &s
 ///
 /// `rewrite` 是 SSE/聚合的 model 回写参数：请求带了 model 才给 ——
 /// 客户端没点名模型时（上游用自家默认）没有「回写成什么」的答案。
+/// 仅在 Responses 出站且客户端未显式传入非空 `service_tier` 时注入模型/映射绑定的速度档位。
+pub(super) fn inject_responses_service_tier(
+    payload: &mut Value,
+    binding_tier: Option<&str>,
+) -> Option<&'static str> {
+    let existing_non_empty = payload.get("service_tier").is_some_and(|value| match value {
+        Value::Null => false,
+        Value::String(text) => !text.trim().is_empty(),
+        _ => true,
+    });
+    if existing_non_empty {
+        return None;
+    }
+    let tier = binding_tier
+        .and_then(crate::server::core::service_tier::normalize)
+        .filter(|tier| matches!(*tier, "priority" | "ultrafast"))?;
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("service_tier".to_string(), Value::String(tier.to_string()));
+        return Some(tier);
+    }
+    None
+}
+
+/// 生成供请求日志与计费统计使用的速度档位决策记录（在 `extraBody` 合并之后调用）。
+pub(super) fn build_responses_service_tier_decision(
+    client_body: &Value,
+    final_payload: &Value,
+    injected_by_binding: Option<&'static str>,
+) -> crate::server::core::service_tier::ServiceTierDecision {
+    let tier_of = |value: &Value| {
+        value
+            .get("service_tier")
+            .and_then(Value::as_str)
+            .and_then(crate::server::core::service_tier::normalize)
+    };
+    let client_requested = tier_of(client_body);
+    let final_norm = tier_of(final_payload);
+    let outbound = final_norm.filter(|tier| matches!(*tier, "priority" | "ultrafast" | "flex"));
+    let adaptation = if injected_by_binding.is_some() && outbound == injected_by_binding {
+        Some("model_binding")
+    } else if outbound != client_requested && (outbound.is_some() || client_requested.is_some()) {
+        Some("provider_extra_body")
+    } else {
+        None
+    };
+    crate::server::core::service_tier::ServiceTierDecision {
+        client_requested,
+        outbound,
+        adaptation,
+    }
+}
+
 fn rewrite_for_route(
     body: &Value,
     provider_id: &str,
     requested: &str,
     route_model: Option<&str>,
-    inherit_default_reasoning: bool,
-) -> (Value, Option<ModelRewrite>) {
+    route_binding: Option<&custom_providers::ResolvedBinding>,
+) -> (Value, Option<ModelRewrite>, Option<String>) {
     if let Some(client_model) = route_model {
-        // 组内模型已由请求快照选定，不再经同名映射改写；
-        // 但走路由分组时仍应继承该默认模型在模型管理中绑定的思考等级（视觉兼容直派则保留其显式指定档位）。
-        if !inherit_default_reasoning || requested.is_empty() {
-            return (body.clone(), Some(ModelRewrite { requested: client_model.to_string() }));
-        }
-        let (wire_model, reasoning) = custom_providers::direct_wire_model_for(provider_id, requested);
-        return apply_rewrite(body, provider_id, requested, wire_model, reasoning, client_model);
+        // 组内成员已由请求快照解析好上游真名与该绑定独立的思考等级/速度档位，
+        // 不再经同名映射或原始默认项二次解析，避免别名配置被原始默认值污染。
+        let Some(binding) = route_binding.filter(|_| !requested.is_empty()) else {
+            return (body.clone(), Some(ModelRewrite { requested: client_model.to_string() }), None);
+        };
+        let (outbound, rewrite) = apply_rewrite(
+            body,
+            provider_id,
+            requested,
+            binding.model.clone(),
+            binding.reasoning.clone(),
+            client_model,
+        );
+        return (outbound, rewrite, binding.service_tier.clone());
     }
     rewrite_body(body, provider_id, requested)
 }
 
-fn rewrite_body(body: &Value, provider_id: &str, requested: &str) -> (Value, Option<ModelRewrite>) {
+fn rewrite_body(
+    body: &Value,
+    provider_id: &str,
+    requested: &str,
+) -> (Value, Option<ModelRewrite>, Option<String>) {
     if requested.is_empty() {
-        return (body.clone(), None);
+        return (body.clone(), None, None);
     }
-    let (wire_model, reasoning) = custom_providers::wire_model_for(provider_id, requested);
-    apply_rewrite(body, provider_id, requested, wire_model, reasoning, requested)
+    let binding = custom_providers::wire_binding_for(provider_id, requested);
+    let (outbound, rewrite) = apply_rewrite(
+        body,
+        provider_id,
+        requested,
+        binding.model,
+        binding.reasoning,
+        requested,
+    );
+    (outbound, rewrite, binding.service_tier)
 }
 
 fn apply_rewrite(
@@ -1172,5 +1252,104 @@ mod reasoning_compat_tests {
         assert_eq!(fields.get("seed"), Some(&json!(42)));
         assert!(!fields.contains_key("nested"));
         assert!(!fields.contains_key("image"));
+    }
+
+    #[test]
+    fn responses_service_tier_injection_respects_client_and_extra_body_precedence() {
+        // 客户端省略 / null / 空白时注入模型绑定档位
+        for client in [
+            json!({ "model": "gpt-6" }),
+            json!({ "model": "gpt-6", "service_tier": null }),
+            json!({ "model": "gpt-6", "service_tier": "   " }),
+        ] {
+            let mut payload = client.clone();
+            let injected = inject_responses_service_tier(&mut payload, Some("fast"));
+            assert_eq!(injected, Some("priority"));
+            assert_eq!(payload["service_tier"], json!("priority"));
+            let decision = build_responses_service_tier_decision(&client, &payload, injected);
+            assert_eq!(decision.client_requested, None);
+            assert_eq!(decision.outbound, Some("priority"));
+            assert_eq!(decision.adaptation, Some("model_binding"));
+        }
+
+        // 客户端显式传入（fast / default / flex）绝不覆盖
+        for tier in ["fast", "default", "flex"] {
+            let client = json!({ "model": "gpt-6", "service_tier": tier });
+            let mut payload = client.clone();
+            let injected = inject_responses_service_tier(&mut payload, Some("ultrafast"));
+            assert_eq!(injected, None);
+            assert_eq!(payload["service_tier"], json!(tier));
+        }
+
+        // extraBody default 模式不覆盖模型绑定；override 模式覆盖并记录 provider_extra_body
+        let client = json!({ "model": "gpt-6" });
+        let mut default_payload = client.clone();
+        let injected = inject_responses_service_tier(&mut default_payload, Some("priority"));
+        let quirks_default = ProviderQuirks::from_provider(&json!({
+            "extraBody": { "service_tier": "ultrafast" },
+            "extraBodyMode": "default"
+        }));
+        quirks_default.apply_extra_body(&mut default_payload);
+        assert_eq!(default_payload["service_tier"], json!("priority"));
+        let decision = build_responses_service_tier_decision(&client, &default_payload, injected);
+        assert_eq!(decision.outbound, Some("priority"));
+        assert_eq!(decision.adaptation, Some("model_binding"));
+
+        let mut override_payload = client.clone();
+        let injected = inject_responses_service_tier(&mut override_payload, Some("priority"));
+        let quirks_override = ProviderQuirks::from_provider(&json!({
+            "extraBody": { "service_tier": "ultrafast" },
+            "extraBodyMode": "override"
+        }));
+        quirks_override.apply_extra_body(&mut override_payload);
+        assert_eq!(override_payload["service_tier"], json!("ultrafast"));
+        let decision = build_responses_service_tier_decision(&client, &override_payload, injected);
+        assert_eq!(decision.outbound, Some("ultrafast"));
+        assert_eq!(decision.adaptation, Some("provider_extra_body"));
+
+        // 未绑模型档位但 extraBody 注入了 service_tier 时记录 provider_extra_body
+        let mut extra_only = client.clone();
+        let injected = inject_responses_service_tier(&mut extra_only, None);
+        quirks_default.apply_extra_body(&mut extra_only);
+        assert_eq!(extra_only["service_tier"], json!("ultrafast"));
+        let decision = build_responses_service_tier_decision(&client, &extra_only, injected);
+        assert_eq!(decision.outbound, Some("ultrafast"));
+        assert_eq!(decision.adaptation, Some("provider_extra_body"));
+    }
+
+    #[test]
+    fn rewrite_for_route_uses_projected_alias_binding_without_raw_default_fallback() {
+        let body = json!({
+            "model": "free",
+            "messages": [{ "role": "user", "content": "hi" }]
+        });
+        let alias_with_overrides = custom_providers::ResolvedBinding {
+            model: "free".to_string(),
+            reasoning: Some("high".to_string()),
+            service_tier: Some("ultrafast".to_string()),
+        };
+        let (outbound, rewrite, tier) =
+            rewrite_for_route(&body, "custom-missing", "free", Some("auto-flash"), Some(&alias_with_overrides));
+        assert_eq!(outbound["model"], json!("free"));
+        assert_eq!(outbound["reasoning_effort"], json!("high"));
+        assert_eq!(tier.as_deref(), Some("ultrafast"));
+        assert_eq!(rewrite.as_ref().map(|item| item.requested.as_str()), Some("auto-flash"));
+
+        let alias_plain = custom_providers::ResolvedBinding {
+            model: "free".to_string(),
+            reasoning: None,
+            service_tier: None,
+        };
+        let (outbound, _, tier) =
+            rewrite_for_route(&body, "custom-missing", "free", Some("auto-flash"), Some(&alias_plain));
+        assert!(outbound.get("reasoning_effort").is_none());
+        assert_eq!(tier, None);
+
+        let (direct_outbound, direct_rewrite, direct_tier) =
+            rewrite_for_route(&body, "custom-missing", "free", Some("vision-direct"), None);
+        assert_eq!(direct_outbound["model"], json!("free"));
+        assert!(direct_outbound.get("reasoning_effort").is_none());
+        assert_eq!(direct_tier, None);
+        assert_eq!(direct_rewrite.as_ref().map(|item| item.requested.as_str()), Some("vision-direct"));
     }
 }

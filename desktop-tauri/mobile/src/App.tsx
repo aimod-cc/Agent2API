@@ -26,6 +26,7 @@ import {
 } from './views/SettingsSheets'
 import { NotificationSheet } from './views/NotificationSheet'
 import { OauthSheet } from './views/OauthSheet'
+import { PluginUpdatesSheet } from './views/PluginUpdatesSheet'
 import { PricingSheet } from './views/PricingSheet'
 import { UsageScheduleSheet } from './views/UsageScheduleSheet'
 import { SettingsView } from './views/SettingsView'
@@ -74,6 +75,8 @@ function ActiveSheetHost() {
       return <NotificationSheet onClose={close} />
     case 'oauth':
       return <OauthSheet onClose={close} />
+    case 'plugin-updates':
+      return <PluginUpdatesSheet onClose={close} />
     case 'pricing':
       return (
         <PricingSheet

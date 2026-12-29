@@ -25,6 +25,7 @@ export type PresetProviderTemplate = {
   protocol: string
   baseUrl: string
   placeholder?: string
+  keepName?: boolean
   hint?: string
   quirks?: {
     urlSuffix?: string
@@ -72,6 +73,14 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     protocol: 'gemini',
     baseUrl: 'https://generativelanguage.googleapis.com',
     hint: '官方 Gemini API，填 Google AI Studio 密钥即可使用',
+  },
+  {
+    key: 'vertex-ai',
+    name: 'Vertex AI',
+    aliases: ['Google', 'Google Vertex AI', 'Vertex', 'Gemini', 'GCP', '谷歌云', 'aiplatform.googleapis.com'],
+    protocol: 'gemini',
+    baseUrl: 'https://aiplatform.googleapis.com/v1/publishers/google',
+    hint: 'Google Vertex AI 极速模式（Express Mode），填写 Vertex AI API Key 即可使用；模型名称请按官方 ID 填写（如 gemini-2.5-flash）',
   },
   {
     key: 'openrouter',
@@ -165,10 +174,19 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
   },
   {
     key: 'volcengine-ark',
-    name: '火山方舟',
+    name: '火山方舟 Coding',
+    aliases: ['火山引擎', 'Volcengine', 'Ark', 'Doubao', '豆包', '火山方舟'],
     protocol: 'chat_completions',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
-    hint: '火山引擎 Coding 套餐；通用推理接入点为 https://ark.cn-beijing.volces.com/api/v3',
+    hint: '火山引擎 Coding 套餐；请使用 Coding 套餐专属 API Key，标准按量请选用「火山方舟」模板',
+  },
+  {
+    key: 'volcengine-ark-payg',
+    name: '火山方舟',
+    aliases: ['火山引擎', 'Volcengine', 'Ark', 'Doubao', '豆包', '按量付费', 'ark.cn-beijing.volces.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    hint: '火山引擎标准按量付费通用推理端点；Coding 套餐请选用「火山方舟 Coding」模板',
   },
   {
     key: 'alicode',
@@ -205,6 +223,14 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     protocol: 'chat_completions',
     baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
     hint: '阿里云百炼国内站 Token Plan 套餐；请使用 Token Plan 专属 API Key（不要与按量付费 Key 混用）；Anthropic 兼容地址为 https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+  },
+  {
+    key: 'dashscope-cn',
+    name: '阿里云百炼',
+    aliases: ['Alibaba', 'Aliyun', '阿里云', '百炼', '通义千问', 'Qwen', 'DashScope', 'dashscope.aliyuncs.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    hint: '阿里云百炼国内站标准按量付费端点（OpenAI 兼容模式）；Token Plan 或 Coding 套餐请选用对应专属模板',
   },
   {
     key: 'xiaomi-tokenplan',
@@ -299,6 +325,15 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     hint: 'Kimi / Moonshot 国际站按量 API Key',
   },
   {
+    key: 'kimi-code',
+    name: 'Kimi Code',
+    aliases: ['Kimi', 'Moonshot', 'Kimi For Coding', '月之暗面', 'api.kimi.com'],
+    protocol: 'anthropic',
+    baseUrl: 'https://api.kimi.com/coding',
+    quirks: { headers: { ...ANTHROPIC_BETA_HEADERS } },
+    hint: 'Kimi 编程会员套餐（请使用 Kimi Code 专属 API Key，与开放平台按量 Key 不互通）；OpenAI 兼容地址为 https://api.kimi.com/coding/v1',
+  },
+  {
     key: 'stepfun-cn',
     name: 'StepFun 国内版',
     protocol: 'chat_completions',
@@ -311,6 +346,22 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     protocol: 'chat_completions',
     baseUrl: 'https://api.stepfun.ai/v1',
     hint: 'StepFun 国际站按量 API Key',
+  },
+  {
+    key: 'step-plan-cn',
+    name: 'Step Plan 国内',
+    aliases: ['StepFun', '阶跃星辰', 'Step Plan', 'StepPlan', 'api.stepfun.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://api.stepfun.com/step_plan/v1',
+    hint: '阶跃星辰国内站 Step Plan 订阅套餐（请使用 Step Plan 专属 API Key）；Anthropic 兼容地址为 https://api.stepfun.com/step_plan',
+  },
+  {
+    key: 'step-plan',
+    name: 'Step Plan 国际',
+    aliases: ['StepFun', '阶跃星辰', 'Step Plan', 'StepPlan', 'api.stepfun.ai'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://api.stepfun.ai/step_plan/v1',
+    hint: '阶跃星辰国际站 Step Plan 订阅套餐（请使用 Step Plan 专属 API Key）；Anthropic 兼容地址为 https://api.stepfun.ai/step_plan',
   },
   {
     key: 'longcat',
@@ -390,5 +441,89 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     protocol: 'chat_completions',
     baseUrl: 'https://api.xiaomimimo.com/v1',
     hint: '小米 MiMo 按量 API',
+  },
+  {
+    key: 'cloudflare-ai',
+    name: 'Cloudflare AI',
+    aliases: ['Cloudflare', 'Cloudflare Workers AI', 'Workers AI', 'CF'],
+    protocol: 'chat_completions',
+    baseUrl: '',
+    keepName: true,
+    placeholder: 'https://api.cloudflare.com/client/v4/accounts/<账户ID>/ai/v1',
+    hint: 'Cloudflare Workers AI 托管模型：请将地址中的 <账户ID> 替换为你的 Cloudflare 账户 ID，API Key 填具备 Workers AI 权限的 Token',
+  },
+  {
+    key: 'cloudflare-gateway',
+    name: 'Cloudflare 网关',
+    aliases: ['Cloudflare', 'Cloudflare AI Gateway', 'AI Gateway', 'CF Gateway'],
+    protocol: 'chat_completions',
+    baseUrl: '',
+    keepName: true,
+    placeholder: 'https://gateway.ai.cloudflare.com/v1/<账户ID>/<网关名称>/compat',
+    hint: 'Cloudflare AI Gateway 统一兼容入口：请将地址中的 <账户ID> 与 <网关名称> 替换为实际值，模型名按「厂商/模型」填写',
+  },
+  {
+    key: 'vercel-ai',
+    name: 'Vercel AI',
+    aliases: ['Vercel', 'Vercel AI Gateway', 'ai-gateway.vercel.sh'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://ai-gateway.vercel.sh/v1',
+    hint: 'Vercel AI Gateway 统一端点，模型名按「厂商/模型」填写（如 anthropic/claude-sonnet-4）',
+  },
+  {
+    key: 'modelscope-api',
+    name: '魔搭 API',
+    aliases: ['ModelScope', '魔搭', '魔搭社区', 'API-Inference', 'api-inference.modelscope.cn'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://api-inference.modelscope.cn/v1',
+    hint: '魔搭社区 API-Inference 推理端点，填魔搭 Access Token 即可；模型 ID 按完整路径填写（如 Qwen/Qwen3-235B-A22B）',
+  },
+  {
+    key: 'xfyun-spark',
+    name: '讯飞星火',
+    aliases: ['Spark', 'Spark API', 'iFlytek', '科大讯飞', '星火', 'spark-api-open.xf-yun.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://spark-api-open.xf-yun.com/v1',
+    hint: '科大讯飞星火 OpenAI 兼容端点，填写星火控制台生成的 APIPassword（格式通常为 Key:Secret）',
+  },
+  {
+    key: 'huawei-maas',
+    name: '华为云 MaaS',
+    aliases: ['Huawei', 'Huawei Cloud', '华为云', 'ModelArts', 'ModelArts Studio', 'MaaS', 'api.modelarts-maas.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://api.modelarts-maas.com/openai/v1',
+    hint: '华为云 ModelArts Studio MaaS 通用端点（跨区域或 Token Plan 套餐请按控制台实际地址修改）',
+  },
+  {
+    key: 'gitee-ai',
+    name: '模力方舟',
+    aliases: ['Gitee AI', 'Gitee', 'MoArk', '魔力方舟', 'ai.gitee.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://ai.gitee.com/v1',
+    hint: '模力方舟（Gitee AI）Serverless API 端点，填写模力方舟访问令牌即可使用',
+  },
+  {
+    key: 'infini-ai',
+    name: '无问芯穹',
+    aliases: ['Infini-AI', 'Infinigence', 'GenStudio', '无问芯穹', 'cloud.infini-ai.com'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://cloud.infini-ai.com/maas/v1',
+    hint: '无问芯穹 GenStudio 大模型服务端点，填写控制台创建的 API Key 即可使用',
+  },
+  {
+    key: '302ai',
+    name: '302.AI',
+    aliases: ['302', '302ai', '302.ai', 'api.302.ai'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://api.302.ai/v1',
+    hint: '302.AI 多模型聚合端点，填写 302.AI 控制台生成的 API Key 即可使用',
+  },
+  {
+    key: 'zenmux',
+    name: 'ZenMux',
+    aliases: ['ZenMux', 'zenmux.ai'],
+    protocol: 'chat_completions',
+    baseUrl: 'https://zenmux.ai/api/v1',
+    hint: 'ZenMux 多模型聚合端点（默认 OpenAI 协议；Anthropic 协议地址为 https://zenmux.ai/api/anthropic）',
   },
 ]

@@ -7,7 +7,7 @@ import { t } from '../i18n'
 import { bridge, errorMessage, type ReplayRow, type RouteGroup, type RoutingWorkspace } from './routing-types'
 import { traceProvider } from './routing-trace-model'
 import { execScopeLabel } from './routing-exec-model'
-import { RouteIcon, stickyLabel, strategyLabel, timeText } from './routing-ui'
+import { RouteIcon, busyPolicyLabel, stickyLabel, strategyLabel, timeText } from './routing-ui'
 import { prioritySummaryText } from './routing-priority-dialog'
 
 type CurrentConfig = { workspace: RoutingWorkspace; group?: RouteGroup; missing: boolean }
@@ -62,6 +62,8 @@ function RoutingSnapshotDialog({ row, onClose, onConfig }: { row: ReplayRow; onC
       after: currentText(stickyLabel(current?.group?.sticky || current?.workspace.settings.routingSticky)) },
     { label: t('生效优先级'), before: snapshot?.priority || row.route?.priority ? prioritySummaryText(snapshot?.priority || row.route?.priority, snapshot?.sticky || row.route?.sticky) : t('未记录'),
       after: currentText(prioritySummaryText(current?.group?.priority || current?.workspace.settings.routingPriority, current?.group?.sticky || current?.workspace.settings.routingSticky)) },
+    { label: t('主力满载'), before: snapshot?.busyPolicy || row.route?.busyPolicy ? busyPolicyLabel(snapshot?.busyPolicy || row.route?.busyPolicy) : t('未记录'),
+      after: currentText(busyPolicyLabel(current?.group?.busyPolicy || current?.workspace.settings.routingBusyPolicy)) },
     { label: t('提供商范围'), before: providerScope(snapshot?.providerScope), after: currentText(current?.group ? t('指定提供商') : providerScope(current?.workspace.profile.providerScope)) },
   ]
   const session = row.route?.sessionId || row.route?.stickyId
@@ -107,6 +109,7 @@ export function RoutingExecSnapshot({ row, onConfig }: { row: ReplayRow; onConfi
   const strategy = snapshot?.strategy || row.route?.strategy
   const sticky = snapshot?.sticky || row.route?.sticky
   const priority = snapshot?.priority || row.route?.priority
+  const busyPolicy = snapshot?.busyPolicy || row.route?.busyPolicy
   return <section className='routing-exec-section'>
     <div className='routing-exec-section-head'><h3>{t('当时配置')}</h3><Button variant='link' size='xs' onClick={() => setOpen(true)}>{t('查看配置详情')}</Button></div>
     <dl className='routing-exec-definitions'>
@@ -114,6 +117,7 @@ export function RoutingExecSnapshot({ row, onConfig }: { row: ReplayRow; onConfi
       <div><dt>{t('选路方式')}</dt><dd>{routeStrategy(strategy, Boolean(snapshot?.groupId))}</dd></div>
       <div><dt>{t('会话粘滞')}</dt><dd>{sticky ? stickyLabel(sticky) : t('未记录')}</dd></div>
       {priority ? <div><dt>{t('生效优先级')}</dt><dd>{prioritySummaryText(priority, sticky)}</dd></div> : null}
+      {busyPolicy ? <div><dt>{t('主力满载')}</dt><dd>{busyPolicyLabel(busyPolicy)}</dd></div> : null}
       {row.route?.parallel?.enabled ? <div><dt>{t('并发请求')}</dt><dd>{t('{n} 路 · 补位 {m}', { n: row.route.parallel.concurrency ?? 2, m: row.route.parallel.refillAttempts ?? 0 })}</dd></div> : null}
       {row.route?.localQueueWaitMs || row.route?.localQueueOutcome ? (
         <div>
@@ -126,17 +130,21 @@ export function RoutingExecSnapshot({ row, onConfig }: { row: ReplayRow; onConfi
                 : '',
               row.route.localQueueOutcome === 'timeout'
                 ? t('等待超时')
-                : row.route.localQueueOutcome === 'queue_full'
-                  ? t('队列已满')
-                  : row.route.localQueueOutcome === 'queue_disabled'
-                    ? t('已关闭排队')
-                    : row.route.localQueueOutcome === 'cancelled'
-                      ? t('手动终止')
-                      : row.route.localQueueOutcome === 'disconnected'
-                        ? t('客户端断开')
-                        : row.route.localQueueOutcome === 'shutdown'
-                          ? t('网关停机')
-                          : '',
+                : row.route.localQueueOutcome === 'overflow_timeout'
+                  ? t('主力超时溢流')
+                  : row.route.localQueueOutcome === 'overflow_queue_full'
+                    ? t('主力队满溢流')
+                    : row.route.localQueueOutcome === 'queue_full'
+                      ? t('队列已满')
+                      : row.route.localQueueOutcome === 'queue_disabled'
+                        ? t('已关闭排队')
+                        : row.route.localQueueOutcome === 'cancelled'
+                          ? t('手动终止')
+                          : row.route.localQueueOutcome === 'disconnected'
+                            ? t('客户端断开')
+                            : row.route.localQueueOutcome === 'shutdown'
+                              ? t('网关停机')
+                              : '',
             ].filter(Boolean).join(' · ')}
           </dd>
         </div>

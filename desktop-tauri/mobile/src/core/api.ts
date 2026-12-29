@@ -962,12 +962,14 @@ export type RouteSettings = {
   routingStrategy?: string
   routingSticky?: string
   routingPriority?: string
+  routingBusyPolicy?: string
   routingFailoverBackoff?: boolean
   routingSink?: boolean
   routingBreakerEnabled?: boolean
   routingBreakerThreshold?: number
   routingBreakerTimeoutSeconds?: number
   routingBreakerSuccessThreshold?: number
+  providerPrefixedModels?: boolean
 }
 
 export type RouteQueueEntry = {
@@ -985,6 +987,7 @@ export type RouteQueuePayload = {
   strategy?: string
   sticky?: string
   priority?: string
+  busyPolicy?: string
   model?: string | null
   lastRequestModel?: string | null
   pickedId?: string

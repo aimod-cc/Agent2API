@@ -7,21 +7,26 @@ use serde_json::{json, Map, Value};
 
 use super::{
     adapter::{ChatRequestPlan, ProviderAdapter},
-    chatgpt_subscription, claude_subscription, codex_subscription, ProviderKind,
+    chatgpt_subscription, claude_subscription, codex_subscription, copilot_subscription,
+    ProviderKind,
 };
 use crate::server::core::{account_store::AccountStore, protocol::native::WireProtocol};
 use crate::server::errors::GatewayError;
 
-pub const KINDS: [ProviderKind; 3] = [
+pub const KINDS: [ProviderKind; 4] = [
     ProviderKind::ClaudeSubscription,
     ProviderKind::ChatgptSubscription,
     ProviderKind::CodexSubscription,
+    ProviderKind::CopilotSubscription,
 ];
 
 pub fn contains(provider: &str) -> bool {
     matches!(
         provider,
-        claude_subscription::ID | chatgpt_subscription::ID | codex_subscription::ID
+        claude_subscription::ID
+            | chatgpt_subscription::ID
+            | codex_subscription::ID
+            | copilot_subscription::ID
     )
 }
 
@@ -32,6 +37,7 @@ pub fn adapter(provider: &str) -> Option<Arc<dyn ProviderAdapter>> {
             Some(Arc::new(chatgpt_subscription::ChatgptSubscriptionAdapter))
         }
         codex_subscription::ID => Some(Arc::new(codex_subscription::CodexSubscription)),
+        copilot_subscription::ID => Some(Arc::new(copilot_subscription::CopilotSubscription)),
         _ => None,
     }
 }
@@ -61,6 +67,8 @@ pub fn build_native_request(
 pub fn login_timeout_ms(provider: &str) -> u64 {
     if provider == codex_subscription::ID {
         codex_subscription::LOGIN_TTL_MS
+    } else if provider == copilot_subscription::ID {
+        copilot_subscription::LOGIN_TTL_MS
     } else {
         crate::server::core::login::LOGIN_TIMEOUT_MS
     }

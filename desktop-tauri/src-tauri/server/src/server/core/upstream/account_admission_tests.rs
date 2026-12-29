@@ -728,3 +728,416 @@ fn stale_sweep_exempts_active_long_queued_request() {
         },
     );
 }
+
+const TEST_PRIMARY_PROVIDER: &str = "custom-primary-test";
+const TEST_BACKUP_PROVIDER: &str = "custom-backup-test";
+
+fn add_conc_account_for(
+    service: &UpstreamService,
+    provider: &str,
+    uid: &str,
+    max_concurrent: u64,
+) -> String {
+    let created = service
+        .store
+        .add_custom_account(provider, &json!({ "noAuth": true }), Some(uid))
+        .expect("测试账号创建失败");
+    let id = created.account["id"].as_str().expect("账号应带 id").to_string();
+    service
+        .store
+        .update_account(&id, &json!({ "maxConcurrent": max_concurrent }))
+        .expect("更新并发上限失败");
+    id
+}
+
+#[test]
+fn queue_primary_waits_for_primary_before_switching_to_backup() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::queue_primary_waits_for_primary_before_switching_to_backup"
+        ),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let (_guard, service) =
+                    test_service_with_window("queue-primary-wait", Duration::from_secs(30));
+                assert!(crate::server::config::set_queue(crate::server::config::QueuePatch {
+                    account_wait_seconds: Some(5),
+                    account_max_requests: Some(8),
+                    ..Default::default()
+                }));
+                assert!(crate::server::config::set_routing(crate::server::config::RoutingPatch {
+                    strategy: Some(crate::server::config::RouteStrategy::Order),
+                    sticky: Some(crate::server::config::StickyMode::Off),
+                    busy_policy: Some(crate::server::config::RoutingBusyPolicy::QueuePrimary),
+                    ..Default::default()
+                }));
+                let primary = add_conc_account_for(&service, TEST_PRIMARY_PROVIDER, "pri-1", 1);
+                let _backup = add_conc_account_for(&service, TEST_BACKUP_PROVIDER, "bak-1", 1);
+                let providers = [TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER];
+                let routing_ctx = RequestRouting::capture_request(
+                    "test-model",
+                    &service.store,
+                    &json!({}),
+                    None,
+                    true,
+                )
+                .expect("构造路由上下文失败");
+
+                let mut conn1 = ConnectionGuard::new(service.connections());
+                let tel1 = Arc::new(RequestTelemetry::with_id());
+                let keys = rotate::CooldownKeys::new("test-model");
+                let t1 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn1, &tel1,
+                )
+                .await
+                .expect("R1 应占住主力");
+                assert_eq!(t1.account_id.as_deref(), Some(primary.as_str()));
+
+                let svc2 = service.clone();
+                let ctx2 = routing_ctx.clone();
+                let h2 = tokio::spawn(async move {
+                    let mut conn = ConnectionGuard::new(svc2.connections());
+                    let tel = Arc::new(RequestTelemetry::with_id());
+                    let keys = rotate::CooldownKeys::new("test-model");
+                    select(
+                        &svc2,
+                        &[TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER],
+                        &keys,
+                        &[],
+                        None,
+                        "",
+                        &ctx2,
+                        None,
+                        &mut conn,
+                        &tel,
+                    )
+                    .await
+                });
+                wait_for_queue_len(&service, 1).await;
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                drop(conn1);
+
+                let t2 = h2.await.expect("R2 任务结束").expect("R2 应等待后落主力");
+                assert_eq!(t2.account_id.as_deref(), Some(primary.as_str()));
+                let decision = t2.decision.expect("应带决策快照");
+                assert_eq!(decision["localQueueOutcome"], "admitted");
+                assert!(decision["localQueueWaitMs"].as_u64().unwrap_or(0) >= 50);
+            });
+        },
+    );
+}
+
+#[test]
+fn queue_primary_overflows_to_backup_on_timeout() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::queue_primary_overflows_to_backup_on_timeout"
+        ),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let (_guard, service) =
+                    test_service_with_window("queue-primary-timeout", Duration::from_secs(30));
+                assert!(crate::server::config::set_queue(crate::server::config::QueuePatch {
+                    account_wait_seconds: Some(1),
+                    account_max_requests: Some(8),
+                    ..Default::default()
+                }));
+                assert!(crate::server::config::set_routing(crate::server::config::RoutingPatch {
+                    strategy: Some(crate::server::config::RouteStrategy::Order),
+                    sticky: Some(crate::server::config::StickyMode::Off),
+                    busy_policy: Some(crate::server::config::RoutingBusyPolicy::QueuePrimary),
+                    ..Default::default()
+                }));
+                let primary = add_conc_account_for(&service, TEST_PRIMARY_PROVIDER, "pri-to", 1);
+                let backup = add_conc_account_for(&service, TEST_BACKUP_PROVIDER, "bak-to", 1);
+                let providers = [TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER];
+                let routing_ctx = RequestRouting::capture_request(
+                    "test-model",
+                    &service.store,
+                    &json!({}),
+                    None,
+                    true,
+                )
+                .expect("构造路由上下文失败");
+
+                let mut conn1 = ConnectionGuard::new(service.connections());
+                let tel1 = Arc::new(RequestTelemetry::with_id());
+                let keys = rotate::CooldownKeys::new("test-model");
+                let t1 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn1, &tel1,
+                )
+                .await
+                .expect("R1 应占住主力");
+                assert_eq!(t1.account_id.as_deref(), Some(primary.as_str()));
+
+                let mut conn2 = ConnectionGuard::new(service.connections());
+                let tel2 = Arc::new(RequestTelemetry::with_id());
+                let t2 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn2, &tel2,
+                )
+                .await
+                .expect("R2 超时后应溢流至备用");
+                assert_eq!(t2.account_id.as_deref(), Some(backup.as_str()));
+                let decision = t2.decision.expect("应带决策快照");
+                assert_eq!(decision["localQueueOutcome"], "overflow_timeout");
+                assert!(decision["localQueueWaitMs"].as_u64().unwrap_or(0) > 0);
+                let notice = tel2.take_pending_queue_notice().unwrap_or_default();
+                assert!(notice.contains("主力排队超时"), "尝试提示应记录溢流原因，实际：{notice}");
+                assert_eq!(service.account_queue().len(), 0);
+            });
+        },
+    );
+}
+
+#[test]
+fn queue_primary_overflows_to_backup_when_queue_full() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::queue_primary_overflows_to_backup_when_queue_full"
+        ),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let (_guard, service) =
+                    test_service_with_window("queue-primary-full", Duration::from_secs(30));
+                assert!(crate::server::config::set_queue(crate::server::config::QueuePatch {
+                    account_wait_seconds: Some(10),
+                    account_max_requests: Some(1),
+                    ..Default::default()
+                }));
+                assert!(crate::server::config::set_routing(crate::server::config::RoutingPatch {
+                    strategy: Some(crate::server::config::RouteStrategy::Order),
+                    sticky: Some(crate::server::config::StickyMode::Off),
+                    busy_policy: Some(crate::server::config::RoutingBusyPolicy::QueuePrimary),
+                    ..Default::default()
+                }));
+                let primary = add_conc_account_for(&service, TEST_PRIMARY_PROVIDER, "pri-full", 1);
+                let backup = add_conc_account_for(&service, TEST_BACKUP_PROVIDER, "bak-full", 1);
+                let providers = [TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER];
+                let routing_ctx = RequestRouting::capture_request(
+                    "test-model",
+                    &service.store,
+                    &json!({}),
+                    None,
+                    true,
+                )
+                .expect("构造路由上下文失败");
+
+                let mut conn1 = ConnectionGuard::new(service.connections());
+                let tel1 = Arc::new(RequestTelemetry::with_id());
+                let keys = rotate::CooldownKeys::new("test-model");
+                let t1 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn1, &tel1,
+                )
+                .await
+                .expect("R1 应占住主力");
+                assert_eq!(t1.account_id.as_deref(), Some(primary.as_str()));
+
+                let svc2 = service.clone();
+                let ctx2 = routing_ctx.clone();
+                let h2 = tokio::spawn(async move {
+                    let mut conn = ConnectionGuard::new(svc2.connections());
+                    let tel = Arc::new(RequestTelemetry::with_id());
+                    let keys = rotate::CooldownKeys::new("test-model");
+                    select(
+                        &svc2,
+                        &[TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER],
+                        &keys,
+                        &[],
+                        None,
+                        "",
+                        &ctx2,
+                        None,
+                        &mut conn,
+                        &tel,
+                    )
+                    .await
+                });
+                wait_for_queue_len(&service, 1).await;
+
+                let started = std::time::Instant::now();
+                let mut conn3 = ConnectionGuard::new(service.connections());
+                let tel3 = Arc::new(RequestTelemetry::with_id());
+                let t3 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn3, &tel3,
+                )
+                .await
+                .expect("队满时 R3 应立即溢流至备用");
+                assert_eq!(t3.account_id.as_deref(), Some(backup.as_str()));
+                assert!(started.elapsed() < Duration::from_millis(500));
+                let decision3 = t3.decision.expect("应带决策快照");
+                assert_eq!(decision3["localQueueOutcome"], "overflow_queue_full");
+                let notice3 = tel3.take_pending_queue_notice().unwrap_or_default();
+                assert!(notice3.contains("主力排队已满"), "尝试提示应记录队满溢流，实际：{notice3}");
+
+                drop(conn1);
+                let t2 = h2.await.expect("R2 任务结束").expect("R2 应继续排队并落主力");
+                assert_eq!(t2.account_id.as_deref(), Some(primary.as_str()));
+            });
+        },
+    );
+}
+
+#[test]
+fn queue_primary_uses_same_family_idle_and_skips_cooling_primary() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::queue_primary_uses_same_family_idle_and_skips_cooling_primary"
+        ),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let (_guard, service) =
+                    test_service_with_window("queue-primary-family", Duration::from_secs(30));
+                assert!(crate::server::config::set_queue(crate::server::config::QueuePatch {
+                    account_wait_seconds: Some(10),
+                    account_max_requests: Some(8),
+                    ..Default::default()
+                }));
+                assert!(crate::server::config::set_routing(crate::server::config::RoutingPatch {
+                    strategy: Some(crate::server::config::RouteStrategy::Order),
+                    sticky: Some(crate::server::config::StickyMode::Off),
+                    busy_policy: Some(crate::server::config::RoutingBusyPolicy::QueuePrimary),
+                    ..Default::default()
+                }));
+                let pri_1 = add_conc_account_for(&service, TEST_PRIMARY_PROVIDER, "pri-f1", 1);
+                let pri_2 = add_conc_account_for(&service, TEST_PRIMARY_PROVIDER, "pri-f2", 1);
+                let backup = add_conc_account_for(&service, TEST_BACKUP_PROVIDER, "bak-f1", 1);
+                let providers = [TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER];
+                let routing_ctx = RequestRouting::capture_request(
+                    "test-model",
+                    &service.store,
+                    &json!({}),
+                    None,
+                    true,
+                )
+                .expect("构造路由上下文失败");
+                let keys = rotate::CooldownKeys::new("test-model");
+
+                // 同主力家族一忙一闲时，立即走同主力空闲账号，不排队也不切备用
+                let mut conn1 = ConnectionGuard::new(service.connections());
+                let tel1 = Arc::new(RequestTelemetry::with_id());
+                let t1 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn1, &tel1,
+                )
+                .await
+                .expect("R1 应落主力 1");
+                assert_eq!(t1.account_id.as_deref(), Some(pri_1.as_str()));
+
+                let started = std::time::Instant::now();
+                let mut conn2 = ConnectionGuard::new(service.connections());
+                let tel2 = Arc::new(RequestTelemetry::with_id());
+                let t2 = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn2, &tel2,
+                )
+                .await
+                .expect("R2 应立即落同主力空闲号 2");
+                assert_eq!(t2.account_id.as_deref(), Some(pri_2.as_str()));
+                assert!(started.elapsed() < Duration::from_millis(500));
+
+                // 主力 1 冷却、主力 2 冷却时，无健康未降级的主力空闲或排队资格，应直接切备用
+                let reset_at = crate::server::logging::now_ms() + 60_000;
+                service
+                    .store
+                    .mark_rate_limited(&pri_1, "test-model", 429, None, Some(reset_at as f64), "test cooldown")
+                    .expect("写入主力 1 冷却失败");
+                drop(conn1);
+                let mut conn_cool = ConnectionGuard::new(service.connections());
+                let tel_cool = Arc::new(RequestTelemetry::with_id());
+                service
+                    .store
+                    .mark_rate_limited(&pri_2, "test-model", 429, None, Some(reset_at as f64), "test cooldown")
+                    .expect("写入主力 2 冷却失败");
+                drop(conn2);
+                let started_cool = std::time::Instant::now();
+                let t_cool = select(
+                    &service, &providers, &keys, &[], None, "", &routing_ctx, None, &mut conn_cool, &tel_cool,
+                )
+                .await
+                .expect("主力全部冷却时应立即切备用");
+                assert_eq!(t_cool.account_id.as_deref(), Some(backup.as_str()));
+                assert!(started_cool.elapsed() < Duration::from_millis(500));
+            });
+        },
+    );
+}
+
+#[test]
+fn queue_primary_ignored_in_rotate_strategy_and_default_switch_unchanged() {
+    crate::test_support::isolated(
+        concat!(
+            module_path!(),
+            "::queue_primary_ignored_in_rotate_strategy_and_default_switch_unchanged"
+        ),
+        || {
+            crate::test_support::runtime().block_on(async {
+                let (_guard, service) =
+                    test_service_with_window("queue-primary-switch-rotate", Duration::from_secs(30));
+                assert!(crate::server::config::set_queue(crate::server::config::QueuePatch {
+                    account_wait_seconds: Some(10),
+                    account_max_requests: Some(8),
+                    ..Default::default()
+                }));
+                let primary = add_conc_account_for(&service, TEST_PRIMARY_PROVIDER, "pri-sr", 1);
+                let backup = add_conc_account_for(&service, TEST_BACKUP_PROVIDER, "bak-sr", 1);
+                let providers = [TEST_PRIMARY_PROVIDER, TEST_BACKUP_PROVIDER];
+                let keys = rotate::CooldownKeys::new("test-model");
+
+                // 1. 默认 Switch 模式下，主力满备用空立即切备用
+                assert!(crate::server::config::set_routing(crate::server::config::RoutingPatch {
+                    strategy: Some(crate::server::config::RouteStrategy::Order),
+                    sticky: Some(crate::server::config::StickyMode::Off),
+                    busy_policy: Some(crate::server::config::RoutingBusyPolicy::Switch),
+                    ..Default::default()
+                }));
+                let ctx_switch = RequestRouting::capture_request(
+                    "test-model", &service.store, &json!({}), None, true,
+                )
+                .expect("构造路由上下文失败");
+                let mut conn1 = ConnectionGuard::new(service.connections());
+                let tel1 = Arc::new(RequestTelemetry::with_id());
+                let t1 = select(
+                    &service, &providers, &keys, &[], None, "", &ctx_switch, None, &mut conn1, &tel1,
+                )
+                .await
+                .expect("R1 占住主力");
+                assert_eq!(t1.account_id.as_deref(), Some(primary.as_str()));
+                let started = std::time::Instant::now();
+                let mut conn2 = ConnectionGuard::new(service.connections());
+                let tel2 = Arc::new(RequestTelemetry::with_id());
+                let t2 = select(
+                    &service, &providers, &keys, &[], None, "", &ctx_switch, None, &mut conn2, &tel2,
+                )
+                .await
+                .expect("默认 Switch 应立即切备用");
+                assert_eq!(t2.account_id.as_deref(), Some(backup.as_str()));
+                assert!(started.elapsed() < Duration::from_millis(500));
+                drop(conn2);
+
+                // 2. Rotate 负载均衡模式下，即使设为 QueuePrimary 也立即切空闲备用
+                assert!(crate::server::config::set_routing(crate::server::config::RoutingPatch {
+                    strategy: Some(crate::server::config::RouteStrategy::Rotate),
+                    sticky: Some(crate::server::config::StickyMode::Off),
+                    busy_policy: Some(crate::server::config::RoutingBusyPolicy::QueuePrimary),
+                    ..Default::default()
+                }));
+                let ctx_rotate = RequestRouting::capture_request(
+                    "test-model", &service.store, &json!({}), None, true,
+                )
+                .expect("构造路由上下文失败");
+                let started_rot = std::time::Instant::now();
+                let mut conn3 = ConnectionGuard::new(service.connections());
+                let tel3 = Arc::new(RequestTelemetry::with_id());
+                let t3 = select(
+                    &service, &providers, &keys, &[], None, "", &ctx_rotate, None, &mut conn3, &tel3,
+                )
+                .await
+                .expect("Rotate 模式下应立即切空闲备用");
+                assert_eq!(t3.account_id.as_deref(), Some(backup.as_str()));
+                assert!(started_rot.elapsed() < Duration::from_millis(500));
+            });
+        },
+    );
+}

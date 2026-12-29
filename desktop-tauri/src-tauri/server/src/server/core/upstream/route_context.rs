@@ -144,7 +144,7 @@ impl RequestRouting {
             return self.group_projection.accounts.iter().filter_map(|candidate| {
                 let mut current = accounts.iter().find(|account| routing::account_id(account) == routing::account_id(candidate)
                     && routing::provider_of(account) == routing::provider_of(candidate))?.clone();
-                for key in ["routingCandidateId", "routingMemberId", "routingModel", "routingPriority"] { current[key] = candidate[key].clone(); }
+                for key in ["routingCandidateId", "routingMemberId", "routingModel", "routingMemberModel", "routingReasoning", "routingServiceTier", "routingPriority"] { current[key] = candidate[key].clone(); }
                 Some(current)
             }).collect();
         }
@@ -234,6 +234,7 @@ impl RequestRouting {
         json!({ "capturedAt": self.captured_at, "scope": self.scope,
             "strategy": self.settings.strategy.as_str(), "sticky": self.settings.sticky.as_str(),
             "priority": self.settings.priority.as_str(),
+            "busyPolicy": self.settings.busy_policy.as_str(),
             "providerScope": self.profile.as_ref().map(|profile| profile.scope()).unwrap_or(config::RoutingProviderScope::All),
             "providerCount": self.profile.as_ref().map(|profile| profile.providers.len()),
             "accountCount": if self.group.is_some() { self.group_projection.accounts.len() } else { self.positions.len() },

@@ -75,3 +75,6 @@ export function stickyLabel(sticky?: string): string {
   return sticky === 'session' ? t('会话内') : sticky === 'off' ? t('已停用')
     : sticky === 'turn' ? t('每轮') : t('自动')
 }
+export function busyPolicyLabel(policy?: string): string {
+  return policy === 'queue_primary' ? t('优先主力排队') : t('立即切换空闲')
+}

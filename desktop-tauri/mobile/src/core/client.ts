@@ -170,6 +170,7 @@ export type RequestInitLite = {
   body?: unknown
   quiet?: boolean
   noAuthReplay?: boolean
+  suppressNetworkError?: boolean
   signal?: AbortSignal
   apiKey?: string
 }
@@ -225,7 +226,7 @@ async function requestApi<T>(
       throw error
     }
     const netMsg = `无法连接网关：${error instanceof Error ? error.message : String(error)}`
-    markNetworkFailure(netMsg, identity)
+    if (!init.suppressNetworkError) markNetworkFailure(netMsg, identity)
     throw new ApiError(netMsg, 0)
   }
 
@@ -233,7 +234,7 @@ async function requestApi<T>(
   requireCurrentServer(identity)
   if (isGatewayProxyError(response.status, text)) {
     const proxyMsg = `网关服务暂不可用（HTTP ${response.status}）`
-    markNetworkFailure(proxyMsg, identity)
+    if (!init.suppressNetworkError) markNetworkFailure(proxyMsg, identity)
     throw new ApiError(proxyMsg, response.status)
   }
   let payload: unknown = null

@@ -28,7 +28,7 @@ pub(super) async fn forward(
     quirks: &ProviderQuirks,
     body: &Value,
     route_model: Option<&str>,
-    inherit_default_reasoning: bool,
+    route_binding: Option<&custom_providers::ResolvedBinding>,
     client_headers: &HeaderMap,
     proxy: Option<ResolvedProxy>,
     system_proxy_when_unset: bool,
@@ -38,15 +38,21 @@ pub(super) async fn forward(
     connections: &mut ConnectionGuard,
 ) -> Result<ForwardOutcome, GatewayError> {
     let requested = body.get("model").and_then(Value::as_str).unwrap_or("");
-    let (wire_model, reasoning) = if route_model.is_some() {
-        if inherit_default_reasoning {
-            custom_providers::direct_wire_model_for(provider_id, requested)
-        } else {
-            (requested.to_string(), None)
+    let binding = if route_model.is_some() {
+        match route_binding {
+            Some(binding) => binding.clone(),
+            None => custom_providers::ResolvedBinding {
+                model: requested.to_string(),
+                reasoning: None,
+                service_tier: None,
+            },
         }
     } else {
-        custom_providers::wire_model_for(provider_id, requested)
+        custom_providers::wire_binding_for(provider_id, requested)
     };
+    let wire_model = binding.model;
+    let reasoning = binding.reasoning;
+    let binding_service_tier = binding.service_tier;
     let mut outbound = body.clone();
     if !wire_model.is_empty() {
         outbound["model"] = wire_model.clone().into();
@@ -100,7 +106,17 @@ pub(super) async fn forward(
             }
         }
     }
+    let injected_service_tier = if protocol == WireProtocol::Responses {
+        super::inject_responses_service_tier(&mut outbound, binding_service_tier.as_deref())
+    } else {
+        None
+    };
     quirks.apply_extra_body(&mut outbound);
+    if protocol == WireProtocol::Responses {
+        let decision =
+            super::build_responses_service_tier_decision(body, &outbound, injected_service_tier);
+        telemetry.record_service_tier_decision(&decision);
+    }
     let url = match protocol {
         WireProtocol::Gemini => gemini::endpoint_url(base_url, &wire_model, stream, &quirks.url_suffix),
         _ => {

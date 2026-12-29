@@ -12,7 +12,7 @@ const BUILTIN_PROVIDER_LABELS: Record<string, string> = {
   'gemini-subscription': 'Gemini CLI',
   github: 'GitHub Copilot',
   copilot: 'GitHub Copilot',
-  'copilot-subscription': 'GitHub Copilot',
+  'copilot-subscription': 'Copilot 订阅',
   deepseek: 'DeepSeek',
   kimi: 'Kimi',
   moonshot: 'Kimi',

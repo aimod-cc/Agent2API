@@ -115,11 +115,15 @@ export function getTabMeta(id: TabId): TabMeta {
 }
 
 export function NavigationDock() {
-  const { tab, navTabs, packaged, mobileUpdate } = useStore()
+  const { tab, navTabs, packaged, mobileUpdate, gatewayUpdate, pluginUpdateCount } = useStore()
   const items = navTabs.map(id => getTabMeta(id))
   const activeIdx = items.findIndex(item => item.id === tab)
   if (activeIdx < 0) return null
-  const showSettingsDot = packaged && mobileUpdate?.hasUpdate === true
+  const showSettingsDot =
+    (packaged && mobileUpdate?.hasUpdate === true)
+    || gatewayUpdate?.hasUpdate === true
+    || gatewayUpdate?.pendingRestart === true
+    || pluginUpdateCount > 0
 
   return (
     <div className='fc-dock-wrap'>

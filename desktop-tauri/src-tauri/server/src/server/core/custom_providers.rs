@@ -103,7 +103,7 @@ mod presets;
 /// 前置步骤（先有提供商，账号的外键才不悬空）。除此之外它不该被任何人触碰：
 /// 定义的手工增删改走 `create` / `update` / `remove`，不走导入。
 pub(crate) mod transfer;
-pub use bindings::{enrich_model, public_models, resolve as resolve_binding};
+pub use bindings::{enrich_model, public_models, resolve as resolve_binding, ResolvedBinding};
 
 use std::time::Duration;
 
@@ -867,6 +867,15 @@ fn model_entries_of(value: Option<&Value>) -> Vec<Value> {
                 map.insert("imagesEditStyle".to_string(), Value::String(edit_style.to_string()));
             }
         }
+        if let Some(service_tier) = object
+            .get("serviceTier")
+            .and_then(Value::as_str)
+            .and_then(normalize_custom_service_tier_str)
+        {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("serviceTier".to_string(), Value::String(service_tier.to_string()));
+            }
+        }
         // 能力位覆盖（可选的稀疏表，键名与归一规则见 `core::capability`：
         // 内置家的同一层覆盖在 `modelRules.capabilities`，两处共用该模块的判定）。
         // **空表不落键**：老记录（没有这个键的）读回再写时一个字节都不多，
@@ -909,7 +918,7 @@ fn mapping_entries_of(value: Option<&Value>) -> Vec<Value> {
             .is_some_and(|id| id.eq_ignore_ascii_case(&alias))
             && mapping.get("target").and_then(Value::as_str).is_some_and(|id| id.eq_ignore_ascii_case(&target)))
         { continue; }
-        entries.push(json!({
+        let mut entry = json!({
             "alias": alias,
             "target": target,
             "enabled": object.get("enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -917,7 +926,17 @@ fn mapping_entries_of(value: Option<&Value>) -> Vec<Value> {
                 object.get("reasoning").and_then(Value::as_str).map(str::trim).unwrap_or(""),
                 MAX_REASONING_CHARS,
             ),
-        }));
+        });
+        if let Some(service_tier) = object
+            .get("serviceTier")
+            .and_then(Value::as_str)
+            .and_then(normalize_custom_service_tier_str)
+        {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("serviceTier".to_string(), Value::String(service_tier.to_string()));
+            }
+        }
+        entries.push(entry);
     }
     entries
 }
@@ -1536,22 +1555,41 @@ pub fn carriers_of_model(name: &str) -> Vec<String> {
 /// `off`/`none`（本网关不向任何上游发「关闭思考」字段，判据
 /// `model_rules::reasoning_is_off`）。名字与等级**同源同次解析** —— 拆成两次
 /// 调用就会出现「A 条映射改了名、B 条映射的等级被注入」的串味。
-pub fn wire_model_for(provider_id: &str, requested_name: &str) -> (String, Option<String>) {
+pub fn wire_binding_for(provider_id: &str, requested_name: &str) -> ResolvedBinding {
     let stripped = crate::server::core::providers::catalog::split_provider_prefixed_model(requested_name)
         .filter(|(target_provider, _)| target_provider.eq_ignore_ascii_case(provider_id))
         .map(|(_, inner)| inner);
     let requested = stripped.as_deref().unwrap_or(requested_name).trim();
-    get(provider_id).and_then(|provider| bindings::resolve(&provider, requested))
-        .unwrap_or_else(|| (requested.to_string(), None))
+    get(provider_id)
+        .and_then(|provider| bindings::resolve_binding(&provider, requested))
+        .unwrap_or_else(|| ResolvedBinding {
+            model: requested.to_string(),
+            reasoning: None,
+            service_tier: None,
+        })
+}
+
+pub fn wire_model_for(provider_id: &str, requested_name: &str) -> (String, Option<String>) {
+    let binding = wire_binding_for(provider_id, requested_name);
+    (binding.model, binding.reasoning)
 }
 
 /// 路由分组已选定上游目标模型时的直接解析（不经别名重定向）：
-/// 保留模型清单中的精确大小写，并继承该默认模型在模型管理中绑定的思考等级。
-pub fn direct_wire_model_for(provider_id: &str, target_model: &str) -> (String, Option<String>) {
+/// 保留模型清单中的精确大小写，并继承该默认模型在模型管理中绑定的思考等级与速度档位。
+pub fn direct_wire_binding_for(provider_id: &str, target_model: &str) -> ResolvedBinding {
     let target = target_model.trim();
     get(provider_id)
-        .and_then(|provider| bindings::resolve_direct(&provider, target))
-        .unwrap_or_else(|| (target.to_string(), None))
+        .and_then(|provider| bindings::resolve_direct_binding(&provider, target))
+        .unwrap_or_else(|| ResolvedBinding {
+            model: target.to_string(),
+            reasoning: None,
+            service_tier: None,
+        })
+}
+
+pub fn direct_wire_model_for(provider_id: &str, target_model: &str) -> (String, Option<String>) {
+    let binding = direct_wire_binding_for(provider_id, target_model);
+    (binding.model, binding.reasoning)
 }
 
 /// **服务端代理拉取**上游的模型清单（`POST /api/custom-providers/fetch-models`）。
@@ -2017,6 +2055,7 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             ));
         }
         let reasoning = validate_reasoning(object.get("reasoning"))?;
+        let service_tier = validate_optional_service_tier(object.get("serviceTier"))?;
         let model_protocol = match object.get("protocol") {
             None | Some(Value::Null) => None,
             Some(Value::String(text)) if text.trim().is_empty() => None,
@@ -2046,6 +2085,11 @@ fn validate_model_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             "enabled": enabled,
             "reasoning": reasoning,
         });
+        if let Some(service_tier) = service_tier {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("serviceTier".to_string(), Value::String(service_tier));
+            }
+        }
         if let Some(protocol) = model_protocol {
             if let Some(map) = entry.as_object_mut() {
                 map.insert("protocol".to_string(), Value::String(protocol));
@@ -2098,6 +2142,7 @@ fn validate_mapping_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
             ));
         }
         let reasoning = validate_reasoning(object.get("reasoning"))?;
+        let service_tier = validate_optional_service_tier(object.get("serviceTier"))?;
         let enabled = match object.get("enabled") {
             None => true,
             Some(Value::Bool(enabled)) => *enabled,
@@ -2112,12 +2157,18 @@ fn validate_mapping_entries(raw: &[Value]) -> Result<Vec<Value>, String> {
         if duplicated {
             return Err(format!("映射「{alias} → {target}」已存在，请勿重复添加"));
         }
-        entries.push(json!({
+        let mut entry = json!({
             "alias": alias,
             "target": target,
             "enabled": enabled,
             "reasoning": reasoning,
-        }));
+        });
+        if let Some(service_tier) = service_tier {
+            if let Some(map) = entry.as_object_mut() {
+                map.insert("serviceTier".to_string(), Value::String(service_tier));
+            }
+        }
+        entries.push(entry);
     }
     Ok(entries)
 }
@@ -2148,6 +2199,29 @@ fn validate_capabilities(value: Option<&Value>, position: usize) -> Result<Optio
     }
     let normalized = capability::normalize_object(Some(value));
     Ok((!normalized.is_empty()).then_some(normalized))
+}
+
+/// 自定义模型/映射 `serviceTier` 归一化：仅放行 `priority`（兼容 `fast`）与 `ultrafast`。
+fn normalize_custom_service_tier_str(raw: &str) -> Option<&'static str> {
+    crate::server::core::service_tier::normalize(raw)
+        .filter(|tier| matches!(*tier, "priority" | "ultrafast"))
+}
+
+/// serviceTier 绑定校验：缺省/null/空串 → None（不注入）；仅接受 fast/priority/ultrafast。
+fn validate_optional_service_tier(value: Option<&Value>) -> Result<Option<String>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            normalize_custom_service_tier_str(trimmed)
+                .map(|tier| Some(tier.to_string()))
+                .ok_or_else(|| "serviceTier 只支持 fast、priority 或 ultrafast（留空表示不注入）".to_string())
+        }
+        Some(_) => Err("serviceTier 必须是字符串或 null".to_string()),
+    }
 }
 
 /// reasoning 绑定校验：缺省/空 → 空串（无绑定）；给了就必须是字符串且 ≤32 字符。
@@ -3028,5 +3102,50 @@ mod reasoning_compat_tests {
         assert!(validate_optional_images_edit_style(Some(&json!("xml"))).is_err());
         assert_eq!(validate_optional_images_edit_style(Some(&json!(""))).unwrap(), None);
         assert_eq!(validate_optional_images_edit_style(Some(&json!("JSON"))).unwrap(), Some("json".to_string()));
+    }
+
+    #[test]
+    fn service_tier_validation_normalization_and_round_trip() {
+        assert_eq!(validate_optional_service_tier(None).unwrap(), None);
+        assert_eq!(validate_optional_service_tier(Some(&Value::Null)).unwrap(), None);
+        assert_eq!(validate_optional_service_tier(Some(&json!("  "))).unwrap(), None);
+        assert_eq!(validate_optional_service_tier(Some(&json!("fast"))).unwrap(), Some("priority".to_string()));
+        assert_eq!(validate_optional_service_tier(Some(&json!("PRIORITY"))).unwrap(), Some("priority".to_string()));
+        assert_eq!(validate_optional_service_tier(Some(&json!("ultra-fast"))).unwrap(), Some("ultrafast".to_string()));
+        assert!(validate_optional_service_tier(Some(&json!("default"))).is_err());
+        assert!(validate_optional_service_tier(Some(&json!("flex"))).is_err());
+        assert!(validate_optional_service_tier(Some(&json!("turbo"))).is_err());
+        assert!(validate_optional_service_tier(Some(&json!(123))).is_err());
+
+        let models = validate_model_entries(&[
+            json!({ "id": "gpt-6", "enabled": true, "reasoning": "high", "serviceTier": "fast" }),
+            json!({ "id": "gpt-5.4", "enabled": true, "serviceTier": "" }),
+        ]).unwrap();
+        assert_eq!(models[0]["serviceTier"], json!("priority"));
+        assert!(models[1].get("serviceTier").is_none());
+
+        let mappings = validate_mapping_entries(&[
+            json!({ "alias": "gpt-6-ultra", "target": "gpt-6", "enabled": true, "serviceTier": "ultra_fast" }),
+            json!({ "alias": "gpt-6-plain", "target": "gpt-6", "enabled": true, "serviceTier": null }),
+        ]).unwrap();
+        assert_eq!(mappings[0]["serviceTier"], json!("ultrafast"));
+        assert!(mappings[1].get("serviceTier").is_none());
+
+        // 导入导出复用 item_of，确认合法档位完整保留、非法脏值被容错丢弃
+        let record = json!({
+            "id": "custom-tier01",
+            "protocol": "responses",
+            "models": [
+                { "id": "gpt-6", "enabled": true, "serviceTier": "fast" },
+                { "id": "gpt-bad", "enabled": true, "serviceTier": "bogus" }
+            ],
+            "mappings": [
+                { "alias": "gpt-6-ultra", "target": "gpt-6", "enabled": true, "serviceTier": "ultrafast" }
+            ]
+        });
+        let normalized = item_of(record.as_object().unwrap());
+        assert_eq!(normalized["models"][0]["serviceTier"], json!("priority"));
+        assert!(normalized["models"][1].get("serviceTier").is_none());
+        assert_eq!(normalized["mappings"][0]["serviceTier"], json!("ultrafast"));
     }
 }
