@@ -93,7 +93,7 @@ export function ScriptCatalogStatus({ catalog, request, refresh, disabled, t }: 
 
   return <div className='mb-3 space-y-2'>
     <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-[11.5px] text-muted-foreground'>
-      <p className='m-0 min-w-0 flex-1 leading-relaxed'>{t('官方与推荐来自 Magpie 官方名单；第三方来自 GitHub 的 magpie-plugin 标签，不代表官方推荐。')}</p>
+      <p className='m-0 min-w-0 flex-1 leading-relaxed'>{t('官方来自 Magpie 官方名单；社区来自 GitHub 的 magpie-plugin 标签，不代表官方推荐。')}</p>
       <div className='flex flex-wrap items-center gap-2.5'>
         <span className='inline-flex items-center gap-1.5' role='status'>
           {refreshing ? <><Spinner className='size-3' />{catalog.total > 0

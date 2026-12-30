@@ -177,8 +177,7 @@ function packSourceLabel(source: PackInstallSource | null | undefined, signed: b
 }
 
 function scriptSourceLabel(pack: ScriptPackage, t: Translator): string {
-  if (pack.magpieOfficial) return t('Magpie 官方')
-  if (pack.magpieRecommended) return t('Magpie 推荐')
+  if (pack.magpieOfficial || pack.magpieRecommended) return t('Magpie 官方')
   if (pack.source?.kind === 'github') return t('GitHub')
   return t('脚本插件')
 }

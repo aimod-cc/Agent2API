@@ -3,19 +3,20 @@ export type PluginStatusFilter = 'all' | 'updatable' | 'installed' | 'missing'
 
 export type PluginFilterItem = { installed: boolean; updatable: boolean }
 
-export type ScriptPublisher = 'official' | 'recommended' | 'third-party'
+export type ScriptPublisher = 'official' | 'third-party'
 export type ScriptPublisherFilter = 'all' | ScriptPublisher
 
 export type ScriptPublisherInfo = {
-  publisher?: ScriptPublisher
+  publisher?: ScriptPublisher | 'recommended'
   magpieOfficial?: boolean
   magpieRecommended?: boolean
 }
 
 export function scriptPublisher(item: ScriptPublisherInfo): ScriptPublisher {
-  if (item.publisher) return item.publisher
-  if (item.magpieOfficial === true) return 'official'
-  return item.magpieRecommended === true ? 'recommended' : 'third-party'
+  if (item.publisher === 'official' || item.publisher === 'recommended') return 'official'
+  if (item.publisher === 'third-party') return 'third-party'
+  if (item.magpieOfficial === true || item.magpieRecommended === true) return 'official'
+  return 'third-party'
 }
 
 export function matchesScriptPublisher(item: ScriptPublisherInfo, publisher: ScriptPublisherFilter): boolean {

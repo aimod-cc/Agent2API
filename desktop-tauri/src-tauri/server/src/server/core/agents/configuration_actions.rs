@@ -169,7 +169,11 @@ fn plan(def: &ClientDef, context: &Context, selected: &configurations::Configura
             if action == "config-disable" && !def.toggle { return Err("此客户端不支持停用配置".into()); }
             profile.enabled = action != "config-disable";
             if action == "config-use" {
-                validator.sync(def, Some(&context.path), &mut profile, None, true)?;
+                let sync_all = payload
+                    .get("syncCatalog")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                validator.sync(def, Some(&context.path), &mut profile, None, sync_all)?;
             }
             validator.validate(&profile)?;
             if live.is_none() && profile.native.source_id.is_empty() && !matches!(def.id, "claude-code" | "claude-desktop" | "gemini-cli" | "cline" | "workbuddy") {

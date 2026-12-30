@@ -265,7 +265,7 @@ export type ScriptProviderOption = {
 }
 
 export type ScriptCatalogInfo = {
-  publisher?: import('./plugins-filters').ScriptPublisher
+  publisher?: import('./plugins-filters').ScriptPublisher | 'recommended'
   magpieOfficial?: boolean
   magpieRecommended?: boolean
   summary?: Record<string, string> | null
@@ -412,7 +412,7 @@ export type ProviderStoreCounts = {
   agent2apiCommunity: number
   magpieTotal: number
   magpieOfficial: number
-  magpieRecommended: number
+  magpieRecommended?: number
   magpieCommunity: number
   customTotal: number
 }

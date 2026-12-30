@@ -229,7 +229,7 @@ pub fn badge_snapshot() -> Value {
 }
 
 /// 统计脚本生态总条数（已安装 + 去重后的未安装推荐），供左侧边栏角标精准显示。
-pub fn store_counts() -> (usize, usize, usize, usize) {
+pub fn store_counts() -> (usize, usize, usize) {
     super::catalog::ensure_loaded();
     let installed = super::storage::read().ok().map(|reg| reg.packages).unwrap_or_default();
     super::catalog::ecosystem_counts(&installed)

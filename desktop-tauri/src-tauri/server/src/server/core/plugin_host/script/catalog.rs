@@ -60,19 +60,17 @@ pub(super) fn recommendation_count() -> usize {
 }
 
 /// 计算脚本生态总条数（与前端 `plugins-rows.ts` 去重口径一致）：
-/// 返回 `(magpie_total, magpie_official, magpie_recommended, magpie_community)`。
-pub(super) fn ecosystem_counts(installed: &[Package]) -> (usize, usize, usize, usize) {
+/// 返回 `(magpie_total, magpie_official, magpie_community)`。
+pub(super) fn ecosystem_counts(installed: &[Package]) -> (usize, usize, usize) {
     let entries = cache::entries();
     let mut official = 0usize;
-    let mut recommended = 0usize;
     let mut community = 0usize;
     for package in installed {
         let pub_kind = types::installed_entry(package, &entries)
             .map(|e| e.publisher.as_str())
             .unwrap_or("third-party");
         match pub_kind {
-            "official" => official += 1,
-            "recommended" => recommended += 1,
+            "official" | "recommended" => official += 1,
             _ => community += 1,
         }
     }
@@ -95,12 +93,11 @@ pub(super) fn ecosystem_counts(installed: &[Package]) -> (usize, usize, usize, u
             continue;
         }
         match entry.publisher.as_str() {
-            "official" => official += 1,
-            "recommended" => recommended += 1,
+            "official" | "recommended" => official += 1,
             _ => community += 1,
         }
     }
-    (official + recommended + community, official, recommended, community)
+    (official + community, official, community)
 }
 
 pub(super) fn icon_sources(item: &Value) -> Vec<String> {

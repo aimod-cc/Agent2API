@@ -4,15 +4,13 @@ import type { PluginTranslate } from './plugins-store'
 import { scriptPublisher, type ScriptPublisherInfo } from './plugins-filters'
 
 export function scriptSourceLabel(item: ScriptPublisherInfo, t: PluginTranslate, compact = false): string {
-  switch (scriptPublisher(item)) {
-    case 'official': return compact ? t('官方') : t('Magpie 官方')
-    case 'recommended': return compact ? t('推荐') : t('Magpie 推荐')
-    default: return compact ? t('社区') : t('Magpie 社区')
-  }
+  return scriptPublisher(item) === 'official'
+    ? (compact ? t('官方') : t('Magpie 官方'))
+    : (compact ? t('社区') : t('Magpie 社区'))
 }
 
 export function scriptOfficialBadge(item: ScriptPublisherInfo): boolean {
-  return scriptPublisher(item) !== 'third-party'
+  return scriptPublisher(item) === 'official'
 }
 
 /** 这个已安装插件有没有新版本（后台那份检查结果；没检查到就没有）。 */

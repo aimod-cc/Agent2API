@@ -171,7 +171,7 @@ fn compute_store_counts(
             }
         }
     }
-    let (magpie_total, magpie_official, magpie_recommended, magpie_community) =
+    let (magpie_total, magpie_official, magpie_community) =
         plugin_host::script::store_counts();
     let agent2api_total = agent2api_official + agent2api_community;
     let total = agent2api_total + magpie_total + custom_total;
@@ -183,7 +183,8 @@ fn compute_store_counts(
             "agent2apiCommunity": agent2api_community,
             "magpieTotal": magpie_total,
             "magpieOfficial": magpie_official,
-            "magpieRecommended": magpie_recommended,
+            // 保留 0 值兼容未升级的旧客户端，避免其对 undefined 做数值运算得到 NaN。
+            "magpieRecommended": 0,
             "magpieCommunity": magpie_community,
             "customTotal": custom_total,
         }),

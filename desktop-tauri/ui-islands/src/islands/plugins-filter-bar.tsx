@@ -150,7 +150,6 @@ export const PluginProvidersFilterBar = React.memo(function PluginProvidersFilte
             options={[
               { value: 'all', label: t('全部'), count: counts.magpieTotal },
               { value: 'official', label: t('Magpie 官方'), count: counts.magpieOfficial },
-              { value: 'recommended', label: t('Magpie 推荐'), count: counts.magpieRecommended },
               { value: 'community', label: t('Magpie 社区'), count: counts.magpieCommunity },
             ]}
           />
@@ -162,7 +161,7 @@ export const PluginProvidersFilterBar = React.memo(function PluginProvidersFilte
           pressed={filters.onlyTrusted}
           onPressedChange={pressed => onChange({ onlyTrusted: pressed })}
         >
-          {t('仅官方与推荐')}
+          {t('仅官方')}
         </Toggle>
       ) : (
         <Button variant='outline' size='xs' onClick={onManageCustomSources}>

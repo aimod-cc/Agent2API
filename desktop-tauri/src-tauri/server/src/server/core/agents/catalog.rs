@@ -259,9 +259,10 @@ fn should_sync_option<T: PartialEq>(
 /// 将指向本网关的配置模型元数据与当前网关目录对齐，打破「从旧客户端目录读回陈旧/空档位后再原样写回」的闭环。
 ///
 /// - 非网关配置（`profile.kind != "gateway"`）不改动；
-/// - `sync_all_fields = true`（如直接切换/同步配置）全部按网关目录刷新；
-/// - `sync_all_fields = false`（编辑表单提交）保留用户在本次编辑中显式改过的值，对未动过的陈旧字段与缺失字段按网关目录校正，
-///   且对客户端未开放编辑的思考档位清单始终以网关目录为准。
+/// - `sync_all_fields = true`（如主动点击「同步模型目录」）全部按网关目录刷新；
+/// - `sync_all_fields = false`（编辑表单保存 / 切换使用配置）保留用户在编辑中显式改过或已自定义的思考档位，
+///   仅对缺失字段、未动过的陈旧元数据和未显式关闭的空档位按网关目录自愈，
+///   未开放思考档位编辑的客户端仍以网关目录为准。
 pub fn sync_profile_models(
     def: &ClientDef,
     path: Option<&Path>,
@@ -276,6 +277,7 @@ pub fn sync_profile_models(
     model_config::normalize_at(def, path, profile);
     let editable_reasoning =
         model_config::supports_field(def, path, &profile.protocol, "supportsReasoning");
+    let editable_levels = model_config::supports_reasoning_levels(def, path);
     for model in &mut profile.models {
         let Some(fresh) = find_model(catalog, &model.id) else {
             continue;
@@ -307,6 +309,17 @@ pub fn sync_profile_models(
             model.supports_video = fresh.supports_video;
         }
 
+        let fresh_levels =
+            model_config::levels_for(def.id, &profile.protocol, &fresh.reasoning_levels);
+        let keep_user_levels = editable_levels
+            && !sync_all_fields
+            && (!model.reasoning_levels.is_empty()
+                || model.supports_reasoning == Some(false)
+                || prev.is_some_and(|old| !old.reasoning_levels.is_empty())
+                || (def.id == "kimi-code"
+                    && prev.is_none()
+                    && model.supports_reasoning.is_none()
+                    && fresh.supports_reasoning == Some(true)));
         let explicit_disable_reasoning = editable_reasoning
             && !sync_all_fields
             && model.supports_reasoning == Some(false)
@@ -314,8 +327,19 @@ pub fn sync_profile_models(
                 Some(old) => old.supports_reasoning != Some(false),
                 None => fresh.supports_reasoning != Some(false),
             };
-        if !explicit_disable_reasoning {
-            let fresh_levels = model_config::levels(def.id, &fresh.reasoning_levels);
+        if keep_user_levels {
+            if !model.reasoning_levels.is_empty()
+                && model.supports_reasoning.is_none()
+                && def.id != "kimi-code"
+            {
+                model.supports_reasoning = Some(
+                    model
+                        .reasoning_levels
+                        .iter()
+                        .any(|level| !matches!(level.as_str(), "none" | "off" | "disabled")),
+                );
+            }
+        } else if !explicit_disable_reasoning {
             let sync_reasoning_flag = !editable_reasoning
                 || should_sync_option(
                     &model.supports_reasoning,
@@ -345,7 +369,8 @@ pub fn sync_profile_models(
         }
 
         if !model.effort.is_empty() && model.effort != "default" {
-            let valid_levels = model_config::levels(def.id, &model.reasoning_levels);
+            let valid_levels =
+                model_config::levels_for(def.id, &profile.protocol, &model.reasoning_levels);
             if model.supports_reasoning == Some(false)
                 || (!valid_levels.is_empty() && !valid_levels.contains(&model.effort))
             {
@@ -365,7 +390,11 @@ pub fn sync_profile_models(
                 } else {
                     profile.effort.as_str()
                 };
-                let valid_levels = model_config::levels(def.id, &default_model.reasoning_levels);
+                let valid_levels = model_config::levels_for(
+                    def.id,
+                    &profile.protocol,
+                    &default_model.reasoning_levels,
+                );
                 if default_model.supports_reasoning == Some(false)
                     || (!valid_levels.is_empty() && !valid_levels.iter().any(|v| v == level))
                 {
@@ -568,5 +597,148 @@ mod tests {
         sync_profile_models(def, None, &mut relay, None, true, &catalog);
         assert_eq!(relay.models[0].context_window, Some(128_000));
         assert!(relay.models[0].reasoning_levels.is_empty());
+    }
+
+    #[test]
+    fn codex_edit_preserves_custom_reasoning_levels_and_writes_catalog_json() {
+        let def = registry::find("codex").expect("codex def");
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+
+        let mut old = Profile::new("p1", "Agent2API", "responses", "http://127.0.0.1:3065/v1");
+        old.kind = "gateway".into();
+        old.auth_mode = "preserve".into();
+        old.model = "deepseek-v4.1-flash-1214-max-trae".into();
+        old.models = vec![Model {
+            id: "deepseek-v4.1-flash-1214-max-trae".into(),
+            name: "deepseek-v4.1-flash-1214-max-trae".into(),
+            context_window: Some(1_000_000),
+            supports_tools: Some(true),
+            supports_images: Some(true),
+            supports_reasoning: Some(true),
+            reasoning_levels: vec!["high".into()],
+            ..Default::default()
+        }];
+
+        let catalog = vec![Model {
+            id: "deepseek-v4.1-flash-1214-max-trae".into(),
+            name: "deepseek-v4.1-flash-1214-max-trae".into(),
+            context_window: Some(1_000_000),
+            supports_tools: Some(true),
+            supports_images: Some(true),
+            supports_reasoning: Some(true),
+            reasoning_levels: vec!["high".into()],
+            ..Default::default()
+        }];
+
+        // 用户在编辑页自定义扩展为 high / xhigh / max，并把默认思考等级设为 max
+        let mut edited = old.clone();
+        edited.models[0].reasoning_levels = vec!["high".into(), "xhigh".into(), "max".into()];
+        edited.models[0].effort = "max".into();
+
+        sync_profile_models(def, Some(&config_path), &mut edited, Some(&old), false, &catalog);
+        assert_eq!(edited.models[0].reasoning_levels, vec!["high", "xhigh", "max"]);
+        assert_eq!(edited.models[0].effort, "max");
+
+        // 下次编辑其它字段时，先前自定义的档位也不得被回滚为网关默认值
+        let prev_custom = edited.clone();
+        let mut edited_again = prev_custom.clone();
+        edited_again.name = "Agent2API-Renamed".into();
+        sync_profile_models(def, Some(&config_path), &mut edited_again, Some(&prev_custom), false, &catalog);
+        assert_eq!(edited_again.models[0].reasoning_levels, vec!["high", "xhigh", "max"]);
+        assert_eq!(edited_again.models[0].effort, "max");
+
+        // 真正走一次 Codex 目录生成，确认 3 个档位均写入磁盘 JSON
+        let plan = clients::plan(def, &config_path, &edited_again, "default", 3065).unwrap();
+        let target = clients::native_id(&edited_again);
+        let catalog_path = config_path.with_file_name(format!(
+            "agent2api-codex-{}.json",
+            &super::super::store::digest(target.as_bytes())[..16]
+        ));
+        let catalog_change = plan
+            .changes
+            .iter()
+            .find(|c| c.path == catalog_path)
+            .expect("codex catalog change");
+        let rendered: Value =
+            serde_json::from_slice(catalog_change.after.as_deref().unwrap()).unwrap();
+        let entry = &rendered["models"][0];
+        let efforts: Vec<&str> = entry["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.get("effort").and_then(Value::as_str))
+            .collect();
+        assert_eq!(efforts, vec!["high", "xhigh", "max"]);
+        assert_eq!(entry["default_reasoning_level"], json!("max"));
+    }
+
+    #[test]
+    fn codex_edit_preserves_explicit_clear_non_reasoning_override_and_use_vs_sync() {
+        let def = registry::find("codex").expect("codex def");
+        let mut old = Profile::new("p1", "Agent2API", "responses", "http://127.0.0.1:3065/v1");
+        old.kind = "gateway".into();
+        old.model = "deepseek-v4".into();
+        old.models = vec![
+            Model {
+                id: "deepseek-v4".into(),
+                name: "deepseek-v4".into(),
+                supports_reasoning: Some(true),
+                reasoning_levels: vec!["high".into()],
+                ..Default::default()
+            },
+            Model {
+                id: "plain-model".into(),
+                name: "plain-model".into(),
+                supports_reasoning: Some(false),
+                reasoning_levels: Vec::new(),
+                ..Default::default()
+            },
+        ];
+
+        let catalog = vec![
+            Model {
+                id: "deepseek-v4".into(),
+                name: "deepseek-v4".into(),
+                supports_reasoning: Some(true),
+                reasoning_levels: vec!["high".into()],
+                ..Default::default()
+            },
+            Model {
+                id: "plain-model".into(),
+                name: "plain-model".into(),
+                supports_reasoning: Some(false),
+                reasoning_levels: Vec::new(),
+                ..Default::default()
+            },
+        ];
+
+        // 1) 清空 deepseek-v4 的思考等级，同时给网关标为不支持思考的模型手工开启思考档位
+        let mut edited = old.clone();
+        edited.models[0].reasoning_levels.clear();
+        edited.models[0].supports_reasoning = Some(false);
+        edited.models[1].reasoning_levels = vec!["high".into(), "xhigh".into()];
+        edited.models[1].supports_reasoning = Some(true);
+
+        sync_profile_models(def, None, &mut edited, Some(&old), false, &catalog);
+        assert!(edited.models[0].reasoning_levels.is_empty());
+        assert_eq!(edited.models[0].supports_reasoning, Some(false));
+        assert_eq!(edited.models[1].reasoning_levels, vec!["high", "xhigh"]);
+        assert_eq!(edited.models[1].supports_reasoning, Some(true));
+
+        // 2) 直接“使用此配置”（sync_all_fields = false, previous = None）应保留已保存自定义
+        let mut used = edited.clone();
+        sync_profile_models(def, None, &mut used, None, false, &catalog);
+        assert!(used.models[0].reasoning_levels.is_empty());
+        assert_eq!(used.models[0].supports_reasoning, Some(false));
+        assert_eq!(used.models[1].reasoning_levels, vec!["high", "xhigh"]);
+
+        // 3) 主动点击“同步模型目录”（sync_all_fields = true）应强制按网关目录重置
+        let mut synced = edited.clone();
+        sync_profile_models(def, None, &mut synced, None, true, &catalog);
+        assert_eq!(synced.models[0].reasoning_levels, vec!["high"]);
+        assert_eq!(synced.models[0].supports_reasoning, Some(true));
+        assert!(synced.models[1].reasoning_levels.is_empty());
+        assert_eq!(synced.models[1].supports_reasoning, Some(false));
     }
 }

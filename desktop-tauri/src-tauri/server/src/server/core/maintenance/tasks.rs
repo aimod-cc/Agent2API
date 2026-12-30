@@ -90,7 +90,7 @@ pub(super) async fn complete_magpie_plugin(
         Ok((market_count, github_count, warning)) => {
             let total = market_count + github_count;
             let message = warning.clone().unwrap_or_else(|| {
-                format!("官方与推荐 {market_count} 个，第三方 {github_count} 个")
+                format!("官方 {market_count} 个，第三方 {github_count} 个")
             });
             json!({
                 "provider": "magpieCatalog",

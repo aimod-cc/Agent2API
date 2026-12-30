@@ -35,6 +35,7 @@ export function ProfileEditor({
     profile: AgentProfile
     operation: AgentOperation
     preview: AgentPreview
+    syncCatalog?: boolean
   } | null>(null)
   const [confirmBusy, setConfirmBusy] = React.useState(false)
   const [confirmError, setConfirmError] = React.useState('')
@@ -48,16 +49,17 @@ export function ProfileEditor({
   const runDirectAction = async (profile: AgentProfile, operation: AgentOperation, mode?: 'sync') => {
     if (disabled) return
     const key = rowKeyOf(profile)
+    const syncCatalog = mode === 'sync'
     setRowBusy({ key, operation, mode })
     try {
-      const preview = await requestPreview(client, profile, operation)
+      const preview = await requestPreview(client, profile, operation, false, syncCatalog ? { syncCatalog: true } : undefined)
       if (preview.confirmWarnings?.length) {
         setRowBusy(null)
         setConfirmError('')
-        setPendingConfirm({ profile, operation, preview })
+        setPendingConfirm({ profile, operation, preview, syncCatalog })
         return
       }
-      await applyProfile(client, profile, operation, preview)
+      await applyProfile(client, profile, operation, preview, false, undefined, syncCatalog)
     } catch (error) {
       toast(errorMessage(error), 'err')
     } finally {
@@ -70,7 +72,15 @@ export function ProfileEditor({
     setConfirmBusy(true)
     setConfirmError('')
     try {
-      await applyProfile(client, pendingConfirm.profile, pendingConfirm.operation, pendingConfirm.preview)
+      await applyProfile(
+        client,
+        pendingConfirm.profile,
+        pendingConfirm.operation,
+        pendingConfirm.preview,
+        false,
+        undefined,
+        Boolean(pendingConfirm.syncCatalog),
+      )
       setPendingConfirm(null)
     } catch (error) {
       setConfirmError(errorMessage(error))

@@ -329,6 +329,7 @@ export type PreviewOptions = {
   includeUnchanged?: boolean
   parseProfile?: boolean
   sourceOverrides?: AgentSourceOverride[]
+  syncCatalog?: boolean
 }
 
 export async function requestPreview(
@@ -350,6 +351,7 @@ export async function requestPreview(
     ...(options?.includeUnchanged ? { includeUnchanged: true } : {}),
     ...(options?.parseProfile ? { parseProfile: true } : {}),
     ...(options?.sourceOverrides?.length ? { sourceOverrides: options.sourceOverrides } : {}),
+    ...(options?.syncCatalog ? { syncCatalog: true } : {}),
   })
 }
 
@@ -359,7 +361,8 @@ export async function applyProfile(
   operation: AgentOperation,
   preview: AgentPreview,
   creating = false,
-  sourceOverrides?: AgentSourceOverride[]
+  sourceOverrides?: AgentSourceOverride[],
+  syncCatalog = false
 ): Promise<void> {
   const call = activeBridge().applyAgentProfile
   if (!call) throw new Error(t('当前环境不支持应用'))
@@ -372,6 +375,7 @@ export async function applyProfile(
     ...(direct ? { profile, nativeRevision: client.nativeRevision } : {}),
     ...(operation.startsWith('config-') ? { revision: client.revision, liveId: profile.liveId || '', configPath: client.configPath } : {}),
     ...(sourceOverrides?.length ? { sourceOverrides } : {}),
+    ...(syncCatalog ? { syncCatalog: true } : {}),
   }))
   if (!result.applied?.verified) throw new Error(t('客户端配置写入后未通过校验'))
   if (operation === 'config-delete') { toast(t('配置已删除，客户端文件已同步更新')); return }

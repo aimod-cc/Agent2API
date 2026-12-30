@@ -16,12 +16,11 @@ export type UnifiedBucket =
   | 'wasm-community'
   | 'custom-sources'
   | 'magpie-official'
-  | 'magpie-recommended'
   | 'magpie-third-party'
 
 export type ProviderEcosystemFilter = 'all' | 'agent2api' | 'magpie' | 'custom'
 export type Agent2ApiTierFilter = 'all' | 'official' | 'community'
-export type MagpieTierFilter = 'all' | 'official' | 'recommended' | 'community'
+export type MagpieTierFilter = 'all' | 'official' | 'community'
 
 export type ProviderFilterState = {
   ecosystem: ProviderEcosystemFilter
@@ -41,7 +40,6 @@ export type ProviderCounts = {
   agent2apiCommunity: number
   magpieTotal: number
   magpieOfficial: number
-  magpieRecommended: number
   magpieCommunity: number
   customTotal: number
 }
@@ -73,8 +71,7 @@ const BUCKET_ORDER: Record<UnifiedBucket, number> = {
   'wasm-community': 1,
   'custom-sources': 2,
   'magpie-official': 3,
-  'magpie-recommended': 4,
-  'magpie-third-party': 5,
+  'magpie-third-party': 4,
 }
 
 function packBucket(pack: PackSummary): UnifiedBucket {
@@ -90,10 +87,7 @@ function storeBucket(item: StorePlugin): UnifiedBucket {
 }
 
 function scriptBucket(item: ScriptPackage | ScriptRecommendation): UnifiedBucket {
-  const pub = scriptPublisher(item)
-  if (pub === 'official') return 'magpie-official'
-  if (pub === 'recommended') return 'magpie-recommended'
-  return 'magpie-third-party'
+  return scriptPublisher(item) === 'official' ? 'magpie-official' : 'magpie-third-party'
 }
 
 function allSummaryTexts(summary?: Record<string, string> | null): string[] {
@@ -340,7 +334,6 @@ export function buildUnifiedRows({
     agent2apiCommunity: 0,
     magpieTotal: 0,
     magpieOfficial: 0,
-    magpieRecommended: 0,
     magpieCommunity: 0,
     customTotal: 0,
   }
@@ -361,9 +354,6 @@ export function buildUnifiedRows({
     } else if (row.bucket === 'magpie-official') {
       providerCounts.magpieTotal++
       providerCounts.magpieOfficial++
-    } else if (row.bucket === 'magpie-recommended') {
-      providerCounts.magpieTotal++
-      providerCounts.magpieRecommended++
     } else {
       providerCounts.magpieTotal++
       providerCounts.magpieCommunity++
@@ -379,14 +369,13 @@ function matchesProviderFilters(row: UnifiedPluginRow, filters: ProviderFilterSt
     if (filters.agent2apiTier === 'official' && row.bucket !== 'community') return false
     if (filters.agent2apiTier === 'community' && row.bucket !== 'wasm-community') return false
   } else if (filters.ecosystem === 'magpie') {
-    if (row.bucket !== 'magpie-official' && row.bucket !== 'magpie-recommended' && row.bucket !== 'magpie-third-party') return false
+    if (row.bucket !== 'magpie-official' && row.bucket !== 'magpie-third-party') return false
     if (filters.magpieTier === 'official' && row.bucket !== 'magpie-official') return false
-    if (filters.magpieTier === 'recommended' && row.bucket !== 'magpie-recommended') return false
     if (filters.magpieTier === 'community' && row.bucket !== 'magpie-third-party') return false
   } else if (filters.ecosystem === 'custom') {
     if (row.bucket !== 'custom-sources') return false
   } else if (filters.onlyTrusted) {
-    if (row.bucket !== 'community' && row.bucket !== 'magpie-official' && row.bucket !== 'magpie-recommended') return false
+    if (row.bucket !== 'community' && row.bucket !== 'magpie-official') return false
   }
 
   if (filters.installStatus === 'installed' && !row.installed) return false

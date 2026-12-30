@@ -140,7 +140,13 @@ fn entry(model: &Model, previous: Option<&Value>, index: usize) -> Value {
     if let Some(value) = model.supports_images { entry["input_modalities"] = if value { json!(["text", "image"]) } else { json!(["text"]) }; }
     if let Some(value) = model.supports_tools { entry["shell_type"] = json!(if value { "shell_command" } else { "disabled" }); }
     if model.supports_reasoning == Some(false) || !model.reasoning_levels.is_empty() {
-        let levels = if model.supports_reasoning == Some(false) { Vec::new() } else { model.reasoning_levels.clone() };
+        let levels = if model.supports_reasoning == Some(false)
+            && !model.reasoning_levels.iter().all(|level| level == "none")
+        {
+            Vec::new()
+        } else {
+            model.reasoning_levels.clone()
+        };
         entry["supports_reasoning_summaries"] = json!(levels.iter().any(|level| level != "none"));
         entry["supported_reasoning_levels"] = json!(levels.iter().map(|effort| json!({ "effort": effort, "description": effort })).collect::<Vec<_>>());
         entry["default_reasoning_level"] = if levels.contains(&model.effort) { json!(model.effort) } else { Value::Null };

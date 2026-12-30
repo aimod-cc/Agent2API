@@ -89,7 +89,7 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
     ...packages.map(value => ({ kind: 'installed' as const, value })),
     ...recommendations.map(value => ({ kind: 'recommended' as const, value })),
   ]
-  const publisherRank = { official: 0, recommended: 1, 'third-party': 2 }
+  const publisherRank = { official: 0, 'third-party': 1 }
   gallery.sort((left, right) => publisherRank[scriptPublisher(left.value)] - publisherRank[scriptPublisher(right.value)]
     || (right.value.stars ?? -1) - (left.value.stars ?? -1))
   const count = gallery.length
@@ -209,7 +209,6 @@ export function ScriptPluginsPanel({ state, request, refresh, t, disabled = fals
           aria-label={`${t('Magpie 插件')} · ${t('来源')}`} className='max-w-full flex-wrap' options={[
             { value: 'all', label: t('全部'), count: publisherCount('all') },
             { value: 'official', label: t('Magpie 官方'), count: publisherCount('official') },
-            { value: 'recommended', label: t('Magpie 推荐'), count: publisherCount('recommended') },
             { value: 'third-party', label: t('Magpie 社区'), count: publisherCount('third-party') },
           ]} /> : null}
         hint={t('Magpie 官方与社区插件，共用一个按需下载的运行时')}

@@ -20,6 +20,39 @@ pub fn levels(client: &str, declared: &[String]) -> Vec<String> {
     result
 }
 
+pub fn levels_for(client: &str, protocol: &str, declared: &[String]) -> Vec<String> {
+    let mut result = levels(client, declared);
+    if client == "opencode" && protocol == "anthropic" {
+        let mut normalized = Vec::new();
+        for level in result {
+            let level = if matches!(level.as_str(), "off" | "disabled") {
+                "none".to_string()
+            } else {
+                level
+            };
+            if matches!(
+                level.as_str(),
+                "none" | "low" | "medium" | "high" | "xhigh" | "max"
+            ) && !normalized.contains(&level)
+            {
+                normalized.push(level);
+            }
+        }
+        result = normalized;
+    }
+    result
+}
+
+/// 标记前端已开放逐模型「支持的思考等级」编辑控件的客户端（与 `agent-model-config.ts` 对齐）。
+pub fn supports_reasoning_levels(def: &ClientDef, path: Option<&Path>) -> bool {
+    match def.id {
+        "codex" | "opencode" | "workbuddy" | "vscode-copilot" | "crush" | "cline" | "dsh"
+        | "zcode" => true,
+        "kimi-code" => !path.is_some_and(super::paths::kimi_legacy),
+        _ => false,
+    }
+}
+
 pub fn normalize(def: &ClientDef, profile: &mut Profile) {
     normalize_at(def, None, profile);
 }
@@ -38,12 +71,9 @@ pub fn normalize_at(def: &ClientDef, path: Option<&Path>, profile: &mut Profile)
         if !supports_output && model.max_output_tokens == Some(0) {
             model.max_output_tokens = None;
         }
-        model.reasoning_levels = levels(def.id, &model.reasoning_levels);
-        if def.id == "opencode" && profile.protocol == "anthropic" {
-            model.reasoning_levels = model.reasoning_levels.iter().map(|level| {
-                if matches!(level.as_str(), "off" | "disabled") { "none".to_string() } else { level.clone() }
-            }).filter(|level| matches!(level.as_str(), "none" | "low" | "medium" | "high" | "xhigh" | "max")).collect();
-            if matches!(model.effort.as_str(), "off" | "disabled") { model.effort = "none".into(); }
+        model.reasoning_levels = levels_for(def.id, &profile.protocol, &model.reasoning_levels);
+        if def.id == "opencode" && profile.protocol == "anthropic" && matches!(model.effort.as_str(), "off" | "disabled") {
+            model.effort = "none".into();
         }
         if def.id == "dsh" && model.supports_reasoning == Some(false) { model.reasoning_levels.clear(); }
         if model.supports_reasoning == Some(false) { model.effort.clear(); }
