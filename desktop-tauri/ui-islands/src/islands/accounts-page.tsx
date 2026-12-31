@@ -39,7 +39,7 @@ import { computeBatchMetrics } from './accounts-usage-feedback'
 import { ToolbarUsageCapsule } from './accounts-usage-batch-capsule'
 import { AccountTableRow } from './accounts-table-row'
 import {
-  AccountsColdSkeleton, AccountsLoadingRail, AccountsSyncBadge, useAccountLoadingSignals,
+  AccountsColdSkeleton, AccountsLoadingRail, AccountsSyncBadge, shouldShowColdSkeleton, useAccountLoadingSignals,
 } from './accounts-loading-skeleton'
 import { bindQueueDrag, type QueueDrop } from './accounts-queue-drag'
 import { DesktopLaunchRecovery } from './accounts-desktop-recovery'
@@ -199,7 +199,12 @@ function AccountsPage() {
    *  它说的是「一共有多少个」，不该被显示规则影响。 */
   const shown = React.useMemo(() => filteredGroups.flatMap(group => group.accounts), [filteredGroups])
   const seatMap = React.useMemo(() => seats(), [snapshotData, store.sorting])
-  const columns = visibleColumns()
+  // 列配置没变时复用同一份数组：AccountTableRow 用 React.memo 浅比较，而
+  // visibleColumns() 每次渲染都会产出新数组 —— 不缓存的话，每次实时同步引发的
+  // store bump 都会让整表每一行重新渲染（看起来像整表刷新）。
+  const rawColumns = visibleColumns()
+  const columnsKey = rawColumns.map(column => `${column.key}:${column.align}`).join('|')
+  const columns = React.useMemo(() => rawColumns, [columnsKey])
   const showDailyBurn = columns.some(column => column.key === 'dailyburn')
   const [burnSortDesc, setBurnSortDesc] = React.useState(false)
   const burnRevision = dailyBurnRevision()
@@ -539,10 +544,16 @@ function AccountsPage() {
     setErrorDismissed(false)
     void refreshList({ feedback: true })
   }, [])
-  const showColdSkeleton = (!loaded && !listErrorMessage)
-    || (loaded && accountList.loading && !pageRows.length && (accountList.data?.total ?? shown.length) > 0)
+  // 后台增量同步（background）不算冷加载，只有前台加载（筛选 / 分页 / 首次进入）
+  // 且当前无可见行时才用冷骨架占位，避免实时刷新时整表闪成骨架。
+  const showColdSkeleton = shouldShowColdSkeleton({
+    loaded,
+    hasError: Boolean(listErrorMessage),
+    foregroundLoading: accountList.foregroundLoading,
+    visibleRows: pageRows.length,
+    total: accountList.data?.total ?? shown.length,
+  })
   const retrySingleDetail = React.useCallback((id: string) => accountList.retryDetails([id]), [accountList.retryDetails])
-  const columnsKey = columns.map(column => `${column.key}:${column.align}`).join('|')
   function renderRow(account: AccountRecord, rank: number, index?: number, measure?: (element: HTMLTableRowElement | null) => void) {
     return <AccountTableRow key={account.id} account={account} rank={rank}
       position={seatMap.get(account.id)?.position || 1} columns={columns} columnsKey={columnsKey}
