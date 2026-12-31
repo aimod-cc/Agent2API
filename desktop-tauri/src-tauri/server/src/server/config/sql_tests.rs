@@ -173,3 +173,126 @@ fn write_key_and_remove_updates_api_keys_and_cleans_legacy_key_without_touching_
         .unwrap();
     assert_eq!(reserved_after, "\"keep\"");
 }
+
+#[test]
+fn read_conn_report_tolerates_blobs_and_skips_reserved_without_reading_value() {
+    let conn = database();
+    let invalid_bytes = vec![0xFFu8, 0xFE, 0x00, 0x80];
+    let utf8_blob = br#"{"enabled":true}"#.to_vec();
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES (?1,?2)",
+        rusqlite::params!["agentProfiles", invalid_bytes],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES (?1,?2)",
+        rusqlite::params!["utf8-blob-setting", utf8_blob],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES (?1,?2)",
+        rusqlite::params!["bad-blob-setting", vec![0xFFu8, 0xFE]],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES (?1,?2)",
+        rusqlite::params!["normal-setting", "\"ok\""],
+    )
+    .unwrap();
+
+    let (raw, skipped_keys) = read_conn_report(&conn).unwrap();
+    assert_eq!(
+        raw,
+        json!({
+            "normal-setting": "ok",
+            "utf8-blob-setting": { "enabled": true }
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    );
+    assert_eq!(skipped_keys, vec!["bad-blob-setting".to_string()]);
+}
+
+#[test]
+fn heal_kv_utf8_blobs_converts_valid_utf8_blobs_in_place_and_leaves_binary_alone() {
+    let conn = database();
+    let utf8_text = "{\"nested\":\"中文\",\"flag\":true}";
+    let raw_binary = vec![0xFFu8, 0x00, 0xFE];
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES (?1,?2)",
+        rusqlite::params!["blob-json", utf8_text.as_bytes().to_vec()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES (?1,?2)",
+        rusqlite::params!["blob-binary", raw_binary],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO kv(key,value) VALUES ('already-text','123')",
+        [],
+    )
+    .unwrap();
+
+    let fixed = crate::server::db::heal_kv_utf8_blobs(&conn).unwrap();
+    assert_eq!(fixed, 1);
+
+    let (kind, value): (String, String) = conn
+        .query_row(
+            "SELECT typeof(value), value FROM kv WHERE key='blob-json'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kind, "text");
+    assert_eq!(value, utf8_text);
+
+    let (bin_kind, bin_value): (String, Vec<u8>) = conn
+        .query_row(
+            "SELECT typeof(value), value FROM kv WHERE key='blob-binary'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(bin_kind, "blob");
+    assert_eq!(bin_value, raw_binary);
+
+    // 幂等：再次执行不再改写任何行
+    assert_eq!(crate::server::db::heal_kv_utf8_blobs(&conn).unwrap(), 0);
+}
+
+#[test]
+fn degraded_save_raw_refuses_full_writeback_and_preserves_existing_keys() {
+    let (db, _guard) = crate::server::db::test_temp::TempDb::open("config-degraded-guard");
+    let initial = json!({
+        "old-setting": true,
+        "keep-me": "value"
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    assert!(super::super::store::save_raw_with_degraded(
+        Some(&db),
+        &initial,
+        false
+    ));
+
+    let partial = json!({ "new-setting": 42 }).as_object().unwrap().clone();
+    assert!(!super::super::store::save_raw_with_degraded(
+        Some(&db),
+        &partial,
+        true
+    ));
+    let stored = db.with(read_conn).unwrap().unwrap();
+    assert_eq!(stored, initial);
+
+    // 正对照：非降级态正常执行整份写回与过期键清理
+    assert!(super::super::store::save_raw_with_degraded(
+        Some(&db),
+        &partial,
+        false
+    ));
+    let stored_after = db.with(read_conn).unwrap().unwrap();
+    assert_eq!(stored_after, partial);
+}

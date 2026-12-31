@@ -469,5 +469,11 @@
   "（请求仍在转发中）": "(request is still being forwarded)",
   "（账号：{account}）": "(Account: {account})",
   "，{n}毫秒后重试": ", retry in {n}ms",
-  "，{n}秒后重试": ", retry in {n}s"
+  "，{n}秒后重试": ", retry in {n}s",
+  "排队": "Queued",
+  "同时重置用量统计与报表": "Also reset usage stats and reports",
+  "将清空全部请求记录与关联报文，默认保留用量统计与报表。": "All request records and related payloads will be cleared. Usage stats and reports are kept by default.",
+  "可仅删除当前筛选命中的记录，或清空全部记录（均保留用量统计与报表）。": "Delete only records matching the current filter, or clear all records. Usage stats and reports are kept in both cases.",
+  "已清理 {n} 条请求记录": "Cleared {n} request records",
+  "已清空请求日志": "Request logs cleared"
 }

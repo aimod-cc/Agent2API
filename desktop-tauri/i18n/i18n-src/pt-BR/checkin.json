@@ -1039,5 +1039,6 @@
   "（已跑）": "",
   "（插件未就绪，保留原配置）": "",
   "（能量 / 连登读数本次未取到）": "(Leituras de energia / sequência indisponíveis desta vez)",
-  "，日活保活 {n} 个": ", {n} mantidas ativas"
+  "，日活保活 {n} 个": ", {n} mantidas ativas",
+  "清空后将删除所有历史签到明细，无法恢复。": "Ao limpar, todo o histórico de check-ins será excluído e não poderá ser recuperado."
 }

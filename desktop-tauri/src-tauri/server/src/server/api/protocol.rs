@@ -30,6 +30,7 @@ use super::disconnect_guard::DisconnectGuard;
 use super::pipeline::{
     self, error_response, json_response, record_early_failure, sse_response, RecordContext,
 };
+use super::queued_sse;
 
 /// 把请求体解析成 JSON 对象（失败给 400 + 记账）。
 ///
@@ -335,21 +336,10 @@ async fn responses_endpoint_inner(
         }
         telemetry.set_cancel_token(token);
     }
-    let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
-    let outcome = Box::pin(forward_chat(
-        &state,
-        chat_body,
-        native,
-        &headers,
-        stream,
-        dedupe_key,
-        scope,
-        telemetry.clone(),
-    ))
-    .await;
+    let guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
     let context = RecordContext {
         stats: state.request_stats(),
-        telemetry,
+        telemetry: telemetry.clone(),
         started_at,
         model: requested_model.clone(),
         // 下游原始名取自客户端原始请求体（转换前的 model 字段）
@@ -366,14 +356,72 @@ async fn responses_endpoint_inner(
         is_test: false,
         is_stream: stream,
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
-        source: source.clone(),
+        source,
     };
+    // 仅 HTTP SSE 入口启用延迟抢先响应；WebSocket（cancel_handle.is_some()）绝不接入。
+    let keepalive_interval = (stream && cancel_handle.is_none())
+        .then(config::stream_keepalive_interval)
+        .flatten();
+    let prepare_fut = async move {
+        let outcome = Box::pin(forward_chat(
+            &state,
+            chat_body,
+            native,
+            &headers,
+            stream,
+            dedupe_key,
+            scope,
+            telemetry.clone(),
+        ))
+        .await;
+        let outcome = pipeline::catpaw_output::converted_outcome(
+            outcome,
+            &telemetry,
+            &original,
+            &requested_model,
+            stream,
+            true,
+            reasoning_collapse,
+        )
+        .await;
+        (outcome, guard, context, original, requested_model)
+    };
+    if let Some(interval) = keepalive_interval {
+        return queued_sse::respond_or_queue(
+            interval,
+            prepare_fut,
+            move |ready| finish_responses_fast(ready, true, reasoning_collapse),
+            move |ready| finish_responses_late(ready, reasoning_collapse),
+        )
+        .await;
+    }
+    let ready = prepare_fut.await;
+    if stream {
+        return finish_responses_fast(ready, true, reasoning_collapse);
+    }
+    finish_responses_non_stream(ready, reasoning_collapse).await
+}
 
-    let outcome = match pipeline::catpaw_output::converted_outcome(outcome, &context.telemetry,
-        &original, &requested_model, stream, true, reasoning_collapse).await {
+type PreparedResponses = (
+    Result<Result<ForwardOutcome, GatewayError>, Response>,
+    DisconnectGuard,
+    RecordContext,
+    Value,
+    String,
+);
+
+fn finish_responses_fast(
+    (outcome, mut guard, context, original, requested_model): PreparedResponses,
+    stream: bool,
+    reasoning_collapse: bool,
+) -> Response {
+    let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(response) => {
-            pipeline::record_entry(&RecordContext { status: i64::from(response.status().as_u16()), ..context }, None);
+            pipeline::record_entry(
+                &RecordContext { status: i64::from(response.status().as_u16()), ..context },
+                None,
+            );
             guard.complete();
             return response;
         }
@@ -382,41 +430,21 @@ async fn responses_endpoint_inner(
         Ok(ForwardOutcome::Native(response)) => native_response::respond(response, context, &mut guard),
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-            let model = requested_model.clone();
-            let request = original.clone();
-            // 状态码进记账上下文（明细里记的必须是客户端实际看到的那个码）
             let context = RecordContext { status: i64::from(status.as_u16()), ..context };
-            if stream {
-                let mut machine =
-                    responses::ResponsesStream::new(&model, &request, reasoning_collapse);
-                let transformed = pipeline::transformed_stream(
-                    source,
-                    context,
-                    pipeline::terminal::RESPONSES,
-                    move |input| match input {
-                        pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
-                        pipeline::TransformInput::Eof => machine.finish(),
-                    },
-                );
-                // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
-                guard.handoff();
-                return sse_response(status, transformed);
-            }
-            // 下游要非流式：内部收流，聚合成本协议的 JSON
-            let mut collector = responses::ResponsesCollector::new();
-            let received = collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
-            collector.finish();
-            let body = collector.into_response(&model, &request, reasoning_collapse && received);
-            // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
-            // 关着给 None，见 `capture_raw_json`）
-            let context = RecordContext {
-                raw_response: pipeline::capture_raw_json(&body),
-                ..context
-            };
-            pipeline::record_entry(&context, None);
-            // 记账已完成：解除断线兜底并注销取消令牌
-            guard.complete();
-            json_response(body)
+            let mut machine =
+                responses::ResponsesStream::new(&requested_model, &original, reasoning_collapse);
+            let transformed = pipeline::transformed_stream(
+                source,
+                context,
+                pipeline::terminal::RESPONSES,
+                move |input| match input {
+                    pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                    pipeline::TransformInput::Eof => machine.finish(),
+                },
+            );
+            // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
+            guard.handoff();
+            sse_response(status, transformed)
         }
         Ok(ForwardOutcome::Completion { body: chat }) => {
             // 上游走了聚合路径（本不该发生：我们恒要流式，但 CatPaw 等
@@ -450,7 +478,9 @@ async fn responses_endpoint_inner(
             // （见 `api::chat` 同名分支的说明）。
             logging::console_line("[Model]", &format!("❌ {message}"));
             let response = error_response(context, &error, |status, error| {
-                if let Some(response) = native_response::error_response(WireProtocol::Responses, status, error) { return response; }
+                if let Some(response) = native_response::error_response(WireProtocol::Responses, status, error) {
+                    return response;
+                }
                 let code = anthropic::responses_error_code(status);
                 let mut mapped = GatewayError::with_status(i32::from(status), error.message.clone())
                     .with_code(code)
@@ -463,6 +493,98 @@ async fn responses_endpoint_inner(
             // 记账已完成（含手动终止的 408）：解除兜底并注销令牌
             guard.complete();
             response
+        }
+    }
+}
+
+async fn finish_responses_non_stream(
+    (outcome, mut guard, context, original, requested_model): PreparedResponses,
+    reasoning_collapse: bool,
+) -> Response {
+    if let Ok(Ok(ForwardOutcome::Stream { status, stream: source })) = outcome {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+        let context = RecordContext { status: i64::from(status.as_u16()), ..context };
+        // 下游要非流式：内部收流，聚合成本协议的 JSON
+        let mut collector = responses::ResponsesCollector::new();
+        let received =
+            collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
+        collector.finish();
+        let body = collector.into_response(&requested_model, &original, reasoning_collapse && received);
+        // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
+        // 关着给 None，见 `capture_raw_json`）
+        let context = RecordContext {
+            raw_response: pipeline::capture_raw_json(&body),
+            ..context
+        };
+        pipeline::record_entry(&context, None);
+        // 记账已完成：解除断线兜底并注销取消令牌
+        guard.complete();
+        return json_response(body);
+    }
+    finish_responses_fast((outcome, guard, context, original, requested_model), false, reasoning_collapse)
+}
+
+fn finish_responses_late(
+    (outcome, mut guard, context, original, requested_model): PreparedResponses,
+    reasoning_collapse: bool,
+) -> queued_sse::LateSseResult {
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(response) => {
+            pipeline::record_entry(
+                &RecordContext { status: i64::from(response.status().as_u16()), ..context },
+                None,
+            );
+            guard.complete();
+            return queued_sse::catpaw_late_result(WireProtocol::Responses, response);
+        }
+    };
+    match outcome {
+        Ok(ForwardOutcome::Native(response)) => {
+            native_response::respond_late(response, context, &mut guard)
+        }
+        Ok(ForwardOutcome::Stream { status, stream: source }) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            let context = RecordContext { status: i64::from(status.as_u16()), ..context };
+            let mut machine =
+                responses::ResponsesStream::new(&requested_model, &original, reasoning_collapse);
+            let transformed = pipeline::transformed_stream(
+                source,
+                context,
+                pipeline::terminal::RESPONSES,
+                move |input| match input {
+                    pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                    pipeline::TransformInput::Eof => machine.finish(),
+                },
+            );
+            guard.handoff();
+            queued_sse::LateSseResult::Stream(transformed)
+        }
+        Ok(ForwardOutcome::Completion { body: chat }) => {
+            let response = responses::responses_from_chat(
+                &chat,
+                &requested_model,
+                &original,
+                reasoning_collapse,
+            );
+            let context = RecordContext {
+                raw_response: pipeline::capture_raw_json(&response),
+                ..context
+            };
+            pipeline::record_entry(&context, None);
+            guard.complete();
+            queued_sse::LateSseResult::Frames(responses::completion_events(&response))
+        }
+        Err(error) => {
+            let status = i64::from(error.http_status().as_u16());
+            let message = error.message.clone();
+            logging::console_line("[Model]", &format!("❌ {message}"));
+            pipeline::record_entry(&RecordContext { status, ..context }, Some(message.clone()));
+            guard.complete();
+            queued_sse::LateSseResult::ErrorFrames(queued_sse::error_frames(
+                WireProtocol::Responses,
+                &message,
+            ))
         }
     }
 }
@@ -641,21 +763,10 @@ async fn messages_endpoint_inner(
     if let Some(token) = cancellation::register(&telemetry_id) {
         telemetry.set_cancel_token(token);
     }
-    let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
-    let outcome = Box::pin(forward_chat(
-        &state,
-        chat_body,
-        native,
-        &headers,
-        stream,
-        dedupe_key,
-        scope,
-        telemetry.clone(),
-    ))
-    .await;
+    let guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
     let context = RecordContext {
         stats: state.request_stats(),
-        telemetry,
+        telemetry: telemetry.clone(),
         started_at,
         model: requested_model.clone(),
         // 下游原始名取自客户端原始请求体（转换前的 model 字段）
@@ -672,90 +783,143 @@ async fn messages_endpoint_inner(
         is_test: false,
         is_stream: stream,
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
-        source: source.clone(),
+        source,
     };
-
-    let outcome = match pipeline::catpaw_output::converted_outcome(outcome, &context.telemetry,
-        &raw, &requested_model, stream, false, false).await {
-        Ok(outcome) => outcome,
-        Err(response) => {
-            pipeline::record_entry(&RecordContext { status: i64::from(response.status().as_u16()), ..context }, None);
-            guard.complete();
-            return response;
-        }
-    };
-    match outcome {
-        Ok(ForwardOutcome::Native(mut response)) => {
-            if let Some(plan) = safeguard_plan {
-                let is_ok = (200..300).contains(&response.status);
-                if is_ok && response.protocol == WireProtocol::Anthropic {
-                    match &mut response.body {
-                        crate::server::core::upstream::native::NativeBody::Json(body) => {
-                            Box::pin(plan.inject_non_streaming(body)).await;
-                        }
-                        crate::server::core::upstream::native::NativeBody::Stream(_) => {
-                            if let crate::server::core::upstream::native::NativeBody::Stream(source) = std::mem::replace(
-                                &mut response.body,
-                                crate::server::core::upstream::native::NativeBody::Json(Value::Null),
-                            ) {
-                                response.body = crate::server::core::upstream::native::NativeBody::Stream(
-                                    plan.wrap_anthropic_sse_stream(source),
-                                );
+    let keepalive_interval = stream.then(config::stream_keepalive_interval).flatten();
+    let prepare_fut = async move {
+        let outcome = Box::pin(forward_chat(
+            &state,
+            chat_body,
+            native,
+            &headers,
+            stream,
+            dedupe_key,
+            scope,
+            telemetry.clone(),
+        ))
+        .await;
+        let outcome = match pipeline::catpaw_output::converted_outcome(
+            outcome,
+            &telemetry,
+            &raw,
+            &requested_model,
+            stream,
+            false,
+            false,
+        )
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(response) => {
+                return (PreparedMessages::CatPaw(response), guard, context, requested_model, None);
+            }
+        };
+        let (prepared, safeguard_plan) = match outcome {
+            Ok(ForwardOutcome::Native(mut response)) => {
+                if let Some(plan) = safeguard_plan {
+                    let is_ok = (200..300).contains(&response.status);
+                    if is_ok && response.protocol == WireProtocol::Anthropic {
+                        match &mut response.body {
+                            crate::server::core::upstream::native::NativeBody::Json(body) => {
+                                Box::pin(plan.inject_non_streaming(body)).await;
+                            }
+                            crate::server::core::upstream::native::NativeBody::Stream(_) => {
+                                if let crate::server::core::upstream::native::NativeBody::Stream(source) = std::mem::replace(
+                                    &mut response.body,
+                                    crate::server::core::upstream::native::NativeBody::Json(Value::Null),
+                                ) {
+                                    response.body = crate::server::core::upstream::native::NativeBody::Stream(
+                                        plan.wrap_anthropic_sse_stream(source),
+                                    );
+                                }
                             }
                         }
                     }
                 }
+                (PreparedMessages::Native(response), None)
             }
-            native_response::respond(response, context, &mut guard)
-        }
-        Ok(ForwardOutcome::Stream { status, stream: source }) => {
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
-            let model = requested_model.clone();
-            let context = RecordContext { status: i64::from(status.as_u16()), ..context };
-            if stream {
-                let mut machine = anthropic::AnthropicStream::new(&model, Some(input_estimate));
-                let transformed = pipeline::transformed_stream(
-                    source,
-                    context,
-                    pipeline::terminal::ANTHROPIC,
-                    move |input| match input {
-                        pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
-                        pipeline::TransformInput::Eof => machine.finish(),
-                    },
-                );
-                let transformed = match safeguard_plan {
-                    Some(plan) if status.is_success() => plan.wrap_anthropic_sse_stream(transformed),
-                    _ => transformed,
-                };
-                // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
-                guard.handoff();
-                return sse_response(status, transformed);
+            Ok(ForwardOutcome::Stream { status, stream: source }) => {
+                (PreparedMessages::Stream { status, stream: source }, safeguard_plan)
             }
-            let mut collector = anthropic::AnthropicCollector::new();
-            collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
-            collector.finish();
-            let mut body = collector.into_response(&model);
-            if let Some(plan) = safeguard_plan {
-                if status.is_success() {
-                    Box::pin(plan.inject_non_streaming(&mut body)).await;
+            Ok(ForwardOutcome::Completion { body: chat }) => {
+                let mut response = anthropic::anthropic_from_chat(&chat, &requested_model);
+                if let Some(plan) = safeguard_plan {
+                    Box::pin(plan.inject_non_streaming(&mut response)).await;
                 }
+                (PreparedMessages::Completion(response), None)
             }
-            // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
-            // 关着给 None，见 `capture_raw_json`）
-            let context = RecordContext {
-                raw_response: pipeline::capture_raw_json(&body),
-                ..context
-            };
-            pipeline::record_entry(&context, None);
-            // 记账已完成：解除断线兜底并注销取消令牌
+            Err(error) => (PreparedMessages::Error(error), None),
+        };
+        (prepared, guard, context, requested_model, safeguard_plan)
+    };
+    if let Some(interval) = keepalive_interval {
+        return queued_sse::respond_or_queue(
+            interval,
+            prepare_fut,
+            move |ready| finish_messages_fast(ready, input_estimate),
+            move |ready| finish_messages_late(ready, input_estimate),
+        )
+        .await;
+    }
+    let ready = prepare_fut.await;
+    if stream {
+        return finish_messages_fast(ready, input_estimate);
+    }
+    finish_messages_non_stream(ready).await
+}
+
+enum PreparedMessages {
+    CatPaw(Response),
+    Native(crate::server::core::upstream::native::NativeResponse),
+    Stream { status: u16, stream: queued_sse::FrameStream },
+    Completion(Value),
+    Error(GatewayError),
+}
+
+type PreparedMessagesTuple = (
+    PreparedMessages,
+    DisconnectGuard,
+    RecordContext,
+    String,
+    Option<safeguards::SafeguardPlan>,
+);
+
+fn finish_messages_fast(
+    (prepared, mut guard, context, requested_model, safeguard_plan): PreparedMessagesTuple,
+    input_estimate: i64,
+) -> Response {
+    match prepared {
+        PreparedMessages::CatPaw(response) => {
+            pipeline::record_entry(
+                &RecordContext { status: i64::from(response.status().as_u16()), ..context },
+                None,
+            );
             guard.complete();
-            json_response(body)
+            response
         }
-        Ok(ForwardOutcome::Completion { body: chat }) => {
-            let mut response = anthropic::anthropic_from_chat(&chat, &requested_model);
-            if let Some(plan) = safeguard_plan {
-                Box::pin(plan.inject_non_streaming(&mut response)).await;
-            }
+        PreparedMessages::Native(response) => native_response::respond(response, context, &mut guard),
+        PreparedMessages::Stream { status, stream: source } => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            let context = RecordContext { status: i64::from(status.as_u16()), ..context };
+            let mut machine = anthropic::AnthropicStream::new(&requested_model, Some(input_estimate));
+            let transformed = pipeline::transformed_stream(
+                source,
+                context,
+                pipeline::terminal::ANTHROPIC,
+                move |input| match input {
+                    pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                    pipeline::TransformInput::Eof => machine.finish(),
+                },
+            );
+            let transformed = match safeguard_plan {
+                Some(plan) if status.is_success() => plan.wrap_anthropic_sse_stream(transformed),
+                _ => transformed,
+            };
+            // 收尾移交给响应流（守卫不再兜底；令牌保持登记到流结束）
+            guard.handoff();
+            sse_response(status, transformed)
+        }
+        PreparedMessages::Completion(response) => {
             let context = RecordContext {
                 raw_response: pipeline::capture_raw_json(&response),
                 ..context
@@ -765,18 +929,108 @@ async fn messages_endpoint_inner(
             guard.complete();
             json_response(response)
         }
-        Err(error) => {
+        PreparedMessages::Error(error) => {
             let message = error.message.clone();
             // 只在终端：`error_response` 会把同一条 message 记进请求日志
             // （见 `api::chat` 同名分支的说明）。
             logging::console_line("[Model]", &format!("❌ {message}"));
             let response = error_response(context, &error, |status, error| {
-                if let Some(response) = native_response::error_response(WireProtocol::Anthropic, status, error) { return response; }
+                if let Some(response) = native_response::error_response(WireProtocol::Anthropic, status, error) {
+                    return response;
+                }
                 anthropic_error_response_with_status(status, error)
             });
             // 记账已完成（含手动终止的 408）：解除兜底并注销令牌
             guard.complete();
             response
+        }
+    }
+}
+
+async fn finish_messages_non_stream(
+    (prepared, mut guard, context, requested_model, safeguard_plan): PreparedMessagesTuple,
+) -> Response {
+    if let PreparedMessages::Stream { status, stream: source } = prepared {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+        let context = RecordContext { status: i64::from(status.as_u16()), ..context };
+        let mut collector = anthropic::AnthropicCollector::new();
+        collect_stream(source, &context.telemetry, &mut |chunk| collector.push(chunk)).await;
+        collector.finish();
+        let mut body = collector.into_response(&requested_model);
+        if let Some(plan) = safeguard_plan {
+            if status.is_success() {
+                Box::pin(plan.inject_non_streaming(&mut body)).await;
+            }
+        }
+        // 响应正文在记账前定稿（完整 JSON 文本；序列化失败或调试模式
+        // 关着给 None，见 `capture_raw_json`）
+        let context = RecordContext {
+            raw_response: pipeline::capture_raw_json(&body),
+            ..context
+        };
+        pipeline::record_entry(&context, None);
+        // 记账已完成：解除断线兜底并注销取消令牌
+        guard.complete();
+        return json_response(body);
+    }
+    finish_messages_fast((prepared, guard, context, requested_model, safeguard_plan), 0)
+}
+
+fn finish_messages_late(
+    (prepared, mut guard, context, requested_model, safeguard_plan): PreparedMessagesTuple,
+    input_estimate: i64,
+) -> queued_sse::LateSseResult {
+    match prepared {
+        PreparedMessages::CatPaw(response) => {
+            pipeline::record_entry(
+                &RecordContext { status: i64::from(response.status().as_u16()), ..context },
+                None,
+            );
+            guard.complete();
+            queued_sse::catpaw_late_result(WireProtocol::Anthropic, response)
+        }
+        PreparedMessages::Native(response) => {
+            native_response::respond_late(response, context, &mut guard)
+        }
+        PreparedMessages::Stream { status, stream: source } => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            let context = RecordContext { status: i64::from(status.as_u16()), ..context };
+            let mut machine = anthropic::AnthropicStream::new(&requested_model, Some(input_estimate));
+            let transformed = pipeline::transformed_stream(
+                source,
+                context,
+                pipeline::terminal::ANTHROPIC,
+                move |input| match input {
+                    pipeline::TransformInput::Chunk(chunk) => machine.push(chunk),
+                    pipeline::TransformInput::Eof => machine.finish(),
+                },
+            );
+            let transformed = match safeguard_plan {
+                Some(plan) if status.is_success() => plan.wrap_anthropic_sse_stream(transformed),
+                _ => transformed,
+            };
+            guard.handoff();
+            queued_sse::LateSseResult::Stream(transformed)
+        }
+        PreparedMessages::Completion(response) => {
+            let context = RecordContext {
+                raw_response: pipeline::capture_raw_json(&response),
+                ..context
+            };
+            pipeline::record_entry(&context, None);
+            guard.complete();
+            queued_sse::LateSseResult::Frames(queued_sse::anthropic_completion_events(&response))
+        }
+        PreparedMessages::Error(error) => {
+            let status = i64::from(error.http_status().as_u16());
+            let message = error.message.clone();
+            logging::console_line("[Model]", &format!("❌ {message}"));
+            pipeline::record_entry(&RecordContext { status, ..context }, Some(message.clone()));
+            guard.complete();
+            queued_sse::LateSseResult::ErrorFrames(queued_sse::error_frames(
+                WireProtocol::Anthropic,
+                &message,
+            ))
         }
     }
 }

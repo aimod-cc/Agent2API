@@ -32,18 +32,29 @@ pub fn split_provider_prefixed_model(model: &str) -> Option<(String, String)> {
     split_provider_prefixed_model_with(model, &custom_list)
 }
 
+/// 将连续空白字符与 `/` 折叠为单个 `-`，并去掉首尾 `-`。
+pub(crate) fn collapse_whitespace_hyphen(text: &str) -> String {
+    crate::server::core::hermes_models::collapse_whitespace_hyphen(text)
+}
+
 fn match_provider_token(token: &str, providers: &[(String, String)]) -> Option<String> {
     let token = token.trim();
     if token.is_empty() {
         return None;
     }
-    // 先匹配英文 provider_id，再匹配中文显示名
+    // 先匹配英文 provider_id，再匹配原始显示名，最后兜底无空格折叠展示名
     if let Some((id, _)) = providers.iter().find(|(id, _)| id.eq_ignore_ascii_case(token)) {
         return Some(id.clone());
     }
     for (id, label) in providers {
         let label = label.trim();
         if !label.is_empty() && label.eq_ignore_ascii_case(token) {
+            return Some(id.clone());
+        }
+    }
+    for (id, label) in providers {
+        let collapsed = collapse_whitespace_hyphen(label);
+        if !collapsed.is_empty() && collapsed.eq_ignore_ascii_case(token) {
             return Some(id.clone());
         }
     }
@@ -86,6 +97,11 @@ fn split_provider_prefixed_model_with(model: &str, custom_list: &[Value]) -> Opt
         return None;
     }
     let mut all_ids = all_provider_ids();
+    for meta in super::super::PROVIDERS {
+        if !all_ids.iter().any(|existing| existing.eq_ignore_ascii_case(meta.id)) {
+            all_ids.push(meta.id.to_string());
+        }
+    }
     for provider in custom_list {
         if let Some(id) = provider.get("id").and_then(Value::as_str) {
             if !id.is_empty() && !all_ids.iter().any(|existing| existing.eq_ignore_ascii_case(id)) {
@@ -574,5 +590,59 @@ mod tests {
         assert_eq!(split_provider_prefixed_model_from_providers("glm-4.6", &providers), None);
         assert_eq!(split_provider_prefixed_model_from_providers("/小浣熊", &providers), None);
         assert_eq!(split_provider_prefixed_model_from_providers("glm-4.6/", &providers), None);
+    }
+
+    #[test]
+    fn matches_collapsed_hyphen_provider_labels_for_hermes() {
+        let providers = vec![
+            ("workbuddy".to_string(), "WorkBuddy 国内版".to_string()),
+            ("custom-today".to_string(), "Today AI（国内站）".to_string()),
+            ("custom-marvis".to_string(), "腾讯 Marvis".to_string()),
+            ("custom-slash".to_string(), "Foo / Bar".to_string()),
+            ("custom-empty".to_string(), "  /  ".to_string()),
+        ];
+        assert_eq!(
+            split_provider_prefixed_model_from_providers(
+                "WorkBuddy-国内版/deepseek-v4.1-flash",
+                &providers
+            ),
+            Some(("workbuddy".to_string(), "deepseek-v4.1-flash".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers(
+                "workbuddy-国内版/deepseek-v4.1-flash",
+                &providers
+            ),
+            Some(("workbuddy".to_string(), "deepseek-v4.1-flash".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers(
+                "Today-AI（国内站）/kimi-k3.2-flash",
+                &providers
+            ),
+            Some(("custom-today".to_string(), "kimi-k3.2-flash".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers(
+                "腾讯-Marvis/deepseek-v4.1-flash-official",
+                &providers
+            ),
+            Some((
+                "custom-marvis".to_string(),
+                "deepseek-v4.1-flash-official".to_string()
+            ))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("Foo-Bar/model-x", &providers),
+            Some(("custom-slash".to_string(), "model-x".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("model-x/Foo-Bar", &providers),
+            Some(("custom-slash".to_string(), "model-x".to_string()))
+        );
+        assert_eq!(
+            split_provider_prefixed_model_from_providers("/model-x", &providers),
+            None
+        );
     }
 }

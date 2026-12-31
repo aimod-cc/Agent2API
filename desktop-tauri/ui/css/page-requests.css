@@ -510,6 +510,11 @@
 .req-signal-seg.is-privacy-warn:hover {
   background: color-mix(in srgb, var(--warn) 20%, transparent);
 }
+.req-signal-seg.is-info .req-sig-ico { color: var(--info); }
+.req-signal-seg.is-info:hover {
+  background: color-mix(in srgb, var(--info) 11%, transparent);
+  color: var(--text);
+}
 .req-signal-seg.is-privacy .req-sig-ico { color: var(--intl); }
 .req-signal-seg.is-privacy:hover {
   background: color-mix(in srgb, var(--intl) 11%, transparent);

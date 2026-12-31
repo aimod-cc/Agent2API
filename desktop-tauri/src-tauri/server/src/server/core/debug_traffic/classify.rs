@@ -406,6 +406,21 @@ fn has_structured_business_error(body: Option<&str>) -> bool {
             .is_some_and(|msg| !msg.trim().is_empty())
 }
 
+/// 判断上游协议是否属于非标准 4 协议（标准：`chat_completions` / `responses` / `anthropic` / `gemini`）。
+///
+/// 覆盖 `proprietary`、`acp`、`systemone`、`claude_cli`、`ai_sdk_ndjson`、`chatglm_snapshot` 等自定义/私有协议。
+pub fn is_non_standard_upstream_protocol(protocol: Option<&str>) -> bool {
+    let Some(raw) = protocol.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let normalized = crate::server::core::upstream::usage::normalize_protocol(raw);
+    !normalized.is_empty()
+        && !matches!(
+            normalized.as_str(),
+            "chat_completions" | "responses" | "anthropic" | "gemini"
+        )
+}
+
 fn sse_event_has_valid_output(value: &Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
@@ -462,6 +477,60 @@ fn sse_event_has_valid_output(value: &Value) -> bool {
     {
         return true;
     }
+    if let Some(message) = obj.get("message").and_then(Value::as_object) {
+        let has_text = message
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+            || message
+                .get("reasoningContent")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            || message
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+        let has_content_item = message
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                        || item
+                            .get("reasoningContent")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                        || item
+                            .get("reasoning_content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                        || (matches!(
+                            item.get("type").and_then(Value::as_str),
+                            Some("tool_use" | "tool_call")
+                        ) && (item
+                            .get("toolName")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.is_empty())
+                            || item
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())))
+                        || item
+                            .get("tool_calls")
+                            .and_then(Value::as_array)
+                            .is_some_and(|arr| !arr.is_empty())
+                })
+            });
+        let has_tool_calls = message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| !arr.is_empty());
+        if has_text || has_content_item || has_tool_calls {
+            return true;
+        }
+    }
     if let Some(kind) = obj.get("type").and_then(Value::as_str) {
         if matches!(
             kind,
@@ -497,6 +566,30 @@ pub fn inspect_2xx_response_error(
     response_body: Option<&str>,
     stream_error: Option<&str>,
 ) -> Option<(ErrorCaptureCategory, String)> {
+    inspect_2xx_response_error_with_context(
+        response_status,
+        response_headers,
+        response_body,
+        stream_error,
+        None,
+        false,
+    )
+}
+
+/// 带上游协议与下游有效产出上下文的 HTTP 2xx 响应巡检。
+///
+/// 仅在存在合法数据帧、无解析失败、无 error 事件且无流错误信息时，
+/// 对非标准私有协议或已向下游产出有效内容的响应豁免 `empty_stream` 误报。
+pub fn inspect_2xx_response_error_with_context(
+    response_status: Option<u16>,
+    response_headers: Option<&Value>,
+    response_body: Option<&str>,
+    stream_error: Option<&str>,
+    upstream_protocol: Option<&str>,
+    downstream_has_output: bool,
+) -> Option<(ErrorCaptureCategory, String)> {
+    let active_stream_error = stream_error.filter(|s| !s.trim().is_empty());
+    let non_standard_protocol = is_non_standard_upstream_protocol(upstream_protocol);
     let status = response_status?;
     if !(200..300).contains(&status) || status == 204 {
         return None;
@@ -593,6 +686,14 @@ pub fn inspect_2xx_response_error(
             ));
         }
         if !saw_valid_output {
+            if saw_data_payload
+                && parse_failures == 0
+                && !saw_error_event
+                && active_stream_error.is_none()
+                && (downstream_has_output || non_standard_protocol)
+            {
+                return None;
+            }
             let reason = if !saw_data_payload {
                 "HTTP 200 SSE 空流（无有效数据帧）"
             } else {
@@ -617,6 +718,7 @@ pub fn inspect_2xx_response_error(
         || (trimmed.contains('\n') && trimmed.starts_with('{') && serde_json::from_str::<Value>(trimmed).is_err());
     if looks_ndjson {
         let mut saw_valid = false;
+        let mut saw_json_frame = false;
         let mut parse_failures = 0usize;
         for line in raw.lines() {
             let line = line.trim();
@@ -625,6 +727,7 @@ pub fn inspect_2xx_response_error(
             }
             match serde_json::from_str::<Value>(line) {
                 Ok(parsed) => {
+                    saw_json_frame = true;
                     if let Some(msg) = extract_json_error_message(&parsed) {
                         return Some((ErrorCaptureCategory::StreamError, msg));
                     }
@@ -645,6 +748,13 @@ pub fn inspect_2xx_response_error(
             ));
         }
         if !saw_valid {
+            if saw_json_frame
+                && parse_failures == 0
+                && active_stream_error.is_none()
+                && (downstream_has_output || non_standard_protocol)
+            {
+                return None;
+            }
             return Some((
                 ErrorCaptureCategory::EmptyStream,
                 stream_error

@@ -1039,5 +1039,6 @@
   "（已跑）": "",
   "（插件未就绪，保留原配置）": "",
   "（能量 / 连登读数本次未取到）": "(Energy / streak readings unavailable this time)",
-  "，日活保活 {n} 个": ", {n} kept alive"
+  "，日活保活 {n} 个": ", {n} kept alive",
+  "清空后将删除所有历史签到明细，无法恢复。": "Clearing will delete all historical check-in records. This cannot be undone."
 }

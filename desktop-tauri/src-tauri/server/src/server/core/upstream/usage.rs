@@ -1408,8 +1408,12 @@ impl RequestTelemetry {
         }
         let mut guard = self.lock();
         if guard.upstream_protocol != normalized {
-            guard.upstream_protocol = normalized;
+            guard.upstream_protocol = normalized.clone();
             self.flush_live(&guard);
+        }
+        drop(guard);
+        if let Some(capture) = self.capture() {
+            capture.set_upstream_protocol(&normalized);
         }
     }
 
@@ -1418,6 +1422,10 @@ impl RequestTelemetry {
         if !guard.upstream_protocol.is_empty() {
             guard.upstream_protocol.clear();
             self.flush_live(&guard);
+        }
+        drop(guard);
+        if let Some(capture) = self.capture() {
+            capture.set_upstream_protocol("");
         }
     }
 
@@ -1469,6 +1477,9 @@ impl RequestTelemetry {
         self.enter_phase(&mut guard, LogPhase::Streaming);
         self.flush_live(&guard);
         drop(guard);
+        if let Some(capture) = self.capture() {
+            capture.mark_downstream_output();
+        }
         if let Some(parent) = self.mirror_target() {
             parent.note_first_content(at_ms);
         }
@@ -1476,6 +1487,7 @@ impl RequestTelemetry {
 
     /// 流结束时写入紧凑采样摘要（若摘要含语义首字，同步校准 `first_content_at` 与 `first_response_at`）。
     pub fn commit_stream_timing(&self, summary: super::stream_timing::StreamTimingSummary) {
+        let has_content = summary.first_content_at.is_some();
         let mut guard = self.lock();
         if let Some(at) = summary.first_content_at {
             if guard.first_content_at.is_none() {
@@ -1485,6 +1497,11 @@ impl RequestTelemetry {
         }
         guard.stream_timing = Some(summary.clone());
         drop(guard);
+        if has_content {
+            if let Some(capture) = self.capture() {
+                capture.mark_downstream_output();
+            }
+        }
         if let Some(parent) = self.mirror_target() {
             parent.commit_stream_timing(summary);
         }

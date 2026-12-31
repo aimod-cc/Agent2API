@@ -42,7 +42,8 @@ impl TokenUsage {
             prompt: first_count(object, PROMPT_KEYS),
             completion: first_count(object, COMPLETION_KEYS),
             total: first_count(object, TOTAL_KEYS),
-            cache_read: cache_count(object, CACHE_READ_KEYS),
+            cache_read: cache_count(object, CACHE_READ_KEYS)
+            .or_else(|| token_count(usage.pointer("/completion_tokens_details/cached_tokens"))),
             cache_creation: preferred_count([
                 cache_count(object, CACHE_CREATION_KEYS),
                 creation_breakdown(object),
@@ -270,4 +271,38 @@ fn set_detail(object: &mut Map<String, Value>, container: &str, key: &str, count
     let details = object.entry(container.to_string()).or_insert_with(|| json!({}));
     if !details.is_object() { *details = json!({}); }
     details.as_object_mut().is_some_and(|details| set_count(details, key, count))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_chat_falls_back_to_completion_cached_tokens_only_when_standard_missing() {
+        let fallback_only = json!({
+            "prompt_tokens": 1000,
+            "completion_tokens": 120,
+            "completion_tokens_details": { "cached_tokens": 800 }
+        });
+        let parsed = TokenUsage::from_chat(&fallback_only).expect("parse fallback usage");
+        assert_eq!(parsed.cache_read, Some(800));
+
+        let both_present = json!({
+            "prompt_tokens": 1000,
+            "completion_tokens": 120,
+            "prompt_tokens_details": { "cached_tokens": 600 },
+            "completion_tokens_details": { "cached_tokens": 800 }
+        });
+        let parsed_both = TokenUsage::from_chat(&both_present).expect("parse standard usage");
+        assert_eq!(parsed_both.cache_read, Some(600));
+
+        let explicit_zero = json!({
+            "prompt_tokens": 1000,
+            "completion_tokens": 120,
+            "prompt_tokens_details": { "cached_tokens": 0 },
+            "completion_tokens_details": { "cached_tokens": 800 }
+        });
+        let parsed_zero = TokenUsage::from_chat(&explicit_zero).expect("parse explicit zero usage");
+        assert_eq!(parsed_zero.cache_read, Some(0));
+    }
 }

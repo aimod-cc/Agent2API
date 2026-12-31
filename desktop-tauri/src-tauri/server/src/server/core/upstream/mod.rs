@@ -318,8 +318,25 @@ pub struct ForwardRequest {
 }
 
 pub(crate) fn plugin_session_id(headers: &HeaderMap, body: &Value) -> String {
+    let valid = |value: &str| value.len() <= 1024 && !value.contains('\0');
     route_state::RouteState::explicit_conversation_id(headers, body)
-        .filter(|value| value.len() <= 1024 && !value.contains('\0')).unwrap_or_default()
+        .filter(|value| valid(value))
+        .or_else(|| {
+            body.get("prompt_cache_key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && valid(value))
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            headers
+                .get("x-deepseek-harness-session-id")
+                .and_then(|value| value.to_str().ok())
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && valid(value))
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
 }
 
 /// 转发结果：要么是可直接下发的流，要么是聚合好的 JSON
@@ -1678,5 +1695,32 @@ mod tests {
         let snap = telemetry.snapshot();
         assert!(snap.error.is_none(), "正常收口不应记错: {:?}", snap.error);
         assert_eq!((snap.prompt_tokens, snap.completion_tokens, snap.total_tokens), (6, 4, 10));
+    }
+
+    #[test]
+    fn plugin_session_id_supports_prompt_cache_key_and_dsh_header() {
+        let empty = HeaderMap::new();
+        let body_key = json!({ "prompt_cache_key": "codex-thread-1" });
+        assert_eq!(plugin_session_id(&empty, &body_key), "codex-thread-1");
+
+        let mut dsh_headers = HeaderMap::new();
+        dsh_headers.insert(
+            axum::http::header::HeaderName::from_static("x-deepseek-harness-session-id"),
+            axum::http::HeaderValue::from_static("dsh-session-42"),
+        );
+        assert_eq!(plugin_session_id(&dsh_headers, &json!({})), "dsh-session-42");
+
+        // 超过长度上限时忽略回落，避免异常超长会话键透传到插件
+        let long_key = "a".repeat(1025);
+        assert_eq!(
+            plugin_session_id(&empty, &json!({ "prompt_cache_key": long_key })),
+            ""
+        );
+        let mut long_headers = HeaderMap::new();
+        long_headers.insert(
+            axum::http::header::HeaderName::from_static("x-deepseek-harness-session-id"),
+            axum::http::HeaderValue::from_str(&long_key).unwrap(),
+        );
+        assert_eq!(plugin_session_id(&long_headers, &json!({})), "");
     }
 }

@@ -97,7 +97,7 @@ pub(super) const REQUEST_LIST_SELECT: &str = "row_id, id, ts, model, account_id,
           THEN COALESCE(json_extract(route, '$.visionCompatibility.mode'), '') ELSE '' END AS vision_mode, \
      CASE WHEN sensitive_hits <> '' AND sensitive_hits <> '[]' THEN 1 ELSE 0 END AS has_sensitive_hits, \
      CASE WHEN attempts > 1 OR (attempt_details <> '' AND attempt_details <> '[]' \
-          AND (instr(attempt_details, '\"retries\":[{') > 0 OR instr(attempt_details, '\"notice\":\"') > 0)) \
+          AND instr(attempt_details, '\"retries\":[{') > 0) \
           THEN 1 ELSE 0 END AS has_process_facts, \
      CASE WHEN attempts <= 1 AND attempt_details <> '' AND attempt_details <> '[]' \
           AND instr(attempt_details, '\"retries\":[{') > 0 AND json_valid(attempt_details) \
@@ -311,7 +311,7 @@ pub(super) const SQL_SUCCESS: &str = "status >= 200 AND status < 300 AND error I
 pub(super) const SQL_FAILED: &str = "(status <> 0 AND (status < 200 OR status >= 300 OR error IS NOT NULL))";
 const SQL_STREAM: &str = "(is_stream = 1 OR (is_stream IS NULL AND first_response_ms IS NOT NULL AND first_response_ms > 0 AND duration_ms > first_response_ms))";
 pub(super) const SQL_NON_STREAM: &str = "(is_stream = 0)";
-pub(super) const SQL_EVENT_RETRY: &str = "(attempts > 1 OR (attempt_details <> '' AND attempt_details <> '[]' AND (instr(attempt_details, '\"retries\":[{') > 0 OR instr(attempt_details, '\"notice\":\"') > 0)))";
+pub(super) const SQL_EVENT_RETRY: &str = "(attempts > 1 OR (attempt_details <> '' AND attempt_details <> '[]' AND instr(attempt_details, '\"retries\":[{') > 0))";
 pub(super) const SQL_EVENT_SENSITIVE: &str = "(sensitive_hits <> '' AND sensitive_hits <> '[]')";
 pub(super) const SQL_EVENT_PRIVACY: &str = "(privacy_hits <> '' AND privacy_hits <> '[]')";
 

@@ -140,21 +140,21 @@ function providerLabel(id: unknown): string {
 }
 
 /**
- * 这条请求是否有**值得展示的过程事实**（决定那枚「重试」标签显不显示）。
+ * 这条请求是否发生过**真实换号或内部退避重试**（决定那枚「重试」标签显不显示）。
  *
  * 判据为什么不是 `attempts > 1`：`attempts` 只数**账号轮换**（口径见后端
  * `TelemetrySnapshot::attempts`），同账号内的退避重试（11-128 敏感词拦截、瞬时 5xx、传输层
  * 失败、401 刷新）不计入它 —— 一次被 11-128 拦下、重试 3 次后成功的请求 `attempts` 仍是 1，
- * 旧口径下这类请求在列表里连标签都不出现。所以判据是「换过号 **或** 重试过 **或** 有过提示」。
+ * 旧口径下这类请求在列表里连标签都不出现。所以判据是「换过号 **或** 有内部退避重试」；
+ * 普通的 `notice`（如本地并发排队、代理回退直连等）不算重试，避免误标。
  *
  * 这是唯一一个**给宿主用的判断**（requests-panel.js 的 retryCell 调它）：判据要读明细内部的
- * 字段，让宿主自己拼一份就会有两份判据。敏感词那枚标签不在这里判 —— 它是同一列里另一枚标签
- *（`sensitiveHits`）的事，两者各自独立出现。
+ * 字段，让宿主自己拼一份就会有两份判据。敏感词、排队等标签各自独立判断。
  */
 function hasProcessFacts(entry: unknown): boolean {
   const row = asEntry(entry)
   if ((Number(row?.attempts) || 1) > 1) return true
-  return detailsOf(row).some(item => retriesOf(item).length > 0 || Boolean(item?.notice))
+  return detailsOf(row).some(item => retriesOf(item).length > 0)
 }
 
 /** 标签 → 面板类型（见 PanelKind 的说明） */

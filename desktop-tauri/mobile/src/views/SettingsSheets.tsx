@@ -292,6 +292,9 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
   const [selected, setSelected] = useState<RequestRow | null>(null)
   const [busy, setBusy] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [clearOpen, setClearOpen] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const [clearReports, setClearReports] = useState(false)
 
   const loadFilters = async () => {
     try {
@@ -370,6 +373,7 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
 
   const hasMore = entries.length < matchedTotal
   const hasExtraFilter = Boolean(providerFilter || modelFilter || timeRange !== 'all')
+  const hasAnyFilter = Boolean(filter !== 'all' || hasExtraFilter)
 
   const providerOptions: PickerOption[] = [
     { value: '', label: '全部提供商' },
@@ -407,16 +411,45 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
     }
   }
 
-  const handleClear = async () => {
+  const handleClear = async (clearAll: boolean) => {
+    if (clearing) return
+    setClearing(true)
     try {
-      await clearRequests('all')
-      setEntries([])
-      setMatchedTotal(0)
+      const bounds = resolveTimeBounds(timeRange)
+      const isAll = clearAll || !hasAnyFilter
+      const res = await clearRequests(
+        isAll
+          ? {
+              all: true,
+              clearRaw: true,
+              clearRequests: true,
+              clearReports: !hasAnyFilter ? clearReports : false,
+            }
+          : {
+              all: false,
+              status: filter === 'all' ? undefined : filter,
+              provider: providerFilter || undefined,
+              model: modelFilter || undefined,
+              start: bounds.start,
+              end: bounds.end,
+              clearRaw: true,
+              clearRequests: true,
+              clearReports: false,
+            },
+      )
+      setClearOpen(false)
+      setClearReports(false)
       setSelected(null)
-      void loadFilters()
-      store.toast('已清空请求日志', 'success')
+      const deleted = typeof res?.deleted === 'number' ? res.deleted : null
+      store.toast(
+        deleted !== null ? t('已清理 {n} 条请求记录', { n: deleted }) : t('已清空请求日志'),
+        'success',
+      )
+      await Promise.all([loadFilters(), load({ append: false, offset: 0 })])
     } catch (err) {
-      store.toast(err instanceof Error ? err.message : '清理失败', 'danger')
+      store.toast(err instanceof Error ? err.message : t('清理失败'), 'danger')
+    } finally {
+      setClearing(false)
     }
   }
 
@@ -517,7 +550,10 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
                 <button
                   type='button'
                   className='fc-btn is-danger is-sm is-pill'
-                  onClick={handleClear}
+                  onClick={() => {
+                    setClearReports(false)
+                    setClearOpen(true)
+                  }}
                 >
                   清空
                 </button>
@@ -753,6 +789,89 @@ export function RequestsSheet({ onClose }: { onClose: () => void }) {
         }}
         onClose={() => setPickerOpen(null)}
       />
+      <BottomSheet
+        open={clearOpen}
+        title={t('清理请求日志')}
+        onClose={() => {
+          if (!clearing) setClearOpen(false)
+        }}
+        footer={
+          hasAnyFilter ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+              <div style={{ display: 'flex', gap: 10, width: '100%' }}>
+                <button
+                  type='button'
+                  className='fc-btn is-tonal'
+                  style={{ flex: 1 }}
+                  disabled={clearing}
+                  onClick={() => void handleClear(false)}
+                >
+                  {clearing ? t('清理中…') : t('仅清当前筛选')}
+                </button>
+                <button
+                  type='button'
+                  className='fc-btn is-danger'
+                  style={{ flex: 1 }}
+                  disabled={clearing}
+                  onClick={() => void handleClear(true)}
+                >
+                  {clearing ? t('清理中…') : t('清空全部记录')}
+                </button>
+              </div>
+              <button
+                type='button'
+                className='fc-btn'
+                style={{ width: '100%' }}
+                disabled={clearing}
+                onClick={() => setClearOpen(false)}
+              >
+                {t('取消')}
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', gap: 10, width: '100%' }}>
+              <button
+                type='button'
+                className='fc-btn'
+                style={{ flex: 1 }}
+                disabled={clearing}
+                onClick={() => setClearOpen(false)}
+              >
+                {t('取消')}
+              </button>
+              <button
+                type='button'
+                className='fc-btn is-danger'
+                style={{ flex: 1 }}
+                disabled={clearing}
+                onClick={() => void handleClear(true)}
+              >
+                {clearing ? t('清理中…') : t('清空全部')}
+              </button>
+            </div>
+          )
+        }
+      >
+        <div style={{ fontSize: 14, color: 'var(--fc-text-secondary)', lineHeight: 1.5 }}>
+          {hasAnyFilter
+            ? t('可仅删除当前筛选命中的记录，或清空全部记录（均保留用量统计与报表）。')
+            : t('将清空全部请求记录与关联报文，默认保留用量统计与报表。')}
+        </div>
+        {!hasAnyFilter ? (
+          <ListGroup>
+            <ListItem
+              title={t('同时重置用量统计与报表')}
+              trailing={
+                <CommonSwitch
+                  checked={clearReports}
+                  disabled={clearing}
+                  onChange={setClearReports}
+                />
+              }
+            />
+          </ListGroup>
+        ) : null}
+      </BottomSheet>
     </>
   )
 }
@@ -778,6 +897,9 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
   const [level, setLevel] = useState<LogLevelFilter>('all')
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [debugMode, setDebugMode] = useState<DebugModeLevel>('off')
+  const [clearOpen, setClearOpen] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const hasFilter = level !== 'all'
 
   const load = async (lvl = level) => {
     try {
@@ -785,6 +907,26 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
       setLogs(page.entries || [])
     } catch {
       /* ignore */
+    }
+  }
+
+  const handleClear = async (clearAll: boolean) => {
+    if (clearing) return
+    setClearing(true)
+    try {
+      const isAll = clearAll || !hasFilter
+      const res = await clearLogs(isAll ? { all: true } : { level })
+      setClearOpen(false)
+      const removed = typeof res?.removed === 'number' ? res.removed : null
+      store.toast(
+        removed !== null ? t('已清理 {n} 条运行日志', { n: removed }) : t('已清空运行日志'),
+        'success',
+      )
+      await load(level)
+    } catch (err) {
+      store.toast(err instanceof Error ? err.message : t('清理失败'), 'danger')
+    } finally {
+      setClearing(false)
     }
   }
 
@@ -806,6 +948,7 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
   }, [])
 
   return (
+    <>
     <BottomSheet
       open
       title='运行日志'
@@ -863,15 +1006,7 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
             <button
               type='button'
               className='fc-btn is-danger is-sm is-pill'
-              onClick={async () => {
-                try {
-                  await clearLogs()
-                  setLogs([])
-                  store.toast('已清空运行日志', 'success')
-                } catch (err) {
-                  store.toast(err instanceof Error ? err.message : '清理失败', 'danger')
-                }
-              }}
+              onClick={() => setClearOpen(true)}
             >
               清空
             </button>
@@ -939,6 +1074,76 @@ export function LogsSheet({ onClose }: { onClose: () => void }) {
         })
       )}
     </BottomSheet>
+    <BottomSheet
+      open={clearOpen}
+      title={t('清空运行日志')}
+      onClose={() => {
+        if (!clearing) setClearOpen(false)
+      }}
+      footer={
+        hasFilter ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+            <div style={{ display: 'flex', gap: 10, width: '100%' }}>
+              <button
+                type='button'
+                className='fc-btn is-tonal'
+                style={{ flex: 1 }}
+                disabled={clearing}
+                onClick={() => void handleClear(false)}
+              >
+                {clearing ? t('清理中…') : t('仅清当前筛选')}
+              </button>
+              <button
+                type='button'
+                className='fc-btn is-danger'
+                style={{ flex: 1 }}
+                disabled={clearing}
+                onClick={() => void handleClear(true)}
+              >
+                {clearing ? t('清理中…') : t('清空全部')}
+              </button>
+            </div>
+            <button
+              type='button'
+              className='fc-btn'
+              style={{ width: '100%' }}
+              disabled={clearing}
+              onClick={() => setClearOpen(false)}
+            >
+              {t('取消')}
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', gap: 10, width: '100%' }}>
+            <button
+              type='button'
+              className='fc-btn'
+              style={{ flex: 1 }}
+              disabled={clearing}
+              onClick={() => setClearOpen(false)}
+            >
+              {t('取消')}
+            </button>
+            <button
+              type='button'
+              className='fc-btn is-danger'
+              style={{ flex: 1 }}
+              disabled={clearing}
+              onClick={() => void handleClear(true)}
+            >
+              {clearing ? t('清理中…') : t('清空全部')}
+            </button>
+          </div>
+        )
+      }
+    >
+      <div style={{ fontSize: 14, color: 'var(--fc-text-secondary)', lineHeight: 1.5 }}>
+        {hasFilter
+          ? t('可仅删除当前筛选命中的日志，或清空全部日志。清空后无法恢复。')
+          : t('将清空全部运行日志，清空后无法恢复。')}
+      </div>
+    </BottomSheet>
+    </>
   )
 }
 

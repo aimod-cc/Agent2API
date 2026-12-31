@@ -234,5 +234,10 @@
   "错误 {n}": "Erros {n}",
   "阅读模式": "Modo de leitura",
   "阅读模式，列表保持不动": "Modo de leitura: lista fixa",
-  "附加数据": "Dados adicionais"
+  "附加数据": "Dados adicionais",
+  "将清空全部运行日志，清空后无法恢复。": "Todos os logs de execução serão limpos. Esta ação não pode ser desfeita.",
+  "可仅删除当前筛选命中的日志，或清空全部日志。清空后无法恢复。": "Exclua apenas os logs do filtro atual ou limpe todos os logs. Esta ação não pode ser desfeita.",
+  "已清理 {n} 条运行日志": "{n} logs de execução limpos",
+  "已清空运行日志": "Logs de execução limpos",
+  "清理失败": "Falha ao limpar"
 }

@@ -469,5 +469,11 @@
   "（请求仍在转发中）": "(a requisição ainda está sendo encaminhada)",
   "（账号：{account}）": "(conta: {account})",
   "，{n}毫秒后重试": ", retry em {n}ms",
-  "，{n}秒后重试": ", retry em {n}s"
+  "，{n}秒后重试": ", retry em {n}s",
+  "排队": "Fila",
+  "同时重置用量统计与报表": "Redefinir também estatísticas e relatórios de uso",
+  "将清空全部请求记录与关联报文，默认保留用量统计与报表。": "Todos os registros de requisição e conteúdos relacionados serão limpos. Estatísticas e relatórios de uso são mantidos por padrão.",
+  "可仅删除当前筛选命中的记录，或清空全部记录（均保留用量统计与报表）。": "Exclua apenas os registros do filtro atual ou limpe todos os registros. Estatísticas e relatórios de uso são mantidos em ambos os casos.",
+  "已清理 {n} 条请求记录": "{n} registros de requisição limpos",
+  "已清空请求日志": "Logs de requisição limpos"
 }

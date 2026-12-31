@@ -1311,6 +1311,7 @@ pub fn gateway_router(state: ServerState) -> Router {
     let open = Router::new()
         .route("/v1/models", get(api::chat::list_models))
         .route("/claude-desktop/v1/models", get(api::chat::list_claude_desktop_models))
+        .route("/hermes/v1/models", get(api::chat::list_hermes_models))
         .route("/v1beta/models", get(api::gemini::list_models))
         .route("/v1/quota", get(api::quota::quota))
         .route("/v1/images/files/{id}", get(api::images::download))
@@ -1350,6 +1351,7 @@ pub fn gateway_router(state: ServerState) -> Router {
     let inference = Router::new()
         .route("/v1/chat/completions", post(api::chat::chat_completions))
         .route("/openai/v1/chat/completions", post(api::chat::chat_completions))
+        .route("/hermes/v1/chat/completions", post(api::chat::chat_completions))
         .route("/api/chat", post(api::ollama::chat))
         // GET 是 Responses 的 WebSocket 传输（Codex 会先试 wss），POST 仍是
         // 普通 HTTP 流式入口；两者共用同一套协议与转发链路。
@@ -1357,8 +1359,10 @@ pub fn gateway_router(state: ServerState) -> Router {
             "/v1/responses",
             get(api::responses_ws::responses_ws).post(api::protocol::responses_endpoint),
         )
+        .route("/hermes/v1/responses", post(api::protocol::responses_endpoint))
         .route("/v1/messages", post(api::protocol::messages_endpoint))
         .route("/claude-desktop/v1/messages", post(api::protocol::claude_desktop_messages_endpoint))
+        .route("/hermes/v1/messages", post(api::protocol::messages_endpoint))
         // GET /v1beta/models/{*spec} 与 POST /v1beta/models/{*spec} 共享同一通配路径，
         // 必须登记在同一个 Router 的同一条 route 上避免 matchit 合并冲突；
         // GET 在 require_api_key 中免拦截，由 get_model 自行做可选 KeyScope 鉴权。
@@ -1376,6 +1380,11 @@ pub fn gateway_router(state: ServerState) -> Router {
         )
         .route(
             "/claude-desktop/v1/messages/count_tokens",
+            post(api::chat::count_tokens)
+                .route_layer(axum::extract::DefaultBodyLimit::max(api::chat::MAX_COUNT_TOKENS_BYTES)),
+        )
+        .route(
+            "/hermes/v1/messages/count_tokens",
             post(api::chat::count_tokens)
                 .route_layer(axum::extract::DefaultBodyLimit::max(api::chat::MAX_COUNT_TOKENS_BYTES)),
         )
@@ -1517,6 +1526,7 @@ async fn cors(request: Request, next: Next) -> Response {
         && !path.starts_with("/v1/")
         && !path.starts_with("/v1beta/")
         && !path.starts_with("/claude-desktop/v1/")
+        && !path.starts_with("/hermes/v1/")
     {
         let query = request.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
         let line = format!("← {method} {path}{query}");
@@ -1807,6 +1817,7 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     if path.starts_with("/v1/")
         || path.starts_with("/claude-desktop/v1/")
+        || path.starts_with("/hermes/v1/")
         || path == "/api/chat"
         || path == "/openai/v1/chat/completions"
     {
@@ -1817,6 +1828,7 @@ async fn require_api_key(mut request: Request, next: Next) -> Response {
             path == "/v1/responses" && *request.method() == Method::GET;
         let auth_result = if path == "/v1/messages/count_tokens"
             || path == "/claude-desktop/v1/messages/count_tokens"
+            || path == "/hermes/v1/messages/count_tokens"
             || is_responses_ws_handshake
         {
             api::model_access::authenticate(request.headers(), "")

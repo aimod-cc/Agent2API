@@ -1657,3 +1657,175 @@ fn reprice_narrow_columns_preserve_service_tier_and_vision_compatibility_combina
 
     assert!(find("reprice-none").is_null());
 }
+
+#[test]
+fn queue_notice_only_is_excluded_from_retry_and_process_facts() {
+    use super::SummaryMode;
+
+    let make_detail = |retries: Vec<RetryEvent>, notice: Option<&str>| AttemptDetail {
+        provider: "test-provider".into(),
+        account: "a@example.com".into(),
+        account_id: String::new(),
+        candidate_id: String::new(),
+        member_id: String::new(),
+        model: "wire-model".into(),
+        reasoning: String::new(),
+        reason: String::new(),
+        sticky_hit: false,
+        started_at: None,
+        response_at: None,
+        finished_at: None,
+        status: Some(200),
+        error: None,
+        retries,
+        notice: notice.map(str::to_string),
+        body_bytes: None,
+        error_policy: None,
+        parallel_batch: None,
+        parallel_outcome: None,
+        proxy_mode: None,
+        proxy_label: None,
+        proxy_addr: None,
+    };
+
+    let make_queue_only = |id: &str, ts: i64| {
+        let mut item = entry(id, ts);
+        item.attempts = 1;
+        item.attempt_details = vec![make_detail(Vec::new(), Some("本地并发排队（等待 60.0 秒）"))];
+        item.route = json!({ "localQueueWaitMs": 60_000 });
+        item
+    };
+
+    let list_rows = |stats: &RequestStats| {
+        let plan = super::sql::FilterPlan::of(&RequestQuery::default());
+        stats
+            .db
+            .as_ref()
+            .unwrap()
+            .with(|conn| super::sql::select_page_list_desc(conn, &plan, 0, 10))
+            .expect("db handle should be available")
+            .expect("list query should succeed")
+    };
+
+    let now = crate::server::logging::now_ms();
+
+    // 场景 1：仅本地排队 notice（attempts=1、retries=[]）不计入重试，但保留排队耗时
+    let (_dir1, stats1) = temp_stats();
+    stats1.record(make_queue_only("queue-only", now));
+
+    let rows1 = list_rows(&stats1);
+    assert_eq!(rows1.len(), 1);
+    assert!(!rows1[0].has_process_facts);
+    assert_eq!(rows1[0].local_queue_wait_ms, Some(60_000));
+
+    let full1 = stats1.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Full,
+        ..Default::default()
+    });
+    assert_eq!(full1["summary"]["retried"], 0);
+    assert_eq!(full1["entries"][0]["hasProcessFacts"], false);
+    assert_eq!(full1["entries"][0]["queueWaitMs"], 60_000);
+
+    let facets1 = stats1.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Facets,
+        ..Default::default()
+    });
+    assert_eq!(facets1["summary"]["retried"], 0);
+    assert!(ids(
+        &stats1,
+        RequestQuery {
+            event: Some("retry".into()),
+            list_only: true,
+            ..Default::default()
+        }
+    )
+    .is_empty());
+
+    // 场景 2：加入真正的换号重试（attempts=2），仅该条命中重试
+    let mut switched = entry("retry-attempts", now + 1);
+    switched.attempts = 2;
+    stats1.record(switched);
+
+    let rows_switched = list_rows(&stats1);
+    let switched_row = rows_switched.iter().find(|r| r.id == "retry-attempts").unwrap();
+    let queue_row = rows_switched.iter().find(|r| r.id == "queue-only").unwrap();
+    assert!(switched_row.has_process_facts);
+    assert!(!queue_row.has_process_facts);
+    assert_eq!(queue_row.local_queue_wait_ms, Some(60_000));
+
+    let full_switched = stats1.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Full,
+        ..Default::default()
+    });
+    assert_eq!(full_switched["summary"]["retried"], 1);
+    let facets_switched = stats1.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Facets,
+        ..Default::default()
+    });
+    assert_eq!(facets_switched["summary"]["retried"], 1);
+    assert_eq!(
+        ids(
+            &stats1,
+            RequestQuery {
+                event: Some("retry".into()),
+                list_only: true,
+                ..Default::default()
+            }
+        ),
+        ["retry-attempts"]
+    );
+
+    // 场景 3：加入真正的内部退避重试（attempts=1、retries 非空），仅该条命中重试且同时保留排队耗时
+    let (_dir2, stats2) = temp_stats();
+    stats2.record(make_queue_only("queue-only", now));
+
+    let mut internal = entry("retry-internal", now + 1);
+    internal.attempts = 1;
+    internal.route = json!({ "localQueueWaitMs": 5_000 });
+    internal.attempt_details = vec![make_detail(
+        vec![RetryEvent {
+            reason: "rate limit".into(),
+            status: Some(429),
+            delay_ms: 500,
+            error: Some("Too Many Requests".into()),
+        }],
+        Some("本地并发排队（等待 5.0 秒）"),
+    )];
+    stats2.record(internal);
+
+    let rows_internal = list_rows(&stats2);
+    let internal_row = rows_internal.iter().find(|r| r.id == "retry-internal").unwrap();
+    let queue_row2 = rows_internal.iter().find(|r| r.id == "queue-only").unwrap();
+    assert!(internal_row.has_process_facts);
+    assert_eq!(internal_row.local_queue_wait_ms, Some(5_000));
+    assert!(!queue_row2.has_process_facts);
+    assert_eq!(queue_row2.local_queue_wait_ms, Some(60_000));
+
+    let full_internal = stats2.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Full,
+        ..Default::default()
+    });
+    assert_eq!(full_internal["summary"]["retried"], 1);
+    let facets_internal = stats2.query_requests(&RequestQuery {
+        list_only: true,
+        summary_mode: SummaryMode::Facets,
+        ..Default::default()
+    });
+    assert_eq!(facets_internal["summary"]["retried"], 1);
+    assert_eq!(
+        ids(
+            &stats2,
+            RequestQuery {
+                event: Some("retry".into()),
+                list_only: true,
+                ..Default::default()
+            }
+        ),
+        ["retry-internal"]
+    );
+}

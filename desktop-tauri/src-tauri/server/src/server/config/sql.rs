@@ -81,25 +81,52 @@ pub(crate) const KEY_CONFIG_MIGRATED: &str = "configMigrated";
 /// 于是某次写配置就可能把别人的状态删掉或覆盖（`db::schema` 模块头讲的
 /// 「两类键名绝不能相撞」就是这条约束的另一面）。
 pub(crate) fn read_conn(conn: &Connection) -> rusqlite::Result<Map<String, Value>> {
+    read_conn_report(conn).map(|(raw, _)| raw)
+}
+
+/// 读出全部配置键，并返回因解码失败或 JSON 非法而被跳过的非保留键名列表。
+///
+/// 先读取 `key` 列，命中保留键立即跳过而不触碰其 `value` 列，避免其它模块
+/// 状态行的异常存储类型牵连整份配置读取。
+pub(crate) fn read_conn_report(
+    conn: &Connection,
+) -> rusqlite::Result<(Map<String, Value>, Vec<String>)> {
     let mut statement = conn.prepare("SELECT key, value FROM kv")?;
-    let rows = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
-    })?;
+    let mut rows = statement.query([])?;
     let mut raw = Map::new();
-    for row in rows {
-        let (key, value) = row?;
+    let mut skipped_keys = Vec::new();
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
         if schema::is_reserved(&key) {
             continue;
         }
-        // 值不是合法 JSON（手工改库、别的写入方用了别的编码）→ 跳过这一项
-        // 而不是整份配置作废：跳过最坏是「这一项回落到默认值」，
-        // 整份作废会让用户看到的所有配置一起变回默认。
-        let Some(value) = value else { continue };
-        if let Ok(parsed) = serde_json::from_str::<Value>(&value) {
-            raw.insert(key, parsed);
+        let value_ref = match row.get_ref(1) {
+            Ok(value_ref) => value_ref,
+            Err(_) => {
+                skipped_keys.push(key);
+                continue;
+            }
+        };
+        // 单行编码损坏或值不是合法 JSON → 仅跳过这一项并记录键名，
+        // 避免整份配置读取失败并回落空快照。
+        let text = match crate::server::db::decode_kv_value_ref(value_ref) {
+            Ok(Some(text)) => text,
+            Ok(None) => continue,
+            Err(_) => {
+                skipped_keys.push(key);
+                continue;
+            }
+        };
+        match serde_json::from_str::<Value>(&text) {
+            Ok(parsed) => {
+                raw.insert(key, parsed);
+            }
+            Err(_) => {
+                skipped_keys.push(key);
+            }
         }
     }
-    Ok(raw)
+    Ok((raw, skipped_keys))
 }
 
 /// 运行期整份写：**逐键 UPSERT + 删掉新配置里已经没有的键**，整批一个事务。
@@ -268,7 +295,14 @@ pub(crate) fn marker_present_conn(conn: &Connection, marker: &str) -> rusqlite::
 
 // ─── 运行期的薄包装（只取锁 + 换错误形状）────────────────────
 
-/// 一次取锁读出「配置底稿 + 迁移标记在不在」。
+/// 一次取锁读出配置底稿的结果。
+pub(super) struct SnapshotRead {
+    pub raw: Map<String, Value>,
+    pub migrated: bool,
+    pub skipped_keys: Vec<String>,
+}
+
+/// 一次取锁读出「配置底稿 + 迁移标记在不在 + 被跳过的异常键」。
 ///
 /// 两者一起取而不是两次调用：`read_raw` 要用「标记在不在」决定要不要再回落
 /// 读旧文件，分两次取锁会在中间留一个窗口 —— 若迁移恰好在那期间提交，
@@ -276,13 +310,23 @@ pub(crate) fn marker_present_conn(conn: &Connection, marker: &str) -> rusqlite::
 /// 旧文件、又拿着迁移前那份不全的 raw**。虽然实际时序上不可能（迁移与配置
 /// 初始化都在 `bootstrap` 的单线程路径上），但一次取锁就没有这个问题，
 /// 且少一次锁往返。
-pub(super) fn read_snapshot(db: &Db) -> Option<(Map<String, Value>, bool)> {
-    db.with(|conn| {
-        let raw = read_conn(conn).ok()?;
-        let migrated = marker_present_conn(conn, KEY_CONFIG_MIGRATED).unwrap_or(false);
-        Some((raw, migrated))
-    })
-    .flatten()
+///
+/// **持锁期间不写日志**：错误与 `skipped_keys` 一律交回调用方在锁外记录。
+pub(super) fn read_snapshot(db: &Db) -> Result<SnapshotRead, String> {
+    match db.with(|conn| {
+        let (raw, skipped_keys) =
+            read_conn_report(conn).map_err(|error| format!("读取配置表失败: {error}"))?;
+        let migrated = marker_present_conn(conn, KEY_CONFIG_MIGRATED)
+            .map_err(|error| format!("读取配置迁移标记失败: {error}"))?;
+        Ok(SnapshotRead {
+            raw,
+            migrated,
+            skipped_keys,
+        })
+    }) {
+        None => Err("数据库不可用".to_string()),
+        Some(result) => result,
+    }
 }
 
 /// 写一份配置；库不可用按失败上报，由上层决定降级行为。

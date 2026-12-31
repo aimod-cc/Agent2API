@@ -275,6 +275,22 @@ impl Db {
         let conn = Connection::open(path).map_err(|error| format!("打开数据库失败: {error}"))?;
         apply_pragmas(&conn)?;
         schema::migrate(&conn).map_err(|error| format!("建表/升级 schema 失败: {error}"))?;
+        match heal_kv_utf8_blobs(&conn) {
+            Ok(fixed) if fixed > 0 => {
+                // 此时日志库尚未安装（Db::open 早于 logging::init_store），只走控制台输出且不持有 Db::with 锁。
+                crate::server::logging::console_line(
+                    "[Storage]",
+                    &format!("🔧 已自动修复 kv 表中 {fixed} 条 UTF-8 BLOB 值为文本存储"),
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                crate::server::logging::console_line(
+                    "[Storage]",
+                    &format!("⚠️ 自动修复 kv 表 UTF-8 BLOB 类型失败（已跳过）: {error}"),
+                );
+            }
+        }
         let accounts = Arc::new(revisions::AccountRevisions::default());
         let requests = Arc::new(AtomicU64::new(0));
         let usage = Arc::new(AtomicU64::new(0));
@@ -386,6 +402,69 @@ impl Db {
     pub fn file(&self) -> &Path {
         &self.inner.file
     }
+}
+
+/// 按 SQLite 动态类型容错解码 `kv.value`。
+///
+/// 历史导入或外部改库可能把原本的文本 JSON 存成 `BLOB`（例如 SQLite SQL 备份里的
+/// `X'...'` 字面量）。合法 UTF-8 的 `BLOB` / `TEXT` 以及数字标量都能无损恢复为文本；
+/// 仅非 UTF-8 字节返回 `Err`，由调用方决定跳过单键还是显式报错。
+pub(crate) fn decode_kv_value_ref(value: rusqlite::types::ValueRef<'_>) -> Result<Option<String>, String> {
+    use rusqlite::types::ValueRef;
+
+    match value {
+        ValueRef::Null => Ok(None),
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+            .map(|text| Some(text.to_string()))
+            .map_err(|error| format!("kv 文本值非合法 UTF-8: {error}")),
+        ValueRef::Blob(bytes) => std::str::from_utf8(bytes)
+            .map(|text| Some(text.to_string()))
+            .map_err(|error| format!("kv 二进制值非合法 UTF-8: {error}")),
+        ValueRef::Integer(number) => Ok(Some(number.to_string())),
+        ValueRef::Real(number) => Ok(Some(number.to_string())),
+    }
+}
+
+/// 幂等自愈存量 `kv` 表中的合法 UTF-8 BLOB：原地改写回 SQLite `TEXT` 存储。
+///
+/// 正常库命中 0 行立即返回，不会开启写事务；非法二进制 BLOB 原样保留不改动。
+/// 返回本次修复的行数；调用方负责在锁外打日志。
+pub(crate) fn heal_kv_utf8_blobs(conn: &Connection) -> Result<usize, String> {
+    let mut updates: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT key, value FROM kv WHERE typeof(value) = 'blob'")
+            .map_err(|error| format!("查询 kv 异常 BLOB 记录失败: {error}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|error| format!("读取 kv 异常 BLOB 记录失败: {error}"))?;
+        for row in rows {
+            let (key, bytes) = row.map_err(|error| format!("读取 kv 异常 BLOB 记录失败: {error}"))?;
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                updates.push((key, text.to_string()));
+            }
+        }
+    }
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|error| format!("开启 kv BLOB 自愈事务失败: {error}"))?;
+    let mut fixed = 0usize;
+    for (key, text) in &updates {
+        fixed += tx
+            .execute(
+                "UPDATE kv SET value = ?1 WHERE key = ?2 AND typeof(value) = 'blob'",
+                rusqlite::params![text, key],
+            )
+            .map_err(|error| format!("修复 kv 键 {key} 存储类型失败: {error}"))?;
+    }
+    tx.commit()
+        .map_err(|error| format!("提交 kv BLOB 自愈事务失败: {error}"))?;
+    Ok(fixed)
 }
 
 /// 只读地取某个库文件的 `PRAGMA user_version`（读不到返回 `None`）。

@@ -312,8 +312,55 @@ export function fetchRequestDetail(
   return apiCall<RequestRow>(`/api/stats/requests/detail?${query.toString()}`, { signal })
 }
 
-export function clearRequests(mode: 'raw' | 'all' = 'all'): Promise<unknown> {
-  return apiCall(`/api/stats/requests?mode=${mode}`, { method: 'DELETE' })
+export type ClearRequestsParams = {
+  all?: boolean
+  status?: string
+  provider?: string
+  model?: string
+  start?: number
+  end?: number
+  clearRaw?: boolean
+  clearRequests?: boolean
+  clearReports?: boolean
+}
+
+export type ClearRequestsResult = {
+  success?: boolean
+  mode?: string
+  deleted?: number
+  raw?: number
+  downstreamRaw?: number
+  upstreamRaw?: number
+  reportsCleared?: boolean
+}
+
+export function clearRequests(params: ClearRequestsParams = {}): Promise<ClearRequestsResult> {
+  const query = new URLSearchParams()
+  const clearRequestsFlag = params.clearRequests ?? true
+  const clearRawFlag = (params.clearRaw ?? true) || clearRequestsFlag
+  const status = params.status?.trim().toLowerCase()
+  const validStatus = status === 'ok' || status === 'error' || status === 'running' ? status : ''
+  const provider = params.provider?.trim() || ''
+  const model = params.model?.trim() || ''
+  const hasStart = typeof params.start === 'number' && Number.isFinite(params.start) && params.start > 0
+  const hasEnd = typeof params.end === 'number' && Number.isFinite(params.end) && params.end > 0
+  const hasFilter = Boolean(validStatus || provider || model || hasStart || hasEnd)
+  const clearAll = params.all === true || !hasFilter
+  const clearReportsFlag = clearAll ? (params.clearReports ?? false) : false
+
+  query.set('clearRaw', clearRawFlag ? '1' : '0')
+  query.set('clearRequests', clearRequestsFlag ? '1' : '0')
+  query.set('clearReports', clearReportsFlag ? '1' : '0')
+  if (clearAll) {
+    query.set('all', '1')
+  } else {
+    if (validStatus) query.set('status', validStatus)
+    if (provider) query.set('provider', provider)
+    if (model) query.set('model', model)
+    if (hasStart) query.set('start', String(params.start))
+    if (hasEnd) query.set('end', String(params.end))
+  }
+  return apiCall<ClearRequestsResult>(`/api/stats/requests?${query.toString()}`, { method: 'DELETE' })
 }
 
 export type LogEntry = {
@@ -345,8 +392,33 @@ export function fetchLogs(
   return apiCall<LogPage>(`/api/logs?${query.toString()}`, { signal })
 }
 
-export function clearLogs(): Promise<unknown> {
-  return apiCall('/api/logs', { method: 'DELETE' })
+export type ClearLogsParams = {
+  level?: string
+  keyword?: string
+  all?: boolean
+}
+
+export type ClearLogsResult = {
+  removed?: number
+  total?: number
+}
+
+export function clearLogs(params: ClearLogsParams = {}): Promise<ClearLogsResult> {
+  const query = new URLSearchParams()
+  const rawLevel = params.level?.trim().toLowerCase() || ''
+  const activeLevel =
+    rawLevel === 'info' || rawLevel === 'warn' || rawLevel === 'error' ? rawLevel : ''
+  const keyword = params.keyword?.trim() || ''
+  const hasFilter = Boolean(activeLevel || keyword)
+  const clearAll = params.all === true || !hasFilter
+
+  if (clearAll) {
+    query.set('all', '1')
+  } else {
+    if (activeLevel) query.set('level', activeLevel)
+    if (keyword) query.set('keyword', keyword)
+  }
+  return apiCall<ClearLogsResult>(`/api/logs?${query.toString()}`, { method: 'DELETE' })
 }
 
 /* ─── 转发参数、存储、调试、密码 ─────────────────────────── */

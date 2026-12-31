@@ -234,5 +234,10 @@
   "错误 {n}": "Errors {n}",
   "阅读模式": "Reading mode",
   "阅读模式，列表保持不动": "Reading mode: list stays in place",
-  "附加数据": "Additional data"
+  "附加数据": "Additional data",
+  "将清空全部运行日志，清空后无法恢复。": "All runtime logs will be cleared. This cannot be undone.",
+  "可仅删除当前筛选命中的日志，或清空全部日志。清空后无法恢复。": "Delete only logs matching the current filter, or clear all logs. This cannot be undone.",
+  "已清理 {n} 条运行日志": "Cleared {n} runtime logs",
+  "已清空运行日志": "Runtime logs cleared",
+  "清理失败": "Clear failed"
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import {
   clearCheckinRecords,
   getCheckinRecords,
+  recordRangeStart,
   type CheckinRecordFilters,
   type CheckinRecordRange,
   type RecordRow,
@@ -210,12 +211,23 @@ export function CheckinRecordsPanel({
   }, [load, refreshNonce])
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
+  const hasActiveFilter = Boolean(
+    (filters.start ?? recordRangeStart(filters.range))
+    || filters.end
+    || (filters.outcome && filters.outcome !== 'all')
+    || filters.kind === 'manual'
+    || filters.kind === 'schedule'
+    || filters.kind === 'makeup'
+    || (filters.provider && filters.provider !== 'all')
+    || filters.keyword?.trim(),
+  )
 
   const doClear = async (all: boolean) => {
     if (clearing) return
+    const clearAll = all || !hasActiveFilter
     setClearing(true)
     try {
-      const res = await clearCheckinRecords(filters, all)
+      const res = await clearCheckinRecords(filters, clearAll)
       onCloseClearPrompt()
       store.toast(t('已清理 {n} 条签到记录', { n: res.removed ?? 0 }), 'success')
       setPage(0)
@@ -306,12 +318,20 @@ export function CheckinRecordsPanel({
       <BottomSheet
         open={clearPromptOpen}
         title={t('清理签到记录')}
-        onClose={onCloseClearPrompt}
+        onClose={() => {
+          if (!clearing) onCloseClearPrompt()
+        }}
         footer={
           <div style={{ display: 'flex', gap: 10, width: '100%' }}>
-            <button type='button' className='fc-btn' style={{ flex: 1 }} onClick={() => void doClear(false)} disabled={clearing}>
-              {t('仅清当前筛选')}
-            </button>
+            {hasActiveFilter ? (
+              <button type='button' className='fc-btn' style={{ flex: 1 }} onClick={() => void doClear(false)} disabled={clearing}>
+                {t('仅清当前筛选')}
+              </button>
+            ) : (
+              <button type='button' className='fc-btn' style={{ flex: 1 }} onClick={onCloseClearPrompt} disabled={clearing}>
+                {t('取消')}
+              </button>
+            )}
             <button type='button' className='fc-btn is-danger' style={{ flex: 1 }} onClick={() => void doClear(true)} disabled={clearing}>
               {t('清空全部记录')}
             </button>
@@ -319,7 +339,9 @@ export function CheckinRecordsPanel({
         }
       >
         <div style={{ fontSize: 14, color: 'var(--fc-text-muted)', lineHeight: 1.5 }}>
-          {t('你可以仅删除当前筛选命中的记录，或清空所有历史签到明细。清空后无法恢复。')}
+          {hasActiveFilter
+            ? t('你可以仅删除当前筛选命中的记录，或清空所有历史签到明细。清空后无法恢复。')
+            : t('清空后将删除所有历史签到明细，无法恢复。')}
         </div>
       </BottomSheet>
     </>

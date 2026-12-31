@@ -51,6 +51,7 @@ use serde_json::{json, Value};
 
 use crate::server::config;
 use crate::server::core::compact_routing::{self, RequestFormat};
+use crate::server::core::protocol::native::WireProtocol;
 use crate::server::core::title_routing;
 use crate::server::core::upstream::cancellation;
 use crate::server::core::upstream::continuation::{self, Continuation};
@@ -66,6 +67,7 @@ use super::pipeline::{
     self, json_response, model_field_text, record_early_failure, record_entry, sse_response,
     write_debug_files, RecordContext, RecordingStream,
 };
+use super::queued_sse;
 
 /// POST /v1/chat/completions
 pub async fn chat_completions(
@@ -197,7 +199,7 @@ pub async fn chat_completions(
     // 客户端在响应产生前断开时 axum 会直接取消 handler，收尾记账走不到 ——
     // 守卫的 Drop 补一条 408 终态（详见 `DisconnectGuard` 的说明）。
     // 正常路径必须显式调 `complete()` / `handoff()`，见下面的三个出口。
-    let mut guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
+    let guard = DisconnectGuard::new(state.request_stats(), telemetry.clone(), started_at);
     // 在途回写：选路一定就把「谁在承载」、发送体一定稿就把「上游真名」写进这条
     // 进行中行（连同尝试链、首响、脱敏命中）—— 列表页 1 秒轮询，于是这些读数在
     // 转发期间就能看到，不必等收尾。接线在这里、core 只持有闭包，理由见
@@ -210,8 +212,9 @@ pub async fn chat_completions(
     // 自动续写的上下文（开关 `autoContinue` **默认关**）。关着时这里连一份 clone
     // 都不做 —— `plan()` 先问开关，再决定要不要复制请求体/请求头/白名单。
     // 判据、多轮拼接与用量合并口径都在 `core::upstream::continuation`。
+    let upstream = state.upstream().clone();
     let continuation = continuation::plan().map(|max_rounds| Continuation {
-        service: state.upstream().clone(),
+        service: upstream.clone(),
         base_body: payload.clone(),
         stream,
         client_headers: headers.clone(),
@@ -219,66 +222,95 @@ pub async fn chat_completions(
         allowed_providers: scope.clone(),
         max_rounds,
     });
-    let outcome = state
-        .upstream()
-        .forward(ForwardRequest {
-            body: payload,
-            stream,
-            dedupe_key,
-            client_headers: headers,
-            telemetry: telemetry.clone(),
-            // 提供商白名单进转发层（选路时按承载家过滤）；模型白名单已经在
-            // `resolve_model` 里判过（见那里的说明，两者分工不同）
-            allowed_providers: scope,
-            // 转发主链路不钉账号：谁承载由全局优先级队列决定
-            pinned_account: None,
-            // 关闭的模型对生产请求保持「模型已在网关中关闭」（`ignore_model_gate`
-            // 是模型测试的直达跳，见 `ForwardRequest` 的说明）
-            ignore_model_gate: false,
-            proxy_override: None,
-        })
-        .await;
-    let stats = state.request_stats();
+    let context = RecordContext {
+        stats: state.request_stats(),
+        telemetry: telemetry.clone(),
+        started_at,
+        model: requested_model,
+        client_model,
+        client_reasoning,
+        client_protocol: "chat_completions".to_string(),
+        status: 200,
+        raw_request,
+        raw_response: None,
+        // 转发主链路：不是模型测试（见 `RecordContext::is_test`）
+        is_test: false,
+        is_stream: stream,
+        // 来源客户端：入口判好带进来（见 `RecordContext::client`）
+        source: request_source,
+    };
+    let prepare_fut = async move {
+        let outcome = upstream
+            .forward(ForwardRequest {
+                body: payload,
+                stream,
+                dedupe_key,
+                client_headers: headers,
+                telemetry: telemetry.clone(),
+                // 提供商白名单进转发层（选路时按承载家过滤）；模型白名单已经在
+                // `resolve_model` 里判过（见那里的说明，两者分工不同）
+                allowed_providers: scope,
+                // 转发主链路不钉账号：谁承载由全局优先级队列决定
+                pinned_account: None,
+                // 关闭的模型对生产请求保持「模型已在网关中关闭」（`ignore_model_gate`
+                // 是模型测试的直达跳，见 `ForwardRequest` 的说明）
+                ignore_model_gate: false,
+                proxy_override: None,
+            })
+            .await;
+        // 续写与 CatPaw 输出观察统一在收尾前装配，保证快路径与延迟 SSE 路径同口径。
+        let prepared = match outcome {
+            Ok(ForwardOutcome::Stream { status, stream: source }) => {
+                let source = match &continuation {
+                    Some(ctx) => ctx.stream(source),
+                    None => source,
+                };
+                let source = pipeline::catpaw_output::observe_stream(source, &telemetry);
+                Ok(ForwardOutcome::Stream { status, stream: source })
+            }
+            Ok(ForwardOutcome::Completion { body }) => {
+                let body = match continuation {
+                    Some(ctx) => ctx.complete(body).await,
+                    None => body,
+                };
+                Ok(ForwardOutcome::Completion { body })
+            }
+            other => other,
+        };
+        (prepared, guard, context)
+    };
+    if stream {
+        if let Some(interval) = config::stream_keepalive_interval() {
+            return queued_sse::respond_or_queue(
+                interval,
+                prepare_fut,
+                finish_chat_fast,
+                finish_chat_late,
+            )
+            .await;
+        }
+    }
+    finish_chat_fast(prepare_fut.await)
+}
 
+fn finish_chat_fast(
+    (outcome, mut guard, context): (
+        Result<ForwardOutcome, GatewayError>,
+        DisconnectGuard,
+        RecordContext,
+    ),
+) -> Response {
     match outcome {
         Ok(ForwardOutcome::Native(response)) => {
-            let context = RecordContext {
-                stats, telemetry, started_at, model: requested_model.clone(), client_model,
-                client_reasoning, client_protocol: "chat_completions".to_string(), status: i64::from(response.status), raw_request, raw_response: None,
-                is_test: false, is_stream: false, source: request_source,
-            };
+            let context = RecordContext { is_stream: false, ..context };
             super::protocol::native_response::respond(response, context, &mut guard)
         }
         Ok(ForwardOutcome::Stream { status, stream: source }) => {
-            // 流式：记账**不能**在这里做 —— 这里只是「响应头已就绪」，
-            // 内容还在下发。包装一层，由流自己在跑完/被丢弃时记账
-            //
-            // 续写包装在 `RecordingStream` **之前**：记账要覆盖整条客户端可见的流
-            // （含所有续写轮的耗时与用量），而终止帧的过滤必须发生在下游协议
-            // 状态机看到它之前 —— 顺序反了会让 Responses/Anthropic 的机器提前收尾。
-            let source = match &continuation {
-                Some(context) => context.stream(source),
-                None => source,
-            };
-            let source = pipeline::catpaw_output::observe_stream(source, &telemetry);
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
             let context = RecordContext {
-                stats,
-                telemetry,
-                started_at,
-                model: requested_model.clone(),
-                client_model: client_model.clone(),
-                client_reasoning: client_reasoning.clone(),
-                client_protocol: "chat_completions".to_string(),
                 status: i64::from(status.as_u16()),
-                // 请求侧正文已抄好；响应侧由 RecordingStream 在流结束时定稿
-                raw_request,
-                raw_response: None,
-                // 转发主链路：不是模型测试（见 `RecordContext::is_test`）
-                is_test: false,
                 is_stream: true,
-                // 来源客户端：入口判好带进来（见 `RecordContext::client`）
-                source: request_source.clone(),
+                ..context
             };
             // 收尾帧特征取 Chat 的：客户端读到 `data: [DONE]` 就停是常态写法，
             // 那时连接会被立刻关掉、`Drop` 不会被拉到 EOF（见 `RecordingStream`）
@@ -296,36 +328,17 @@ pub async fn chat_completions(
             .into_response()
         }
         Ok(ForwardOutcome::Completion { body }) => {
-            // 非流式：续写在这里问完（聚合体已经拿到全文，判断与再打一轮都是同步
-            // 分支）。没开关时 `continuation` 是 None，body 一个字节都不动。
-            let body = match continuation {
-                Some(context) => context.complete(body).await,
-                None => body,
-            };
             // 响应正文在记账前抄一份（完整 JSON 文本；序列化失败或调试模式
             // 关着给 None，那一侧少存一份正文不影响明细）
             let raw_response = pipeline::capture_raw_json(&body);
-            let response = pipeline::catpaw_output::json_response(body, &telemetry);
-            record_entry(
-                &RecordContext {
-                    stats,
-                    telemetry,
-                    started_at,
-                    model: requested_model.clone(),
-                    client_model: client_model.clone(),
-                    client_reasoning: client_reasoning.clone(),
-                    client_protocol: "chat_completions".to_string(),
-                    status: i64::from(response.status().as_u16()),
-                    raw_request,
-                    raw_response,
-                    // 转发主链路：不是模型测试
-                    is_test: false,
-                    is_stream: false,
-                    // 来源客户端：入口判好带进来
-                    source: request_source.clone(),
-                },
-                None,
-            );
+            let response = pipeline::catpaw_output::json_response(body, &context.telemetry);
+            let context = RecordContext {
+                status: i64::from(response.status().as_u16()),
+                raw_response,
+                is_stream: false,
+                ..context
+            };
+            record_entry(&context, None);
             // 记账已完成：解除断线兜底并注销取消令牌（请求不再在途）
             guard.complete();
             response
@@ -339,32 +352,87 @@ pub async fn chat_completions(
             logging::console_line("[Model]", &format!("❌ {}", error.message));
             let status = i64::from(error.http_status().as_u16());
             let message = error.message.clone();
-            record_entry(
-                &RecordContext {
-                    stats,
-                    telemetry,
-                    started_at,
-                    model: requested_model.clone(),
-                    client_model: client_model.clone(),
-                    client_reasoning: client_reasoning.clone(),
-                    client_protocol: "chat_completions".to_string(),
-                    status,
-                    // 请求侧正文沿用入口采好的那份（失败请求的请求体同样是
-                    // 排障材料；调试模式关着时它本就是 None）；响应体由网关
-                    // 自己生成（error 摘要已在明细里），不另存
-                    raw_request,
-                    raw_response: None,
-                    // 转发主链路：不是模型测试
-                    is_test: false,
-                    is_stream: false,
-                    // 来源客户端：入口判好带进来
-                    source: request_source.clone(),
-                },
-                Some(message),
-            );
+            let context = RecordContext {
+                status,
+                raw_response: None,
+                is_stream: false,
+                ..context
+            };
+            record_entry(&context, Some(message));
             // 记账已完成（含手动终止的 408）：解除兜底并注销令牌
             guard.complete();
             error.payload_response()
+        }
+    }
+}
+
+fn finish_chat_late(
+    (outcome, mut guard, context): (
+        Result<ForwardOutcome, GatewayError>,
+        DisconnectGuard,
+        RecordContext,
+    ),
+) -> queued_sse::LateSseResult {
+    match outcome {
+        Ok(ForwardOutcome::Native(response)) => {
+            super::protocol::native_response::respond_late(response, context, &mut guard)
+        }
+        Ok(ForwardOutcome::Stream { status, stream: source }) => {
+            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+            let context = RecordContext {
+                status: i64::from(status.as_u16()),
+                is_stream: true,
+                ..context
+            };
+            guard.handoff();
+            queued_sse::LateSseResult::Stream(Box::new(RecordingStream::with_terminals(
+                source,
+                context,
+                pipeline::terminal::CHAT,
+            )))
+        }
+        Ok(ForwardOutcome::Completion { body }) => {
+            let raw_response = pipeline::capture_raw_json(&body);
+            let response = pipeline::catpaw_output::json_response(body.clone(), &context.telemetry);
+            let status = response.status();
+            let context = RecordContext {
+                status: i64::from(status.as_u16()),
+                raw_response,
+                is_stream: false,
+                ..context
+            };
+            record_entry(&context, None);
+            guard.complete();
+            if status.is_success() {
+                queued_sse::LateSseResult::Frames(queued_sse::chat_completion_events(&body))
+            } else {
+                let message = if status == StatusCode::BAD_GATEWAY {
+                    queued_sse::CATPAW_UNCONFIRMED_MESSAGE
+                } else {
+                    "响应生成失败"
+                };
+                queued_sse::LateSseResult::ErrorFrames(queued_sse::error_frames(
+                    WireProtocol::Chat,
+                    message,
+                ))
+            }
+        }
+        Err(error) => {
+            logging::console_line("[Model]", &format!("❌ {}", error.message));
+            let status = i64::from(error.http_status().as_u16());
+            let message = error.message.clone();
+            let context = RecordContext {
+                status,
+                raw_response: None,
+                is_stream: false,
+                ..context
+            };
+            record_entry(&context, Some(message.clone()));
+            guard.complete();
+            queued_sse::LateSseResult::ErrorFrames(queued_sse::error_frames(
+                WireProtocol::Chat,
+                &message,
+            ))
         }
     }
 }
@@ -398,6 +466,11 @@ pub async fn list_models(
     let body = crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
     // 异步刷新模型目录，不阻塞响应（对照 Node 的 `void refreshModelCatalog()`）
     spawn_catalog_refresh(&state);
+    let body = if crate::server::core::hermes_models::is_hermes_user_agent(&headers) {
+        crate::server::core::hermes_models::hermes_models_view(&body)
+    } else {
+        body
+    };
     // Anthropic 客户端（Claude Code / Claude Desktop）走同一路径，但它们
     // 只认 Anthropic 原生的列表形态（`type:"model"` + `display_name` +
     // 顶层 `has_more`/`first_id`/`last_id`），拿到 OpenAI 的
@@ -433,6 +506,31 @@ pub async fn list_claude_desktop_models(
     let body = crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
     spawn_catalog_refresh(&state);
     json_response(crate::server::core::claude_desktop_models::desktop_models_view(&body))
+}
+
+/// GET /hermes/v1/models —— Hermes Agent 专用模型发现入口。
+/// 与 `/v1/models` 共用可选 Key 鉴权与 `KeyScope` 过滤，将带供应商定向条目转换为
+/// 无空格 `<safe_provider>/<model>` 并去掉被覆盖的重复裸名条目。
+pub async fn list_hermes_models(
+    State(state): State<ServerState>,
+    headers: HeaderMap,
+    extensions: Extensions,
+) -> Response {
+    let scope = if headers.contains_key("x-api-key") || headers.contains_key(axum::http::header::AUTHORIZATION) {
+        let auth_result = super::model_access::authenticate(&headers, "");
+        crate::server::http::record_gateway_auth_outcome(&headers, &extensions, &auth_result);
+        match auth_result {
+            Ok(access) => access.scope,
+            Err(error) => return error.payload_response(),
+        }
+    } else { None };
+    let body = crate::server::core::providers::catalog::models_response(state.store(), scope.as_ref());
+    spawn_catalog_refresh(&state);
+    let view = crate::server::core::hermes_models::hermes_models_view(&body);
+    if headers.contains_key("anthropic-version") || headers.contains_key("x-api-key") {
+        return json_response(anthropic_models_view(&view));
+    }
+    raw_json(view)
 }
 
 /// 把聚合目录的 OpenAI 形态转成 Anthropic 原生列表形态。

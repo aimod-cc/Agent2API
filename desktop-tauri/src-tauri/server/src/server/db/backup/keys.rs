@@ -316,13 +316,19 @@ fn transform(conn: &Connection, source: &BackupKeys, rewrite: bool) -> Result<us
         "panelOauth",
         "cloudSync",
     ] {
-        let text: Option<String> = conn
+        let decoded: Option<Result<Option<String>, String>> = conn
             .query_row("SELECT value FROM kv WHERE key=?1", [name], |row| {
-                row.get(0)
+                Ok(crate::server::db::decode_kv_value_ref(row.get_ref(0)?))
             })
             .optional()
             .map_err(|error| format!("读取加密配置失败: {error}"))?;
-        let Some(text) = text else { continue };
+        let Some(text) = decoded
+            .transpose()
+            .map_err(|error| format!("读取加密配置 {name} 失败: {error}"))?
+            .flatten()
+        else {
+            continue;
+        };
         let mut value: Value =
             serde_json::from_str(&text).map_err(|_| format!("配置项 {name} 格式异常"))?;
         transform.config(name, &mut value)?;

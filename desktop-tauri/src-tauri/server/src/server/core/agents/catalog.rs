@@ -203,6 +203,25 @@ fn scoped_models(store: &AccountStore, scope: Option<&KeyScope>) -> Vec<CatalogM
     result
 }
 
+fn id_available_in_catalog(ids: &HashSet<String>, id: &str) -> bool {
+    if ids.contains(&id.to_lowercase()) {
+        return true;
+    }
+    if let Some((prov, inner)) = providers::catalog::split_provider_prefixed_model(id) {
+        let label = providers::label_of(&prov);
+        let label_trimmed = label.trim();
+        if !label_trimmed.is_empty()
+            && ids.contains(&format!("{inner}/{label_trimmed}").to_lowercase())
+        {
+            return true;
+        }
+        if ids.contains(&format!("{inner}/{prov}").to_lowercase()) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn validate_profile_against_ids(profile: &Profile, ids: &HashSet<String>) -> Result<(), String> {
     if profile.kind != "gateway" || profile.auth_mode != "gateway" {
         return Ok(());
@@ -216,7 +235,7 @@ pub fn validate_profile_against_ids(profile: &Profile, ids: &HashSet<String>) ->
         profile.claude_models.subagent.as_str(),
     ]);
     let unavailable = wanted
-        .filter(|id| !id.is_empty() && !ids.contains(&id.to_lowercase()))
+        .filter(|id| !id.is_empty() && !id_available_in_catalog(ids, id))
         .collect::<Vec<_>>();
     if !unavailable.is_empty() {
         return Err(format!(
@@ -244,6 +263,18 @@ fn find_model<'a>(models: &'a [Model], id: &str) -> Option<&'a Model> {
         .iter()
         .find(|item| item.id == id)
         .or_else(|| models.iter().find(|item| item.id.eq_ignore_ascii_case(id)))
+        .or_else(|| {
+            let (target_prov, target_inner) =
+                providers::catalog::split_provider_prefixed_model(id)?;
+            let target_key = (target_prov.to_lowercase(), target_inner.to_lowercase());
+            models.iter().find(|item| {
+                providers::catalog::split_provider_prefixed_model(&item.id).is_some_and(
+                    |(item_prov, item_inner)| {
+                        (item_prov.to_lowercase(), item_inner.to_lowercase()) == target_key
+                    },
+                )
+            })
+        })
 }
 
 fn should_sync_option<T: PartialEq>(

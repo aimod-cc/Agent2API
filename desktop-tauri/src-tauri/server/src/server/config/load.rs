@@ -89,22 +89,60 @@ fn number_u32(value: &Value) -> Option<u32> {
 /// 配置就会让库里出现配置键，但**迁移还没跑**（旧文件里可能还有别的键没搬完）。
 /// 标记键与迁移数据在同一个事务里落（见 `sql::import_conn`），所以「标记在」
 /// 等价于「这份旧文件已经完整导入过」，是唯一可靠的判据。
-pub(super) fn read_raw() -> Map<String, Value> {
+/// `read_raw_checked` 的返回：区分「正常读取/未挂库」与「读库报错后的降级回落」。
+pub(super) struct RawReadResult {
+    pub raw: Map<String, Value>,
+    pub db_read_failed: bool,
+}
+
+pub(super) fn read_raw_checked() -> RawReadResult {
     if let Some(db) = db() {
-        if let Some((raw, migrated)) = sql::read_snapshot(&db) {
-            // 迁移未完成：库里可能只有运行期写的零星几项，其余仍在旧文件里，
-            // 因此两份都要（旧文件里的项优先，它是用户完整的旧配置）。
-            // 迁移完成后（标记在）就以库为唯一真相，不再看文件。
-            if migrated {
-                return raw;
+        match sql::read_snapshot(&db) {
+            Ok(snap) => {
+                if !snap.skipped_keys.is_empty() {
+                    crate::server::logging::log(
+                        "[Config]",
+                        &format!(
+                            "⚠️ 读取配置时跳过异常配置键: {}",
+                            snap.skipped_keys.join(", ")
+                        ),
+                    );
+                }
+                // 迁移未完成：库里可能只有运行期写的零星几项，其余仍在旧文件里，
+                // 因此两份都要（旧文件里的项优先，它是用户完整的旧配置）。
+                // 迁移完成后（标记在）就以库为唯一真相，不再看文件。
+                let raw = if snap.migrated {
+                    snap.raw
+                } else {
+                    merge_legacy(snap.raw)
+                };
+                return RawReadResult {
+                    raw,
+                    db_read_failed: false,
+                };
             }
-            return merge_legacy(raw);
+            Err(err) => {
+                crate::server::logging::log(
+                    "[Config]",
+                    &format!(
+                        "⚠️ 从数据库读取配置失败，降级回落旧文件（已禁用整份配置删键写回）: {err}"
+                    ),
+                );
+                return RawReadResult {
+                    raw: read_legacy_file(),
+                    db_read_failed: true,
+                };
+            }
         }
     }
-    // 库读不出来（未装入 / 锁中毒 / SQL 出错）：回落旧文件，与改造前一致。
-    // 不在这里报错：这个函数在启动极早期就会被调用，而调用方（`init`）
-    // 已经能通过 `db()` 是否为空判断降级状态。
-    read_legacy_file()
+    RawReadResult {
+        raw: read_legacy_file(),
+        db_read_failed: false,
+    }
+}
+
+pub(super) fn read_raw() -> Map<String, Value> {
+    read_raw_checked().raw
 }
 
 /// 读旧 `{config_dir}/config.json`（缺失 / 损坏 / 类型不符都当空对象，

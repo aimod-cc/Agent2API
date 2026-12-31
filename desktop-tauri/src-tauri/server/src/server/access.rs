@@ -506,9 +506,15 @@ pub fn kv_get(key: &str) -> Option<String> {
         conn.query_row(
             "SELECT value FROM kv WHERE key = ?1",
             rusqlite::params![key],
-            |row| row.get::<_, String>(0),
+            |row| {
+                let value_ref = row.get_ref(0)?;
+                Ok(crate::server::db::decode_kv_value_ref(value_ref)
+                    .ok()
+                    .flatten())
+            },
         )
         .ok()
+        .flatten()
     })
     .flatten()
 }

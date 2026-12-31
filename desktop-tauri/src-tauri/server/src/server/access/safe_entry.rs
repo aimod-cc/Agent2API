@@ -39,6 +39,7 @@ const RESERVED_SEGMENTS: &[&str] = &[
     "v1beta",
     "openai",
     "claude-desktop",
+    "hermes",
     "auth",
     "oauth-callback",
     "health",

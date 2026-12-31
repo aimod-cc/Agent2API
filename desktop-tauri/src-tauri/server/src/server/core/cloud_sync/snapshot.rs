@@ -165,16 +165,28 @@ fn build_conn(conn: &Connection, exported_at: i64) -> Result<Snapshot, String> {
     let mut stmt = conn
         .prepare("SELECT key, value FROM kv ORDER BY key")
         .map_err(|error| format!("读取配置失败: {error}"))?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
+    let mut rows = stmt
+        .query([])
         .map_err(|error| format!("读取配置失败: {error}"))?;
-    for row in rows {
-        let (key, value) = row.map_err(|error| format!("读取配置失败: {error}"))?;
-        if is_synced_kv_key(&key) {
-            kv.insert(key, value);
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("读取配置失败: {error}"))?
+    {
+        let key: String = row
+            .get(0)
+            .map_err(|error| format!("读取配置失败: {error}"))?;
+        if !is_synced_kv_key(&key) {
+            continue;
         }
+        let value_ref = row
+            .get_ref(1)
+            .map_err(|error| format!("读取配置项 {key} 失败: {error}"))?;
+        let Some(value) = crate::server::db::decode_kv_value_ref(value_ref)
+            .map_err(|error| format!("读取配置项 {key} 失败: {error}"))?
+        else {
+            continue;
+        };
+        kv.insert(key, value);
     }
 
     Ok(Snapshot {

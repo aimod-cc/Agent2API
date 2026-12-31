@@ -1,17 +1,22 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
 
 use serde_json::{Map, Value};
 
 use crate::server::db::Db;
 
-use super::load::{build, read_raw};
+use super::load::{build, read_raw_checked};
 use super::parse::*;
 use super::*;
 
 
 /// 进程内全局配置快照：所有模块共用，避免每个请求都读盘
 pub(super) static CONFIG: RwLock<Option<RuntimeConfig>> = RwLock::new(None);
+
+/// 当前内存快照是否来自「读库失败后的降级回落」。
+/// 为 true 时禁止整份写回（`save_raw`），防止残缺/空快照触发 `stale_keys` 删光既有配置。
+static DB_READ_DEGRADED: AtomicBool = AtomicBool::new(false);
 
 /// 初始化全局配置（启动时调用一次；重复调用会重新读库，幂等）。
 ///
@@ -38,7 +43,9 @@ pub fn init(db: Option<Db>) -> RuntimeConfig {
         true
     });
     let _ = DB.set(db);
-    let (snapshot, _) = publish_reload_locked(read_raw(), true);
+    let res = read_raw_checked();
+    DB_READ_DEGRADED.store(res.db_read_failed, Ordering::Release);
+    let (snapshot, _) = publish_reload_locked(res.raw, true);
     snapshot
 }
 
@@ -54,25 +61,36 @@ pub fn init(db: Option<Db>) -> RuntimeConfig {
 /// 没有任何旧文件时不必多读一次库。
 pub fn reload() -> RuntimeConfig {
     let _update = plugin_task_grants::update_lock();
-    let raw = if db().is_some() {
+    let (raw, skipped_keys) = if db().is_some() {
         match snapshot_from_db() {
-            Some(raw) => raw,
-            None => {
+            Ok((raw, skipped_keys)) => {
+                DB_READ_DEGRADED.store(false, Ordering::Release);
+                (raw, skipped_keys)
+            }
+            Err(err) => {
                 if let Some(existing) = CONFIG.read().ok().and_then(|g| g.clone()) {
                     drop(_update);
                     crate::server::logging::log(
                         "[Config]",
-                        "⚠️ 重载配置时读取数据库失败，保留当前内存快照以避免空快照覆盖",
+                        &format!(
+                            "⚠️ 重载配置时读取数据库失败，保留当前内存快照以避免空快照覆盖: {err}"
+                        ),
                     );
                     return existing;
                 }
-                read_raw()
+                let res = read_raw_checked();
+                DB_READ_DEGRADED.store(res.db_read_failed, Ordering::Release);
+                (res.raw, Vec::new())
             }
         }
     } else {
-        read_raw()
+        let res = read_raw_checked();
+        DB_READ_DEGRADED.store(res.db_read_failed, Ordering::Release);
+        (res.raw, Vec::new())
     };
     let (snapshot, _) = publish_reload_locked(raw, true);
+    drop(_update);
+    log_skipped_keys(&skipped_keys);
     snapshot
 }
 
@@ -80,17 +98,52 @@ pub fn reload() -> RuntimeConfig {
 /// 库不可用时不做任何覆盖，避免回落空旧文件破坏内存配置。
 pub(crate) fn try_reload_from_db() -> bool {
     let _update = plugin_task_grants::update_lock();
-    let Some(raw) = snapshot_from_db() else {
+    if db().is_none() {
         return false;
+    }
+    let (raw, skipped_keys) = match snapshot_from_db() {
+        Ok(result) => {
+            DB_READ_DEGRADED.store(false, Ordering::Release);
+            result
+        }
+        Err(err) => {
+            drop(_update);
+            crate::server::logging::log(
+                "[Config]",
+                &format!("⚠️ 尝试从数据库重载配置失败，保留当前内存快照: {err}"),
+            );
+            return false;
+        }
     };
     let (_, published) = publish_reload_locked(raw, true);
+    drop(_update);
+    log_skipped_keys(&skipped_keys);
     published
 }
 
-fn snapshot_from_db() -> Option<Map<String, Value>> {
-    let db = db()?;
-    let (raw, migrated) = sql::read_snapshot(&db)?;
-    Some(if migrated { raw } else { merge_legacy(raw) })
+fn log_skipped_keys(skipped_keys: &[String]) {
+    if !skipped_keys.is_empty() {
+        crate::server::logging::log(
+            "[Config]",
+            &format!(
+                "⚠️ 读取配置时跳过异常配置键: {}",
+                skipped_keys.join(", ")
+            ),
+        );
+    }
+}
+
+fn snapshot_from_db() -> Result<(Map<String, Value>, Vec<String>), String> {
+    let Some(db) = db() else {
+        return Err("数据库不可用".to_string());
+    };
+    let snap = sql::read_snapshot(&db)?;
+    let raw = if snap.migrated {
+        snap.raw
+    } else {
+        merge_legacy(snap.raw)
+    };
+    Ok((raw, snap.skipped_keys))
 }
 
 fn publish_reload_locked(
@@ -118,8 +171,12 @@ fn publish_reload_locked(
 pub(super) fn write_snapshot_or_recover() -> Option<RuntimeConfig> {
     if CONFIG_UPDATE_LOCK.is_poisoned() || model_key_source::is_failed() {
         model_key_source::fail_closed();
-        if let Some(raw) = snapshot_from_db() {
-            let (_, _) = publish_reload_locked(raw, false);
+        if let Ok((raw, skipped_keys)) = snapshot_from_db() {
+            let (_, published) = publish_reload_locked(raw, false);
+            if published {
+                DB_READ_DEGRADED.store(false, Ordering::Release);
+            }
+            log_skipped_keys(&skipped_keys);
         }
     }
     let snapshot = plugin_task_grants::write_snapshot();
@@ -366,15 +423,35 @@ fn persist_write_all(result: Result<Vec<String>, String>) -> bool {
     }
 }
 
-pub fn save_raw(raw: &Map<String, Value>) -> bool {
-    let Some(db) = db() else {
+pub(super) fn save_raw_with_degraded(
+    db: Option<&Db>,
+    raw: &Map<String, Value>,
+    degraded: bool,
+) -> bool {
+    if degraded {
+        crate::server::logging::log(
+            "[Config]",
+            "⚠️ 当前配置快照来自读库失败后的降级回落，已拒绝整份配置写回以防误删既有设置",
+        );
+        return false;
+    }
+    let Some(db) = db else {
         crate::server::logging::log(
             "[Config]",
             "❌ 保存失败: 数据库不可用（本次改动仅内存生效）",
         );
         return false;
     };
-    persist_write_all(sql::write_all(&db, raw))
+    persist_write_all(sql::write_all(db, raw))
+}
+
+pub fn save_raw(raw: &Map<String, Value>) -> bool {
+    let handle = db();
+    save_raw_with_degraded(
+        handle.as_ref(),
+        raw,
+        DB_READ_DEGRADED.load(Ordering::Acquire),
+    )
 }
 
 fn save_single_key(key: &str, value: &Value) -> bool {

@@ -286,7 +286,9 @@ pub fn credential(profile: &Profile) -> Result<Option<String>, String> {
                 profile.claude_models.sonnet.as_str(), profile.claude_models.haiku.as_str(),
                 profile.claude_models.subagent.as_str(),
             ]);
-            if scope.as_ref().is_some_and(|scope| wanted.filter(|id| !id.is_empty()).any(|id| !scope.allows_model(id))) {
+            if scope.as_ref().is_some_and(|scope| {
+                wanted.filter(|id| !id.is_empty()).any(|id| !model_allowed_in_scope(scope, id))
+            }) {
                 return Err("所选网关 Key 不允许使用方案中的全部模型".into());
             }
             Ok(Some(key))
@@ -301,6 +303,25 @@ pub fn credential(profile: &Profile) -> Result<Option<String>, String> {
         }
         "env" => Ok(None),
         _ => Err("认证方式无效".into()),
+    }
+}
+
+fn model_allowed_in_scope(scope: &KeyScope, model: &str) -> bool {
+    if let Some((target_provider, inner_model)) =
+        crate::server::core::providers::catalog::split_provider_prefixed_model(model)
+    {
+        let label = crate::server::core::providers::label_of(&target_provider);
+        let suffix = label.trim();
+        let canonical_suffix = format!("{inner_model}/{suffix}");
+        let legacy_prefix = format!("{suffix}/{inner_model}");
+        let id_suffix = format!("{inner_model}/{target_provider}");
+        let id_prefix = format!("{target_provider}/{inner_model}");
+        crate::server::core::key_scope::allows_model_equivalents(
+            Some(scope),
+            &[model, &canonical_suffix, &legacy_prefix, &id_suffix, &id_prefix],
+        )
+    } else {
+        scope.allows_model(model)
     }
 }
 
@@ -548,5 +569,65 @@ mod tests {
         direct.model = "deepseek-v4".into();
         direct.models[0].id = "deepseek-v4".into();
         assert!(profile(desktop, &direct).is_err());
+    }
+
+    #[test]
+    fn scoped_gateway_key_accepts_hermes_collapsed_provider_model_equivalent() {
+        crate::test_support::isolated(
+            concat!(
+                module_path!(),
+                "::scoped_gateway_key_accepts_hermes_collapsed_provider_model_equivalent"
+            ),
+            || {
+                let dir = tempfile::tempdir().unwrap();
+                let db = crate::server::db::Db::open(&dir.path().join("agent2api.db")).unwrap();
+                crate::server::config::init(Some(db));
+                assert!(crate::server::config::set_routing(
+                    crate::server::config::RoutingPatch {
+                        provider_prefixed_models: Some(true),
+                        ..Default::default()
+                    }
+                ));
+
+                let ctx = GatewayContext {
+                    base_url: "http://127.0.0.1:3065".into(),
+                    default_model: "deepseek-v4.1-flash/WorkBuddy 国内版".into(),
+                    allow_remote_host: false,
+                    keys: vec![GatewayKeyRecord {
+                        id: "k-hermes".into(),
+                        name: "Hermes".into(),
+                        key: "sk-hermes".into(),
+                        allowed_models: vec!["deepseek-v4.1-flash/WorkBuddy 国内版".into()],
+                        allowed_providers: Vec::new(),
+                        allowed_accounts: Vec::new(),
+                        allowed_routing_groups: Vec::new(),
+                        list_modes: KeyListModes::default(),
+                    }],
+                };
+
+                with_gateway_context(&ctx, || {
+                    let mut p = Profile::new(
+                        "h-1",
+                        "Agent2API",
+                        "openai_chat",
+                        "http://127.0.0.1:3065/hermes/v1",
+                    );
+                    p.kind = "gateway".into();
+                    p.auth_mode = "gateway".into();
+                    p.gateway_key_id = "k-hermes".into();
+                    p.model = "WorkBuddy-国内版/deepseek-v4.1-flash".into();
+                    p.models = vec![Model {
+                        id: "WorkBuddy-国内版/deepseek-v4.1-flash".into(),
+                        ..Default::default()
+                    }];
+                    assert!(credential(&p).is_ok());
+
+                    let mut denied = p.clone();
+                    denied.model = "WorkBuddy-国内版/claude-opus-4-6".into();
+                    denied.models[0].id = "WorkBuddy-国内版/claude-opus-4-6".into();
+                    assert!(credential(&denied).is_err());
+                });
+            },
+        );
     }
 }

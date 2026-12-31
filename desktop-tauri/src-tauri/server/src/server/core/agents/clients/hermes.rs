@@ -491,6 +491,54 @@ fn default_context_of(profile: &Profile, default_model: &str) -> Option<u64> {
         .and_then(|model| model.context_window)
 }
 
+/// 在网关模式下将模型 ID 转换为 Hermes 无空格 `<safe_provider>/<model>`，
+/// 并去除已被带供应商条目覆盖的重复裸名（若用户显式将裸名设为默认模型则保留）。
+fn prepare_gateway_models(models: &[Model], default_model: &str) -> (Vec<Model>, String) {
+    let raw_default = default_model.trim();
+    let mut covered_bare = HashSet::new();
+    for model in models {
+        let orig_id = model.id.trim();
+        if let Some((_, inner_model)) =
+            crate::server::core::providers::catalog::split_provider_prefixed_model(orig_id)
+        {
+            covered_bare.insert(inner_model.to_lowercase());
+        }
+    }
+    let explicit_bare_default = !raw_default.is_empty()
+        && crate::server::core::providers::catalog::split_provider_prefixed_model(raw_default)
+            .is_none();
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(models.len());
+    for model in models {
+        let orig_id = model.id.trim();
+        if orig_id.is_empty() {
+            out.push(model.clone());
+            continue;
+        }
+        let is_prefixed =
+            crate::server::core::providers::catalog::split_provider_prefixed_model(orig_id)
+                .is_some();
+        if !is_prefixed {
+            let is_covered = covered_bare.contains(&orig_id.to_lowercase());
+            let is_default_bare = explicit_bare_default && orig_id.eq_ignore_ascii_case(raw_default);
+            if is_covered && !is_default_bare {
+                continue;
+            }
+        }
+        let mapped_id = crate::server::core::hermes_models::to_hermes_model_id(orig_id);
+        if !seen.insert(mapped_id.to_lowercase()) {
+            continue;
+        }
+        let mut next = model.clone();
+        next.id = mapped_id;
+        out.push(next);
+    }
+
+    let mapped_default = crate::server::core::hermes_models::to_hermes_model_id(raw_default);
+    (out, mapped_default)
+}
+
 fn apply_model_section(
     value: &mut Value,
     provider: &str,
@@ -536,18 +584,23 @@ pub fn write(
     if base.is_empty() {
         return Err("请填写 Hermes Agent 的接口基址".into());
     }
-    let default_model = default_model_of(profile);
-    let default_context = default_context_of(profile, &default_model);
+    let raw_default_model = default_model_of(profile);
+    let standalone_context = default_context_of(profile, &raw_default_model);
 
     // 若用户直接编辑导入的独立 model:（provider: custom）配置，则原地更新 model: 段
     if profile.native.source_id == STANDALONE_CUSTOM_ID {
+        let default_model = if profile.kind == "gateway" {
+            crate::server::core::hermes_models::to_hermes_model_id(&raw_default_model)
+        } else {
+            raw_default_model
+        };
         apply_model_section(
             value,
             STANDALONE_CUSTOM_ID,
             &default_model,
             &base,
             api_mode,
-            default_context,
+            standalone_context,
         )?;
         let existing_env = value
             .pointer("/model/key_env")
@@ -611,17 +664,31 @@ pub fn write(
         .cloned()
         .collect();
     let candidate_native_ids = collect_model_ids(&filtered_models, entry.get("models"));
-    let default_model = normalize_route_model(&default_model, &route, &candidate_native_ids);
-    let default_context = default_context_of(profile, &default_model).or_else(|| {
-        entry
-            .get("models")
-            .and_then(|models| models.get(&default_model))
-            .and_then(|meta| {
-                meta.get("context_length")
-                    .or_else(|| meta.get("contextLength"))
-                    .and_then(Value::as_u64)
-            })
-    });
+    let normalized_default =
+        normalize_route_model(&raw_default_model, &route, &candidate_native_ids);
+    let (filtered_models, default_model) = if profile.kind == "gateway" {
+        prepare_gateway_models(&filtered_models, &normalized_default)
+    } else {
+        (filtered_models, normalized_default.clone())
+    };
+    let default_context = default_context_of(profile, &normalized_default)
+        .or_else(|| default_context_of(profile, &raw_default_model))
+        .or_else(|| {
+            filtered_models
+                .iter()
+                .find(|model| model.id.trim() == default_model)
+                .and_then(|model| model.context_window)
+        })
+        .or_else(|| {
+            entry
+                .get("models")
+                .and_then(|models| models.get(&default_model))
+                .and_then(|meta| {
+                    meta.get("context_length")
+                        .or_else(|| meta.get("contextLength"))
+                        .and_then(Value::as_u64)
+                })
+        });
 
     let display = profile.name.trim();
     if !display.is_empty() && display != route {

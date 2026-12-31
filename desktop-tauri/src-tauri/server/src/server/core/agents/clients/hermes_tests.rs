@@ -783,3 +783,163 @@ fn imports_and_roundtrips_route_scoped_model_aliases_for_bare_and_custom_routes(
         },
     );
 }
+
+#[test]
+fn gateway_write_rewrites_spaced_provider_models_deduplicates_bare_and_validates_roundtrip() {
+    test_support::isolated(
+        concat!(
+            module_path!(),
+            "::gateway_write_rewrites_spaced_provider_models_deduplicates_bare_and_validates_roundtrip"
+        ),
+        || {
+            let db_dir = tempfile::tempdir().expect("创建临时库目录失败");
+            let db = crate::server::db::Db::open(&db_dir.path().join("agent2api.db"))
+                .expect("打开临时库失败");
+            crate::server::config::init(Some(db));
+            assert!(crate::server::config::set_routing(
+                crate::server::config::RoutingPatch {
+                    provider_prefixed_models: Some(true),
+                    ..Default::default()
+                }
+            ));
+            assert!(crate::server::config::replace_api_keys(json!([{
+                "id": "k-hermes",
+                "name": "Hermes Key",
+                "key": "sk-hermes-test-key",
+                "enabled": true,
+                "allowedProviders": [],
+                "allowedModels": [],
+            }])));
+            crate::server::core::custom_providers::create(&json!({
+                "name": "Today AI（国内站）",
+                "protocol": crate::server::core::custom_providers::PROTOCOL_CHAT_COMPLETIONS,
+                "baseUrl": "https://today.example.com/v1",
+            }))
+            .unwrap();
+            crate::server::core::custom_providers::create(&json!({
+                "name": "腾讯 Marvis",
+                "protocol": crate::server::core::custom_providers::PROTOCOL_CHAT_COMPLETIONS,
+                "baseUrl": "https://marvis.example.com/v1",
+            }))
+            .unwrap();
+
+            let def = registry::find("hermes").expect("hermes def");
+            let raw_dir = crate::paths::config_dir().join(".hermes-spaced-gw");
+            std::fs::create_dir_all(&raw_dir).unwrap();
+            let dir = std::fs::canonicalize(&raw_dir).unwrap_or(raw_dir);
+            let config_path = dir.join("config.yaml");
+
+            let mut p = Profile::new(
+                "hermes-gw",
+                "Agent2API",
+                "openai_chat",
+                "http://127.0.0.1:3065/hermes/v1",
+            );
+            p.kind = "gateway".into();
+            p.auth_mode = "gateway".into();
+            p.gateway_key_id = "k-hermes".into();
+            p.model = "deepseek-v4.1-flash/WorkBuddy 国内版".into();
+            p.models = vec![
+                Model {
+                    id: "deepseek-v4.1-flash".into(),
+                    context_window: Some(64_000),
+                    ..Default::default()
+                },
+                Model {
+                    id: "deepseek-v4.1-flash/WorkBuddy 国内版".into(),
+                    context_window: Some(128_000),
+                    ..Default::default()
+                },
+                Model {
+                    id: "kimi-k3.2-flash/Today AI（国内站）".into(),
+                    context_window: Some(128_000),
+                    ..Default::default()
+                },
+                Model {
+                    id: "deepseek-v4.1-flash-official/腾讯 Marvis".into(),
+                    context_window: Some(128_000),
+                    ..Default::default()
+                },
+                Model {
+                    id: "claude-opus-4-6".into(),
+                    context_window: Some(200_000),
+                    ..Default::default()
+                },
+            ];
+            p.native.source_id = "agent2api".into();
+
+            let mut value = json!({});
+            let mut warnings = Vec::new();
+            super::write(&config_path, &mut value, &p, "default", &mut warnings).unwrap();
+
+            assert_eq!(
+                value.pointer("/model/default").and_then(|v| v.as_str()),
+                Some("WorkBuddy-国内版/deepseek-v4.1-flash")
+            );
+            assert_eq!(
+                value.pointer("/model/context_length").and_then(|v| v.as_u64()),
+                Some(128_000)
+            );
+            let models_obj = value
+                .pointer("/providers/agent2api/models")
+                .and_then(|v| v.as_object())
+                .unwrap();
+            assert_eq!(models_obj.len(), 4);
+            assert!(!models_obj.contains_key("deepseek-v4.1-flash"));
+            for key in [
+                "WorkBuddy-国内版/deepseek-v4.1-flash",
+                "Today-AI（国内站）/kimi-k3.2-flash",
+                "腾讯-Marvis/deepseek-v4.1-flash-official",
+                "claude-opus-4-6",
+            ] {
+                assert!(models_obj.contains_key(key), "missing {key}");
+                assert!(!key.chars().any(char::is_whitespace), "space in {key}");
+            }
+
+            let written = serde_yaml::to_string(&value).unwrap();
+            let parsed = files::parse(def.format, &written).unwrap();
+            let mut live = clients::read(def, &config_path, &parsed).unwrap();
+            assert_eq!(live.len(), 1);
+            live[0].kind = "gateway".into();
+            live[0].auth_mode = "gateway".into();
+            live[0].gateway_key_id = "k-hermes".into();
+            assert_eq!(live[0].model, "WorkBuddy-国内版/deepseek-v4.1-flash");
+
+            let catalog_ids: std::collections::HashSet<String> = [
+                "deepseek-v4.1-flash/workbuddy 国内版",
+                "kimi-k3.2-flash/today ai（国内站）",
+                "deepseek-v4.1-flash-official/腾讯 marvis",
+                "claude-opus-4-6",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            super::super::super::catalog::validate_profile_against_ids(&live[0], &catalog_ids)
+                .expect("读回的无空格 Hermes 模型 ID 应通过目录校验");
+
+            // 若用户显式将裸名设为默认模型，写入时必须保留裸名不丢默认模型
+            let mut bare_default = p.clone();
+            bare_default.model = "deepseek-v4.1-flash".into();
+            let mut bare_value = json!({});
+            let mut bare_warnings = Vec::new();
+            super::write(
+                &config_path,
+                &mut bare_value,
+                &bare_default,
+                "default",
+                &mut bare_warnings,
+            )
+            .unwrap();
+            let bare_models = bare_value
+                .pointer("/providers/agent2api/models")
+                .and_then(|v| v.as_object())
+                .unwrap();
+            assert_eq!(
+                bare_value.pointer("/model/default").and_then(|v| v.as_str()),
+                Some("deepseek-v4.1-flash")
+            );
+            assert!(bare_models.contains_key("deepseek-v4.1-flash"));
+            assert!(bare_models.contains_key("WorkBuddy-国内版/deepseek-v4.1-flash"));
+        },
+    );
+}

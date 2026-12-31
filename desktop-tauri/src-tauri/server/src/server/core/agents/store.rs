@@ -222,8 +222,16 @@ pub fn save_client_with<T>(
     let encoded: Vec<Value> = profiles.iter().map(encode).collect::<Result<_, _>>()?;
     let result = db.with_mut(|connection| -> Result<T, String> {
         let transaction = connection.transaction().map_err(|e| format!("开启方案事务失败: {e}"))?;
-        let text: Option<String> = transaction.query_row("SELECT value FROM kv WHERE key = ?1", [KEY], |row| row.get(0))
-            .optional().map_err(|e| format!("读取方案失败: {e}"))?;
+        let decoded: Option<Result<Option<String>, String>> = transaction
+            .query_row("SELECT value FROM kv WHERE key = ?1", [KEY], |row| {
+                Ok(crate::server::db::decode_kv_value_ref(row.get_ref(0)?))
+            })
+            .optional()
+            .map_err(|e| format!("读取方案失败: {e}"))?;
+        let text: Option<String> = decoded
+            .transpose()
+            .map_err(|e| format!("读取方案失败: {e}"))?
+            .flatten();
         let mut all: Map<String, Value> = match text {
             Some(text) => serde_json::from_str(&text).map_err(|e| format!("方案存储已损坏，拒绝覆盖: {e}"))?,
             None => Map::new(),

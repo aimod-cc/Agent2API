@@ -23,6 +23,7 @@ export function protocolLabel(value: string): string {
 export function gatewayUrlFor(clientId: string, gateway: string, protocol: string): string {
   const base = gateway.replace(/\/+$/, '')
   if (clientId === 'claude-desktop') return `${base}/claude-desktop`
+  if (clientId === 'hermes') return protocol === 'anthropic' ? `${base}/hermes` : `${base}/hermes/v1`
   if (protocol === 'gemini') return clientId === 'zcode' ? `${base}/v1beta` : base
   return protocol === 'anthropic' ? base : `${base}/v1`
 }

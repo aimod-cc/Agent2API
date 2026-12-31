@@ -109,6 +109,7 @@ pub mod egress;
 pub mod endpoints;
 pub mod fingerprint;
 pub mod growth_scheduler;
+pub mod hermes_models;
 pub mod import_ccswitch;
 pub mod import_zcode_switch;
 pub mod key_scope;

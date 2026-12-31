@@ -354,6 +354,10 @@ struct CaptureState {
     current_attempt_cancelled: bool,
     /// 当前尝试在流式阶段出现的错误信息
     current_stream_error: Option<String>,
+    /// 当前尝试的上游协议标识（由 `RequestTelemetry::note_upstream_protocol` 同步）
+    upstream_protocol: String,
+    /// 当前尝试是否已向下游产出有效内容（由 `note_first_content` / `commit_stream_timing` 同步）
+    downstream_has_output: bool,
     /// 本请求内按单次尝试捕获并去重的真实错误尝试
     error_attempts: Vec<ErrorAttemptEntry>,
     /// 并发分支模式下的父采集器：分支真实错误合并回父请求，分支自身不直接写库
@@ -384,6 +388,8 @@ impl TrafficCapture {
                 current_attempt_recorded: false,
                 current_attempt_cancelled: false,
                 current_stream_error: None,
+                upstream_protocol: String::new(),
+                downstream_has_output: false,
                 error_attempts: Vec::new(),
                 parent: None,
                 branch_only: false,
@@ -414,6 +420,8 @@ impl TrafficCapture {
                 current_attempt_recorded: false,
                 current_attempt_cancelled: false,
                 current_stream_error: None,
+                upstream_protocol: String::new(),
+                downstream_has_output: false,
                 error_attempts: Vec::new(),
                 parent: Some(parent),
                 branch_only: true,
@@ -463,9 +471,23 @@ impl TrafficCapture {
         guard.current_attempt_cancelled = true;
     }
 
+    /// 同步当前尝试的上游协议标识（用于非标准私有协议响应的空流误报防护）。
+    pub fn set_upstream_protocol(&self, protocol: &str) {
+        let mut guard = self.lock();
+        guard.upstream_protocol = protocol.trim().to_string();
+    }
+
+    /// 标记当前尝试已向下游产出有效内容（正文 / 思考 / 工具调用增量）。
+    pub fn mark_downstream_output(&self) {
+        let mut guard = self.lock();
+        guard.downstream_has_output = true;
+    }
+
     /// 重置为一次新的尝试（同一条请求内的退避重试 / 换号重试）。
     ///
     /// 保留已捕获的 `error_attempts`；若上一轮 2xx 尝试在流阶段报错但尚未归档，先补做一次归档。
+    /// 注意：不清空 `upstream_protocol`，因为 `services.rs` / `protocol.rs` / `custom/forward*.rs`
+    /// 与 `account_send.rs` 均会在 `reset_request` 之前先调用 `note_upstream_protocol` 标注本轮协议。
     pub fn reset_request(
         &self,
         url: &str,
@@ -486,6 +508,7 @@ impl TrafficCapture {
         guard.current_attempt_recorded = false;
         guard.current_attempt_cancelled = false;
         guard.current_stream_error = None;
+        guard.downstream_has_output = false;
         if mode.is_all() && !guard.branch_only {
             guard.dirty = true;
         }
@@ -671,11 +694,15 @@ fn take_pending_2xx_error(guard: &mut CaptureState) -> Option<ErrorAttemptEntry>
         return None;
     }
     let response_body = decode_body_snapshot(&guard.body);
-    let (category, reason) = classify::inspect_2xx_response_error(
+    let upstream_protocol = (!guard.upstream_protocol.is_empty())
+        .then_some(guard.upstream_protocol.as_str());
+    let (category, reason) = classify::inspect_2xx_response_error_with_context(
         guard.entry.status,
         guard.entry.response_headers.as_ref(),
         response_body.as_deref(),
         guard.current_stream_error.as_deref(),
+        upstream_protocol,
+        guard.downstream_has_output,
     )?;
     guard.current_attempt_recorded = true;
     let now = logging::now_ms();

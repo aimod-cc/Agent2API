@@ -493,6 +493,7 @@ fn dump_table_rows(conn: &Connection, table: &str, writer: &mut impl Write) -> R
         .query([])
         .map_err(|e| format!("读取表 {table} 失败: {e}"))?;
 
+    let is_kv_table = table.eq_ignore_ascii_case("kv");
     let mut pending_rows = 0usize;
     let mut batch = String::new();
     while let Some(row) = rows
@@ -504,7 +505,12 @@ fn dump_table_rows(conn: &Connection, table: &str, writer: &mut impl Write) -> R
             let value = row
                 .get_ref(idx)
                 .map_err(|e| format!("读取表 {table} 失败: {e}"))?;
-            values.push(format_sql_value(value)?);
+            let formatted = if is_kv_table {
+                format_kv_sql_value(value)?
+            } else {
+                format_sql_value(value)?
+            };
+            values.push(formatted);
         }
 
         let row_sql = format!("({})", values.join(", "));
@@ -609,6 +615,17 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> 
 /// 表名/列名入 SQL：双引号包裹 + 内部双引号翻倍，杜绝拼串注入。
 fn quote_identifier(identifier: &str) -> String {
     format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+/// `kv` 表导出时把合法 UTF-8 BLOB 规范化回文本字面量，防止 `X'...'` 跨备份传染；
+/// 非法 UTF-8 二进制仍保持原样 `X'...'`，其它表不走此转换。
+fn format_kv_sql_value(value: rusqlite::types::ValueRef<'_>) -> Result<String, String> {
+    if let rusqlite::types::ValueRef::Blob(bytes) = value {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return format_sql_value(rusqlite::types::ValueRef::Text(text.as_bytes()));
+        }
+    }
+    format_sql_value(value)
 }
 
 /// SQL 字面量格式化：与 SQLite 自身规则对齐（NaN 归 NULL、整数 REAL 补小数点、
