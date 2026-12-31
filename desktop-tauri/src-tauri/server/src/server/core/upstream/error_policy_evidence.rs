@@ -169,6 +169,7 @@ pub(super) fn is_context_length_exceeded(
         "上下文超限",
         "上下文过长",
         "超过最大上下文",
+        "compaction_required",
         "超出最大上下文",
         "超过最大输入",
         "超出最大输入",

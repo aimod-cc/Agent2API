@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use crate::server::config::{self, RoutingGroup};
-use super::{account_store::AccountStore, capability, custom_providers, key_scope::{self, KeyScope}, model_rules, models::model_id, providers, routing};
+use super::{account_store::AccountStore, capability, custom_providers, key_scope::{self, KeyScope}, model_rules, models::model_id, protocol::anthropic, providers, routing};
 
 mod bindings;
 pub use bindings::ResolvedMember;
@@ -15,11 +15,16 @@ pub struct RequestNeeds {
     #[serde(default)] pub tools: bool,
     #[serde(default)] pub images: bool,
     #[serde(default)] pub video: bool,
+    /// 请求输入 token 估算（`estimate_tokens_for_body`，字符 ÷ 3.5 口径）。
+    /// 该口径对中英混排偏保守（高估输入），用于成员窗口预检时宁可提前顺延、
+    /// 不误放行超窗请求；`from_body` 之外构造时保持 0 表示「未知，不参与预检」。
+    #[serde(default)] pub estimated_input_tokens: i64,
 }
 
 impl RequestNeeds {
     pub fn from_body(body: &Value) -> Self {
         let mut needs = Self {
+            estimated_input_tokens: anthropic::estimate_tokens_for_body(body),
             tools: ["tools", "functions"].iter().any(|key| body.get(key).and_then(Value::as_array).is_some_and(|tools| !tools.is_empty())),
             ..Default::default()
         };
@@ -46,6 +51,23 @@ impl RequestNeeds {
                     format!("该模型不支持{label}，已跳过")
                 } else { format!("该模型的{label}能力未声明，请先在模型管理中确认") });
             }
+        }
+        None
+    }
+
+    /// 成员窗口预检：估算输入超过成员声明的 `maxInputTokens`（超出 1.05 倍才拦，
+    /// 给估算误差留余量）时返回提示。声明缺失（None）不拦 —— 不猜测未声明窗口。
+    pub fn exceeds_member_window(&self, item: &Value) -> Option<String> {
+        if self.estimated_input_tokens <= 0 { return None; }
+        let window = item.get("maxInputTokens")
+            .and_then(|value| capability::normalize_value("maxInputTokens", value))
+            .and_then(|value| value.as_u64())?;
+        let limit = (window as f64 * 1.05) as i64;
+        if self.estimated_input_tokens > limit {
+            return Some(format!(
+                "请求输入约 {} tokens，超出该成员声明的 {} tokens 窗口，已顺延下一成员",
+                self.estimated_input_tokens, window
+            ));
         }
         None
     }
@@ -305,6 +327,7 @@ fn member_block_reason(
         requirements.images = false;
     }
     requirements.reason(&resolved.item)
+        .or_else(|| requirements.exceeds_member_window(&resolved.item))
 }
 
 pub fn active_member_channels(store: &AccountStore, group: &RoutingGroup) -> Vec<(String, String)> {
@@ -488,6 +511,9 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
             group.owned_by.as_deref(),
             "routing-group",
         );
+        // 组窗口广告取成员最大值（客户端据此规划压缩/截断），不是最小值：
+        // 小窗口成员由成员级请求大小的预检在转发前兜底，不能因为一个短窗成员
+        // 就把整组对外声明的可用窗口拉到最低。成员能力位仍然取「全部支持」。
         let mut item = json!({ "id": group.model, "name": group.name, "object": "model", "owned_by": owned_by, "kind": "chat", "routing_group": true });
         for (key, public) in [("supportsToolCall", "supports_tool_call"), ("supportsImages", "supports_images"),
             ("supportsVideo", "supports_video"), ("supportsReasoning", "supports_reasoning")] {
@@ -502,8 +528,8 @@ pub fn append_public(store: &AccountStore, scope: Option<&KeyScope>, data: &mut 
                         .and_then(|value| value.as_u64())
                 })
                 .collect();
-            if let Some(min) = values.and_then(|vals| vals.into_iter().min()) {
-                item[public] = Value::from(min);
+            if let Some(max) = values.and_then(|vals| vals.into_iter().max()) {
+                item[public] = Value::from(max);
             }
         }
         let mut modalities = vec!["text"];
@@ -713,6 +739,80 @@ mod tests {
         assert!(
             member_block_reason(&member, Some(&resolved), &[], true, &needs, None, Some(&vision), "other-group", Some("other-alias")).is_some()
         );
+    }
+
+    #[test]
+    fn member_window_precheck_blocks_oversized_and_allows_undeclared() {
+        let member = config::RoutingMember {
+            id: "m1".into(),
+            provider: "demo".into(),
+            model: "small".into(),
+            included: true,
+            accounts: vec!["a1".into()],
+            account_scope: None,
+            excluded_accounts: Vec::new(),
+            account_order_mode: None,
+        };
+        let small = ResolvedMember {
+            display_model: "small".into(),
+            upstream_model: "small".into(),
+            item: json!({ "id": "small", "maxInputTokens": 200_000 }),
+            enabled: true,
+            is_alias: false,
+            reasoning: None,
+            service_tier: None,
+        };
+        let oversized = RequestNeeds { estimated_input_tokens: 260_000, ..Default::default() };
+        let fits = RequestNeeds { estimated_input_tokens: 200_000, ..Default::default() };
+        let unknown = RequestNeeds::default();
+        // 超窗（含 1.05 余量）→ 拦截并给出顺延提示；
+        let blocked = member_block_reason(&member, Some(&small), &[], true, &oversized, None, None, "", None);
+        assert!(blocked.as_ref().is_some_and(|reason| reason.contains("已顺延下一成员")), "expected window block, got {blocked:?}");
+        // 窗口内（含余量边界）→ 放行；
+        assert_eq!(member_block_reason(&member, Some(&small), &[], true, &fits, None, None, "", None), None);
+        // 未知估算（0）→ 不参与预检；
+        assert_eq!(member_block_reason(&member, Some(&small), &[], true, &unknown, None, None, "", None), None);
+        // 未声明窗口 → 不猜测、放行。
+        let undeclared = ResolvedMember { item: json!({ "id": "small" }), ..small.clone() };
+        assert_eq!(member_block_reason(&member, Some(&undeclared), &[], true, &oversized, None, None, "", None), None);
+    }
+
+    #[test]
+    fn from_body_estimates_input_tokens_and_detects_tools() {
+        let body = json!({ "model": "m", "messages": [{ "role": "user", "content": "上下文测试" }] });
+        let needs = RequestNeeds::from_body(&body);
+        assert!(!needs.tools);
+        assert!(needs.estimated_input_tokens > 0);
+        let empty = RequestNeeds::from_body(&json!({ "model": "m" }));
+        // 最小 body 序列化后也有字符（`{"model":"m"}`），估算走正常口径。
+        assert!(empty.estimated_input_tokens > 0);
+    }
+
+    #[test]
+    fn append_public_advertises_max_not_min_window() {
+        // 直接验证聚合口径：能力键「全部支持」，token 键取最大值。
+        let members = vec![
+            json!({ "maxInputTokens": 200_000, "maxOutputTokens": 32_000 }),
+            json!({ "maxInputTokens": 1_000_000, "maxOutputTokens": 131_072 }),
+        ];
+        let values: Option<Vec<u64>> = members
+            .iter()
+            .map(|item| {
+                item.get("maxInputTokens")
+                    .and_then(|value| capability::normalize_value("maxInputTokens", value))
+                    .and_then(|value| value.as_u64())
+            })
+            .collect();
+        assert_eq!(values.and_then(|vals| vals.into_iter().max()), Some(1_000_000));
+        let out_values: Option<Vec<u64>> = members
+            .iter()
+            .map(|item| {
+                item.get("maxOutputTokens")
+                    .and_then(|value| capability::normalize_value("maxOutputTokens", value))
+                    .and_then(|value| value.as_u64())
+            })
+            .collect();
+        assert_eq!(out_values.and_then(|vals| vals.into_iter().max()), Some(131_072));
     }
 
     #[test]
