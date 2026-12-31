@@ -239,25 +239,24 @@ pub async fn chat_completions(
         // 来源客户端：入口判好带进来（见 `RecordContext::client`）
         source: request_source,
     };
-    let prepare_fut = async move {
-        let outcome = upstream
-            .forward(ForwardRequest {
-                body: payload,
-                stream,
-                dedupe_key,
-                client_headers: headers,
-                telemetry: telemetry.clone(),
-                // 提供商白名单进转发层（选路时按承载家过滤）；模型白名单已经在
-                // `resolve_model` 里判过（见那里的说明，两者分工不同）
-                allowed_providers: scope,
-                // 转发主链路不钉账号：谁承载由全局优先级队列决定
-                pinned_account: None,
-                // 关闭的模型对生产请求保持「模型已在网关中关闭」（`ignore_model_gate`
-                // 是模型测试的直达跳，见 `ForwardRequest` 的说明）
-                ignore_model_gate: false,
-                proxy_override: None,
-            })
-            .await;
+    let prepare_fut: queued_sse::PrepareFuture<_> = Box::pin(async move {
+        let outcome = Box::pin(upstream.forward(ForwardRequest {
+            body: payload,
+            stream,
+            dedupe_key,
+            client_headers: headers,
+            telemetry: telemetry.clone(),
+            // 提供商白名单进转发层（选路时按承载家过滤）；模型白名单已经在
+            // `resolve_model` 里判过（见那里的说明，两者分工不同）
+            allowed_providers: scope,
+            // 转发主链路不钉账号：谁承载由全局优先级队列决定
+            pinned_account: None,
+            // 关闭的模型对生产请求保持「模型已在网关中关闭」（`ignore_model_gate`
+            // 是模型测试的直达跳，见 `ForwardRequest` 的说明）
+            ignore_model_gate: false,
+            proxy_override: None,
+        }))
+        .await;
         // 续写与 CatPaw 输出观察统一在收尾前装配，保证快路径与延迟 SSE 路径同口径。
         let prepared = match outcome {
             Ok(ForwardOutcome::Stream { status, stream: source }) => {
@@ -270,7 +269,7 @@ pub async fn chat_completions(
             }
             Ok(ForwardOutcome::Completion { body }) => {
                 let body = match continuation {
-                    Some(ctx) => ctx.complete(body).await,
+                    Some(ctx) => Box::pin(ctx.complete(body)).await,
                     None => body,
                 };
                 Ok(ForwardOutcome::Completion { body })
@@ -278,7 +277,7 @@ pub async fn chat_completions(
             other => other,
         };
         (prepared, guard, context)
-    };
+    });
     if stream {
         if let Some(interval) = config::stream_keepalive_interval() {
             return queued_sse::respond_or_queue(

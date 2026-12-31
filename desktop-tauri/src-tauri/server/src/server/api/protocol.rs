@@ -362,7 +362,7 @@ async fn responses_endpoint_inner(
     let keepalive_interval = (stream && cancel_handle.is_none())
         .then(config::stream_keepalive_interval)
         .flatten();
-    let prepare_fut = async move {
+    let prepare_fut: queued_sse::PrepareFuture<_> = Box::pin(async move {
         let outcome = Box::pin(forward_chat(
             &state,
             chat_body,
@@ -374,7 +374,7 @@ async fn responses_endpoint_inner(
             telemetry.clone(),
         ))
         .await;
-        let outcome = pipeline::catpaw_output::converted_outcome(
+        let outcome = Box::pin(pipeline::catpaw_output::converted_outcome(
             outcome,
             &telemetry,
             &original,
@@ -382,10 +382,10 @@ async fn responses_endpoint_inner(
             stream,
             true,
             reasoning_collapse,
-        )
+        ))
         .await;
         (outcome, guard, context, original, requested_model)
-    };
+    });
     if let Some(interval) = keepalive_interval {
         return queued_sse::respond_or_queue(
             interval,
@@ -786,7 +786,7 @@ async fn messages_endpoint_inner(
         source,
     };
     let keepalive_interval = stream.then(config::stream_keepalive_interval).flatten();
-    let prepare_fut = async move {
+    let prepare_fut: queued_sse::PrepareFuture<_> = Box::pin(async move {
         let outcome = Box::pin(forward_chat(
             &state,
             chat_body,
@@ -798,7 +798,7 @@ async fn messages_endpoint_inner(
             telemetry.clone(),
         ))
         .await;
-        let outcome = match pipeline::catpaw_output::converted_outcome(
+        let outcome = match Box::pin(pipeline::catpaw_output::converted_outcome(
             outcome,
             &telemetry,
             &raw,
@@ -806,7 +806,7 @@ async fn messages_endpoint_inner(
             stream,
             false,
             false,
-        )
+        ))
         .await
         {
             Ok(outcome) => outcome,
@@ -851,7 +851,7 @@ async fn messages_endpoint_inner(
             Err(error) => (PreparedMessages::Error(error), None),
         };
         (prepared, guard, context, requested_model, safeguard_plan)
-    };
+    });
     if let Some(interval) = keepalive_interval {
         return queued_sse::respond_or_queue(
             interval,

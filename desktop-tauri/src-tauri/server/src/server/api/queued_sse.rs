@@ -12,7 +12,6 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
-use std::marker::PhantomData;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -46,20 +45,20 @@ pub(in crate::server::api) enum LateSseResult {
     Frames(Vec<Bytes>),
 }
 
-/// 在心跳间隔内竞争 `prepare_fut`：先完成走快路径保留原状态码与头，先到期走延迟 SSE 保活流。
-pub(in crate::server::api) async fn respond_or_queue<T, F, Fast, Late>(
+pub(in crate::server::api) type PrepareFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// 在心跳间隔内竞争堆分配的 `prepare`：先完成走快路径保留原状态码与头，先到期走延迟 SSE 保活流。
+pub(in crate::server::api) async fn respond_or_queue<T, Fast, Late>(
     interval: Duration,
-    prepare_fut: F,
+    mut prepare: PrepareFuture<T>,
     build_fast: Fast,
     build_late: Late,
 ) -> Response
 where
     T: Send + 'static,
-    F: Future<Output = T> + Send + 'static,
     Fast: FnOnce(T) -> Response + Send + 'static,
     Late: FnOnce(T) -> LateSseResult + Send + 'static,
 {
-    let mut prepare = Box::pin(prepare_fut);
     let sleep = tokio::time::sleep(interval);
     tokio::pin!(sleep);
     tokio::select! {
@@ -72,7 +71,6 @@ where
                 state: QueuedSseState::EmitFirstKeepalive {
                     prepare,
                     build_late: Some(Box::new(build_late)),
-                    _marker: PhantomData,
                 },
             };
             pipeline::sse_response_with_keepalive(StatusCode::OK, Box::new(queued), false)
@@ -82,32 +80,29 @@ where
 
 type LateBuilder<T> = Box<dyn FnOnce(T) -> LateSseResult + Send>;
 
-enum QueuedSseState<T, F> {
+enum QueuedSseState<T> {
     EmitFirstKeepalive {
-        prepare: Pin<Box<F>>,
+        prepare: PrepareFuture<T>,
         build_late: Option<LateBuilder<T>>,
-        _marker: PhantomData<fn() -> T>,
     },
     Waiting {
-        prepare: Pin<Box<F>>,
+        prepare: PrepareFuture<T>,
         build_late: Option<LateBuilder<T>>,
-        _marker: PhantomData<fn() -> T>,
     },
     Streaming(KeepaliveStream<FrameStream>),
     Trailing(VecDeque<Bytes>),
     Done,
 }
 
-struct QueuedSseStream<T, F> {
+struct QueuedSseStream<T> {
     interval: Duration,
     sleep: Pin<Box<tokio::time::Sleep>>,
-    state: QueuedSseState<T, F>,
+    state: QueuedSseState<T>,
 }
 
-impl<T, F> Stream for QueuedSseStream<T, F>
+impl<T> Stream for QueuedSseStream<T>
 where
     T: Send + 'static,
-    F: Future<Output = T> + Send + 'static,
 {
     type Item = Result<Bytes, io::Error>;
 
@@ -119,11 +114,10 @@ where
                     if let QueuedSseState::EmitFirstKeepalive {
                         prepare,
                         build_late,
-                        _marker,
                     } = std::mem::replace(&mut this.state, QueuedSseState::Done)
                     {
                         this.sleep.as_mut().reset(tokio::time::Instant::now() + this.interval);
-                        this.state = QueuedSseState::Waiting { prepare, build_late, _marker };
+                        this.state = QueuedSseState::Waiting { prepare, build_late };
                     }
                     return Poll::Ready(Some(Ok(Bytes::from_static(SSE_KEEPALIVE))));
                 }
@@ -423,7 +417,7 @@ mod tests {
     async fn fast_path_preserves_ok_and_429_without_keepalive() {
         let ok = respond_or_queue(
             Duration::from_secs(5),
-            async { json!({ "ok": true }) },
+            Box::pin(async { json!({ "ok": true }) }),
             |body| json_test_response(StatusCode::OK, body, ("x-upstream-id", "req-ok")),
             |_| LateSseResult::ErrorFrames(Vec::new()),
         )
@@ -435,7 +429,7 @@ mod tests {
 
         let limited = respond_or_queue(
             Duration::from_secs(5),
-            async { json!({ "error": { "message": "rate limited" } }) },
+            Box::pin(async { json!({ "error": { "message": "rate limited" } }) }),
             |body| json_test_response(StatusCode::TOO_MANY_REQUESTS, body, ("retry-after", "12")),
             |_| LateSseResult::ErrorFrames(Vec::new()),
         )
@@ -455,7 +449,7 @@ mod tests {
         let (tx, rx) = tokio::sync::oneshot::channel::<&'static str>();
         let response = respond_or_queue(
             Duration::from_millis(25),
-            async move { rx.await.expect("sender dropped") },
+            Box::pin(async move { rx.await.expect("sender dropped") }),
             |_| panic!("slow path must not hit build_fast"),
             |payload| {
                 let data = format!("data: {payload}\n\ndata: [DONE]\n\n");
@@ -490,7 +484,7 @@ mod tests {
             let (tx, rx) = tokio::sync::oneshot::channel::<&'static str>();
             let response = respond_or_queue(
                 Duration::from_millis(20),
-                async move { rx.await.expect("sender dropped") },
+                Box::pin(async move { rx.await.expect("sender dropped") }),
                 |_| panic!("slow path must not hit build_fast"),
                 move |msg| LateSseResult::ErrorFrames(error_frames(protocol, msg)),
             )
@@ -527,10 +521,10 @@ mod tests {
         let flag = DropFlag(dropped.clone());
         let response = respond_or_queue(
             Duration::from_millis(20),
-            async move {
+            Box::pin(async move {
                 let _guard = flag;
                 std::future::pending::<()>().await;
-            },
+            }),
             |_| panic!("must enter slow path"),
             |_| LateSseResult::ErrorFrames(Vec::new()),
         )
