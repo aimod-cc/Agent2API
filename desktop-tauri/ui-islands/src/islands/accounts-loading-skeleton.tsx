@@ -145,6 +145,25 @@ export function AccountsColdSkeleton({ columns }: { columns: readonly SkeletonCo
   )
 }
 
+/**
+ * 是否用整表冷骨架占位。
+ *
+ * 只有「首次进入（尚无快照）」与「前台加载（筛选 / 分页 / 切换视图）且当前无可见行」
+ * 才走冷骨架；后台增量同步（SSE / 轮询驱动的静默刷新）不算 —— 分组全折叠等「当前
+ * 本来就没有可见行」的场景下，按 loading 判会把整张表在每次刷新时闪成冷骨架再换
+ * 回来，看起来就是间歇刷新。
+ */
+export function shouldShowColdSkeleton(input: {
+  loaded: boolean
+  hasError: boolean
+  foregroundLoading: boolean
+  visibleRows: number
+  total: number
+}): boolean {
+  if (!input.loaded) return !input.hasError
+  return input.foregroundLoading && input.visibleRows === 0 && input.total > 0
+}
+
 /** 连续滚动模式（「每页：全部」）底部续载用的 2 行轻量骨架（替代突兀的居中转圈行） */
 export function AccountsLoadMoreSkeleton({ columns }: { columns: readonly SkeletonColumn[] }) {
   return (

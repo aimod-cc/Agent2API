@@ -39,7 +39,7 @@ import { computeBatchMetrics } from './accounts-usage-feedback'
 import { ToolbarUsageCapsule } from './accounts-usage-batch-capsule'
 import { AccountTableRow } from './accounts-table-row'
 import {
-  AccountsColdSkeleton, AccountsLoadingRail, AccountsSyncBadge, useAccountLoadingSignals,
+  AccountsColdSkeleton, AccountsLoadingRail, AccountsSyncBadge, shouldShowColdSkeleton, useAccountLoadingSignals,
 } from './accounts-loading-skeleton'
 import { bindQueueDrag, type QueueDrop } from './accounts-queue-drag'
 import { DesktopLaunchRecovery } from './accounts-desktop-recovery'
@@ -539,8 +539,15 @@ function AccountsPage() {
     setErrorDismissed(false)
     void refreshList({ feedback: true })
   }, [])
-  const showColdSkeleton = (!loaded && !listErrorMessage)
-    || (loaded && accountList.loading && !pageRows.length && (accountList.data?.total ?? shown.length) > 0)
+  // 后台增量同步（background）不算冷加载，只有前台加载（筛选 / 分页 / 首次进入）
+  // 且当前无可见行时才用冷骨架占位，避免实时刷新时整表闪成骨架。
+  const showColdSkeleton = shouldShowColdSkeleton({
+    loaded,
+    hasError: Boolean(listErrorMessage),
+    foregroundLoading: accountList.foregroundLoading,
+    visibleRows: pageRows.length,
+    total: accountList.data?.total ?? shown.length,
+  })
   const retrySingleDetail = React.useCallback((id: string) => accountList.retryDetails([id]), [accountList.retryDetails])
   const columnsKey = columns.map(column => `${column.key}:${column.align}`).join('|')
   function renderRow(account: AccountRecord, rank: number, index?: number, measure?: (element: HTMLTableRowElement | null) => void) {
