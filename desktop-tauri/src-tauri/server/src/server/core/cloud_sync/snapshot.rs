@@ -564,6 +564,7 @@ mod tests {
         assert!(!is_synced_kv_key("panelTokens"));
         assert!(!is_synced_kv_key("cloudSync"));
         assert!(!is_synced_kv_key("backgroundTaskState"));
+        assert!(!is_synced_kv_key("backgroundTaskValues"));
     }
 
     #[test]

@@ -34,6 +34,14 @@
 //! 整份」，但整段在一把写事务内完成（`Db::with_mut` + `IMMEDIATE`），不会丢
 //! 别的任务的更新 —— 写入本身也是低频动作（每轮一次，加上 30 秒一次的心跳）。
 //!
+//! ── 大体积缓存值不进这一行（issue #1226）──────────────────────
+//! 「整份存一个对象」的前提是这份对象很小。插件目录（官网 / 社区 / 自定义源，
+//! 含整份 base64 图标）曾经也塞在各自任务的 `value` 里，于是这一行涨到 1MB+，
+//! 每 30 秒一次的占位心跳都要把整份目录重新序列化、写盘并等 WAL checkpoint ——
+//! 在机械盘上唯一的 SQLite 连接锁被拖住几十秒，整个网关随之冻结。现在这类键
+//! 的 `value` 由 `storage` 拆到伴生键 `kv.backgroundTaskValues`，且只在目录真的
+//! 变化时才写；排期行回到几十 KB。内存形态（`TaskState.value`）不变，调用方无感。
+//!
 //! ── 双实例共用同一个库 ──────────────────────────────────────
 //! 桌面壳允许开发版与正式版并存（端口与 identifier 各自独立），两者共用同一个
 //! 配置目录与数据库。因此「判定到期 → 占用」必须在一个写事务里完成
@@ -119,6 +127,24 @@ impl TaskState {
     /// 算法会把用户往「几小时后再试」引，而实际一秒后就能再点一次。
     pub fn waiting_message_bypassing(&self) -> String {
         self.describe_wait(true)
+    }
+
+    pub(super) fn without_value(&self) -> Self {
+        Self {
+            last_attempt_at: self.last_attempt_at,
+            last_run_at: self.last_run_at,
+            last_success_at: self.last_success_at,
+            last_result: self.last_result.clone(),
+            last_error: self.last_error.clone(),
+            next_run_at: self.next_run_at,
+            retry_at: self.retry_at,
+            failures: self.failures,
+            value: None,
+            failure_backoff: self.failure_backoff,
+            interval_ms: self.interval_ms,
+            lease_until: self.lease_until,
+            owner: self.owner.clone(),
+        }
     }
 
     pub(super) fn use_source_backoff(&mut self) -> bool {
