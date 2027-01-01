@@ -332,6 +332,7 @@ export const PRESET_PROVIDER_TEMPLATES: ReadonlyArray<PresetProviderTemplate> = 
     baseUrl: 'https://api.kimi.com/coding',
     quirks: { headers: { ...ANTHROPIC_BETA_HEADERS } },
     hint: 'Kimi 编程会员套餐（请使用 Kimi Code 专属 API Key，与开放平台按量 Key 不互通）；OpenAI 兼容地址为 https://api.kimi.com/coding/v1',
+    balance: { scheme: 'kimi_code' },
   },
   {
     key: 'stepfun-cn',

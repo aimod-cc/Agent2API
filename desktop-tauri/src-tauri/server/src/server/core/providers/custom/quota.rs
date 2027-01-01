@@ -77,7 +77,7 @@ pub(super) fn sources(provider: &str, scheme: Scheme, report: &Value) -> Vec<Val
                 }
             }
         }
-        Scheme::ZhipuCoding | Scheme::ZhipuZaiCoding => {
+        Scheme::ZhipuCoding | Scheme::ZhipuZaiCoding | Scheme::KimiCode => {
             let plan_name = report
                 .pointer("/subscription/planName")
                 .and_then(Value::as_str)
@@ -225,5 +225,26 @@ mod tests {
             }]
         });
         assert!(evaluate::blocked(&custom_limiter_account, "glm-4.7", &facts, &counts, 1_750_000_000_000));
+    }
+
+    #[test]
+    fn kimi_code_quota_sources_expose_percentage_windows() {
+        use crate::server::core::providers::custom::balance_kimi_code::parse_kimi_usage;
+        let payload = json!({
+            "usages": {
+                "limit_5h": { "used_ratio": 0.94, "reset_time": 1_800_000_000_i64 },
+                "limit_month_total": { "used_ratio": 0.645, "reset_time": 1_800_500_000_i64 }
+            }
+        });
+        let report = parse_kimi_usage(&payload, "invalid").expect("parse");
+        let list = sources("custom-kimi", Scheme::KimiCode, &report);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["id"], json!("window:tokens_5h"));
+        assert_eq!(list[0]["label"], json!("5 小时窗口"));
+        assert_eq!(list[0]["unit"], json!("%"));
+        assert_eq!(list[0]["remainingPercent"], json!(6.0));
+        assert_eq!(list[0]["resetsAt"], json!(1_800_000_000_000_i64));
+        assert_eq!(list[1]["id"], json!("window:tokens_monthly"));
+        assert_eq!(list[1]["remainingPercent"], json!(35.5));
     }
 }

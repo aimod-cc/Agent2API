@@ -1,5 +1,5 @@
 /**
- * Agent2API · 自定义提供商的**余额查询方案**界面元数据（六种，与后端
+ * Agent2API · 自定义提供商的**余额查询方案**界面元数据（十种，与后端
  * `providers::custom::balance` 的 `Scheme` 一一对应）。
  *
  * 它**不是岛**（不向 window 注册任何接口）：只是被几个岛（账号设置弹窗、
@@ -43,6 +43,7 @@ export type BalanceScheme =
   | 'zhipu_coding'
   | 'zhipu_zai'
   | 'zhipu_zai_coding'
+  | 'kimi_code'
 
 /** 记录键（与后端 `custom_accounts::BALANCE_QUERY_FIELDS` 逐字一致） */
 export type BalanceFieldKey = 'userId' | 'accessToken' | 'username' | 'password' | 'token'
@@ -181,6 +182,12 @@ export const BALANCE_SCHEME_SPECS: Record<BalanceScheme, BalanceSchemeSpec> = {
     label: t('智谱 Coding（z.ai 国际）'),
     endpoint: 'api.z.ai/api/monitor/usage/quota/limit',
     note: t('用这条账号的 API Key 查询 z.ai Coding 套餐余量，不需要额外配置；读数展开成套餐 Token 与 MCP 工具窗口，并接入限制器。'),
+    fields: [],
+  },
+  kimi_code: {
+    label: t('Kimi Code 订阅'),
+    endpoint: 'api.kimi.com/coding/v1/usages',
+    note: t('用这条账号的 API Key 查询 Kimi Code 订阅用量，不需要额外配置；读数展开成 5 小时与月度窗口（官方只回百分比，不折算绝对额度），并接入限制器。'),
     fields: [],
   },
 }

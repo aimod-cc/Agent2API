@@ -1,4 +1,4 @@
-//! 自定义提供商的**余额查询**：七种方案的编排（认证、打哪个地址、读成什么）。
+//! 自定义提供商的**余额查询**：十种方案的编排（认证、打哪个地址、读成什么）。
 //!
 //! ── 为什么自定义家也要有余额查询 ─────────────────────────────
 //! 内置家各有一条自己的余额链路（`providers/*/balance.rs`），而自定义家
@@ -24,6 +24,7 @@
 //! | `sensenova` | `platform.sensenova.cn` 控制面（与 base 无关） | **控制台账号密码**换 JWT（见 `sensenova_auth`） | 通用池 / Flash-Lite 池各 5 小时 / 7 天窗口剩余百分比 + 活动返赠 |
 //! | `zhipu` | `bigmodel.cn` 控制台（与 base 无关） | **控制台令牌** | 账户余额（人民币元） |
 //! | `zhipu_zai` | `api.z.ai` 控制面（与 base 无关） | 账号 API Key 铸 **SIGN 签名**（见 `zhipu_sign_jwt`） | 账户余额（美元） |
+//! | `kimi_code` | `api.kimi.com/coding/v1/usages`（固定域名，与 base 无关） | 账号 API Key（Bearer） | 5 小时 / 月度窗口剩余百分比 |
 //!
 //! 前四个打的是**用户填的 base**；后三个打的是**各自的控制台域**（余额记在
 //! 控制台账户上，与推理端点不是同一个站点）—— 这是这一层唯一容易搞错的地方。
@@ -55,10 +56,10 @@ use crate::server::core::account_store::custom_accounts::{CustomBalanceQuery, Cu
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::auth_http::{looks_like_html, send_raw_with_policy, ApiResponse};
 use crate::server::core::custom_providers::{
-    self, BALANCE_SCHEME_DEEPSEEK, BALANCE_SCHEME_NEW_API, BALANCE_SCHEME_OPENCODE,
-    BALANCE_SCHEME_OPENROUTER, BALANCE_SCHEME_SENSENOVA, BALANCE_SCHEME_SUB2API,
-    BALANCE_SCHEME_ZHIPU, BALANCE_SCHEME_ZHIPU_CODING, BALANCE_SCHEME_ZHIPU_ZAI,
-    BALANCE_SCHEME_ZHIPU_ZAI_CODING,
+    self, BALANCE_SCHEME_DEEPSEEK, BALANCE_SCHEME_KIMI_CODE, BALANCE_SCHEME_NEW_API,
+    BALANCE_SCHEME_OPENCODE, BALANCE_SCHEME_OPENROUTER, BALANCE_SCHEME_SENSENOVA,
+    BALANCE_SCHEME_SUB2API, BALANCE_SCHEME_ZHIPU, BALANCE_SCHEME_ZHIPU_CODING,
+    BALANCE_SCHEME_ZHIPU_ZAI, BALANCE_SCHEME_ZHIPU_ZAI_CODING,
 };
 use crate::server::core::egress;
 use crate::server::core::proxies::ResolvedProxy;
@@ -66,6 +67,7 @@ use crate::server::core::providers::adapter::usage_not_configured;
 use crate::server::errors::GatewayError;
 use crate::server::logging;
 
+use super::balance_kimi_code as kimi_code;
 use super::balance_new_api as new_api;
 use super::balance_openrouter as openrouter;
 use super::balance_parse as parse;
@@ -90,6 +92,9 @@ const ZHIPU_ZAI_BALANCE_URL: &str =
 /// 智谱国际站（z.ai）Coding 套餐余量接口（直接用账号自己的 API Key 鉴权）
 const ZHIPU_ZAI_CODING_QUOTA_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 
+/// Kimi Code 订阅用量接口（直接用账号自己的 API Key Bearer 鉴权；固定域名，与 base 无关）
+const KIMI_CODE_USAGE_URL: &str = "https://api.kimi.com/coding/v1/usages";
+
 /// 余额查询方案（与提供商记录的 `balanceScheme` 一一对应）
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scheme {
@@ -103,6 +108,7 @@ pub enum Scheme {
     ZhipuCoding,
     ZhipuZai,
     ZhipuZaiCoding,
+    KimiCode,
 }
 
 impl Scheme {
@@ -119,6 +125,7 @@ impl Scheme {
             BALANCE_SCHEME_ZHIPU_CODING => Some(Scheme::ZhipuCoding),
             BALANCE_SCHEME_ZHIPU_ZAI => Some(Scheme::ZhipuZai),
             BALANCE_SCHEME_ZHIPU_ZAI_CODING => Some(Scheme::ZhipuZaiCoding),
+            BALANCE_SCHEME_KIMI_CODE => Some(Scheme::KimiCode),
             _ => None,
         }
     }
@@ -136,6 +143,7 @@ impl Scheme {
             Scheme::ZhipuCoding => "智谱 Coding",
             Scheme::ZhipuZai => "智谱（z.ai 国际）",
             Scheme::ZhipuZaiCoding => "智谱 Coding（z.ai 国际）",
+            Scheme::KimiCode => "Kimi Code 订阅",
         }
     }
 
@@ -148,7 +156,8 @@ impl Scheme {
             | Scheme::Openrouter
             | Scheme::ZhipuCoding
             | Scheme::ZhipuZai
-            | Scheme::ZhipuZaiCoding => "账号自己的 API Key",
+            | Scheme::ZhipuZaiCoding
+            | Scheme::KimiCode => "账号自己的 API Key",
             Scheme::NewApi => "查询设置里的访问令牌（Access Token）",
             Scheme::Sensenova => "查询设置里的账号与密码",
             Scheme::Zhipu => "查询设置里的控制台令牌",
@@ -264,6 +273,7 @@ pub async fn query_usage(store: &AccountStore, account_id: &str) -> Result<Value
                     .await
             }
             Scheme::Sensenova => query_sensenova(store, &credential, &query, proxy, system_proxy, label).await,
+            Scheme::KimiCode => query_kimi_code(&credential, scheme, proxy, system_proxy, label).await,
         }?;
         report["quotaSources"] = Value::Array(super::quota::sources(&provider_id, scheme, &report));
         Ok(report)
@@ -375,6 +385,30 @@ async fn query_zhipu_coding(
     ];
     let payload = get_json(url, &headers, proxy, system_proxy, &format!("{label} 套餐余量")).await?;
     zhipu_coding::parse_zhipu_coding(&payload, "智谱 API Key 无效或无 Coding 套餐查询权限")
+        .map_err(|message| GatewayError::with_status(502, message))
+}
+
+/// Kimi Code 订阅用量（`/coding/v1/usages`）：直接用账号自己的 API Key
+/// （Bearer）查询 5 小时 / 月度窗口的剩余百分比，无需额外配置。
+async fn query_kimi_code(
+    credential: &CustomCredential,
+    scheme: Scheme,
+    proxy: Option<&ResolvedProxy>,
+    system_proxy: bool,
+    label: &str,
+) -> Result<Value, GatewayError> {
+    let key = require_api_key(credential, scheme, label)?;
+    let mut headers = bearer(&key);
+    headers.push(("Accept".to_string(), "application/json".to_string()));
+    let payload = get_json(
+        KIMI_CODE_USAGE_URL,
+        &headers,
+        proxy,
+        system_proxy,
+        &format!("{label} 订阅用量"),
+    )
+    .await?;
+    kimi_code::parse_kimi_usage(&payload, "Kimi Code API Key 无效或无订阅用量查询权限")
         .map_err(|message| GatewayError::with_status(502, message))
 }
 

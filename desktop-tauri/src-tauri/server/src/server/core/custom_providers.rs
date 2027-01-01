@@ -294,7 +294,7 @@ pub const CLIENT_EMULATION_OPENCODE: &str = "opencode";
 ///
 /// 上游**自家**有没有余额接口、怎么查，各家写法完全不同（金额型 / 百分比窗口
 /// / 账号密码换 JWT / 控制台令牌 / API Key 签名），因此这条事实必须跟着记录走，
-/// 不能按 baseUrl 猜。七个取值的实现见 `providers::custom::balance`
+/// 不能按 baseUrl 猜。各取值的实现见 `providers::custom::balance`
 /// （移植来源：OmniProxy 的六种 `BalanceScheme`，取值逐字相同，便于两仓对照；
 /// 国际站 `zhipu_zai` 是本项目自研补充）。
 ///
@@ -331,6 +331,9 @@ pub const BALANCE_SCHEME_ZHIPU_ZAI_CODING: &str = "zhipu_zai_coding";
 /// OpenRouter（`openrouter.ai/api/v1`）：直接用账号自己的 API Key 打 `{base}/credits`
 /// 查询账户总充值与总消耗（美元），并兼容 `/key` 单密钥限额补充与受限 Key 回退。
 pub const BALANCE_SCHEME_OPENROUTER: &str = "openrouter";
+/// Kimi Code 订阅（`api.kimi.com/coding`）：直接用账号自己的 API Key 打
+/// `api.kimi.com/coding/v1/usages`，查询 5 小时 / 月度窗口的剩余百分比。
+pub const BALANCE_SCHEME_KIMI_CODE: &str = "kimi_code";
 
 /// 全部合法方案（校验与读侧归一共用；顺序不影响行为）
 pub const BALANCE_SCHEMES: &[&str] = &[
@@ -344,6 +347,7 @@ pub const BALANCE_SCHEMES: &[&str] = &[
     BALANCE_SCHEME_ZHIPU_ZAI,
     BALANCE_SCHEME_ZHIPU_ZAI_CODING,
     BALANCE_SCHEME_OPENROUTER,
+    BALANCE_SCHEME_KIMI_CODE,
 ];
 
 /// 拉取上游模型清单的总超时（毫秒）。清单接口是一次性的管理动作，
@@ -525,6 +529,12 @@ fn is_zhipu_payg_base_url(base_url: &str) -> bool {
     path == "/api/paas" || path.starts_with("/api/paas/")
 }
 
+/// 是否为 Kimi Code 订阅推理端点（`/coding` 或 `/coding/...`）。
+pub fn is_kimi_code_base_url(base_url: &str) -> bool {
+    let path = url_path_lower(base_url);
+    path == "/coding" || path.starts_with("/coding/")
+}
+
 /// 按实际 `baseUrl` 对齐智谱余额方案（Coding 套餐端点走 `*_coding`，标准按量端点走钱包余额）。
 pub fn resolve_balance_scheme<'a>(scheme: &'a str, base_url: &str) -> &'a str {
     match scheme {
@@ -599,6 +609,11 @@ fn infer_balance_scheme(base_url: &str) -> Option<&'static str> {
     }
     if matches("openrouter.ai") {
         return Some(BALANCE_SCHEME_OPENROUTER);
+    }
+    // Kimi Code 订阅只认 `/coding` 路径：Moonshot 开放平台（`api.moonshot.cn` 等）
+    // 不在本方案内，同域非 coding 路径也不猜。
+    if matches("api.kimi.com") && is_kimi_code_base_url(base_url) {
+        return Some(BALANCE_SCHEME_KIMI_CODE);
     }
     None
 }
@@ -2990,6 +3005,41 @@ mod reasoning_compat_tests {
         assert_eq!(
             item_of(pre_scheme_record.as_object().unwrap())["balanceScheme"],
             json!("zhipu_coding")
+        );
+    }
+
+    #[test]
+    fn kimi_code_balance_scheme_infers_coding_endpoints_only() {
+        let preset = json!({ "baseUrl": "https://api.kimi.com/coding" });
+        assert_eq!(
+            item_of(preset.as_object().unwrap())["balanceScheme"],
+            json!("kimi_code")
+        );
+        let with_v1 = json!({ "baseUrl": "https://api.kimi.com/coding/v1" });
+        assert_eq!(
+            item_of(with_v1.as_object().unwrap())["balanceScheme"],
+            json!("kimi_code")
+        );
+        // 同域非 coding 路径不猜
+        let api_root = json!({ "baseUrl": "https://api.kimi.com/v1" });
+        assert_eq!(
+            item_of(api_root.as_object().unwrap())["balanceScheme"],
+            json!("")
+        );
+        // Moonshot 开放平台不在本方案内
+        let moonshot = json!({ "baseUrl": "https://api.moonshot.cn/v1" });
+        assert_eq!(
+            item_of(moonshot.as_object().unwrap())["balanceScheme"],
+            json!("")
+        );
+        // 显式空串仍尊重用户选择
+        let disabled = json!({
+            "baseUrl": "https://api.kimi.com/coding",
+            "balanceScheme": ""
+        });
+        assert_eq!(
+            item_of(disabled.as_object().unwrap())["balanceScheme"],
+            json!("")
         );
     }
 
