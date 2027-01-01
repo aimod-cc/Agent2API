@@ -291,6 +291,21 @@ impl KeyScope {
         }
     }
 
+    /// 按请求模型名判定模型名单权限：
+    /// - 命中「供应商后缀/旧前缀」格式时，按等价名集合校验（含短名本身）；
+    /// - 否则按普通模型名校验。
+    pub fn allows_requested_model(&self, model: &str) -> bool {
+        if let Some((target_provider, inner_model)) =
+            crate::server::core::providers::catalog::split_provider_prefixed_model(model)
+        {
+            let equivalents = provider_model_equivalents(model, &target_provider, &inner_model);
+            let refs: Vec<&str> = equivalents.iter().map(String::as_str).collect();
+            self.allows_model_equivalents(&refs)
+        } else {
+            self.allows_model(model)
+        }
+    }
+
     /// 允许在「模型测试」里测试指定 `(provider, model)`？
     ///
     /// - 先按普通模型权限判定（`allows_model` 放行则直接通过）；
@@ -535,6 +550,56 @@ pub fn allows_model_equivalents(scope: Option<&KeyScope>, candidates: &[&str]) -
     scope.map_or(true, |scope| scope.allows_model_equivalents(candidates))
 }
 
+/// 生成「供应商定向模型名」的等价候选集合（包含短名、provider id、显示名与 Hermes 无空格形态）。
+pub(crate) fn provider_model_equivalents_with_label(
+    model: &str,
+    provider: &str,
+    label: &str,
+    inner_model: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(8);
+    let mut push = |candidate: String| {
+        let trimmed = candidate.trim();
+        if !trimmed.is_empty()
+            && !out.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            out.push(trimmed.to_string());
+        }
+    };
+    push(model.to_string());
+    let inner = inner_model.trim();
+    if !inner.is_empty() {
+        push(inner.to_string());
+        let prov = provider.trim();
+        if !prov.is_empty() {
+            push(format!("{inner}/{prov}"));
+            push(format!("{prov}/{inner}"));
+        }
+        let suffix = label.trim();
+        if !suffix.is_empty() {
+            push(format!("{inner}/{suffix}"));
+            push(format!("{suffix}/{inner}"));
+            let hermes = crate::server::core::hermes_models::collapse_whitespace_hyphen(suffix);
+            if !hermes.is_empty() {
+                push(format!("{hermes}/{inner}"));
+                push(format!("{inner}/{hermes}"));
+            }
+        }
+    }
+    out
+}
+
+/// 生成「供应商定向模型名」的等价候选集合，供请求校验与 `/v1/models` 过滤共同复用。
+pub fn provider_model_equivalents(model: &str, provider: &str, inner_model: &str) -> Vec<String> {
+    let label = crate::server::core::providers::label_of(provider);
+    provider_model_equivalents_with_label(model, provider, &label, inner_model)
+}
+
+/// 按请求模型名判定模型名单权限（兼容供应商后缀/旧前缀与短名等价）；`None` = 不限制。
+pub fn allows_requested_model(scope: Option<&KeyScope>, model: &str) -> bool {
+    scope.map_or(true, |scope| scope.allows_requested_model(model))
+}
+
 /// 同上，提供商维度
 pub fn allows_provider(scope: Option<&KeyScope>, provider: &str) -> bool {
     scope.map_or(true, |scope| scope.allows_provider(provider))
@@ -714,5 +779,81 @@ mod tests {
         );
         assert!(!deny_legacy.allows_model_equivalents(&["glm-4.6/小浣熊", "小浣熊/glm-4.6"]));
         assert!(deny_legacy.allows_model_equivalents(&["glm-4.6/其他", "其他/glm-4.6"]));
+    }
+
+    #[test]
+    fn provider_model_equivalents_covers_short_name_and_hermes_forms() {
+        let eq = provider_model_equivalents_with_label(
+            "sn-deepseek-v4-1-flash-1214/WorkBuddy 国内版",
+            "workbuddy",
+            "WorkBuddy 国内版",
+            "sn-deepseek-v4-1-flash-1214",
+        );
+        for expected in [
+            "sn-deepseek-v4-1-flash-1214/WorkBuddy 国内版",
+            "sn-deepseek-v4-1-flash-1214",
+            "sn-deepseek-v4-1-flash-1214/workbuddy",
+            "workbuddy/sn-deepseek-v4-1-flash-1214",
+            "WorkBuddy 国内版/sn-deepseek-v4-1-flash-1214",
+            "WorkBuddy-国内版/sn-deepseek-v4-1-flash-1214",
+            "sn-deepseek-v4-1-flash-1214/WorkBuddy-国内版",
+        ] {
+            assert!(
+                eq.iter().any(|item| item.eq_ignore_ascii_case(expected)),
+                "missing equivalent {expected:?} in {eq:?}"
+            );
+        }
+        assert_eq!(eq.len(), 7, "unexpected duplicates: {eq:?}");
+    }
+
+    #[test]
+    fn requested_model_scope_matrix_matches_short_and_directed_names() {
+        let check = |scope: &KeyScope, requested: &str, split: Option<(&str, &str, &str)>| {
+            if let Some((provider, label, inner)) = split {
+                let eq = provider_model_equivalents_with_label(requested, provider, label, inner);
+                let refs: Vec<&str> = eq.iter().map(String::as_str).collect();
+                scope.allows_model_equivalents(&refs)
+            } else {
+                scope.allows_model(requested)
+            }
+        };
+        let short = "sn-deepseek-v4-1-flash-1214";
+        let suffixed = "sn-deepseek-v4-1-flash-1214/小浣熊";
+        let prefixed = "小浣熊/sn-deepseek-v4-1-flash-1214";
+        let by_id = "sn-deepseek-v4-1-flash-1214/raccoon";
+        let other = "sn-deepseek-v4-1-flash-1214/其他";
+
+        let allow_short = KeyScope::from_lists_with_modes(
+            &[], &[], &[], &[short.to_string()],
+            KeyListModes { models: ListMode::Allow, ..KeyListModes::default() },
+        );
+        assert!(check(&allow_short, suffixed, Some(("raccoon", "小浣熊", short))));
+        assert!(check(&allow_short, prefixed, Some(("raccoon", "小浣熊", short))));
+        assert!(check(&allow_short, by_id, Some(("raccoon", "小浣熊", short))));
+        assert!(check(&allow_short, short, None));
+
+        let allow_directed = KeyScope::from_lists_with_modes(
+            &[], &[], &[], &[suffixed.to_string()],
+            KeyListModes { models: ListMode::Allow, ..KeyListModes::default() },
+        );
+        assert!(check(&allow_directed, suffixed, Some(("raccoon", "小浣熊", short))));
+        assert!(check(&allow_directed, prefixed, Some(("raccoon", "小浣熊", short))));
+        assert!(check(&allow_directed, by_id, Some(("raccoon", "小浣熊", short))));
+        assert!(!check(&allow_directed, short, None));
+        assert!(!check(&allow_directed, other, Some(("other", "其他", short))));
+
+        let deny_short = KeyScope::from_lists_with_modes(
+            &[], &[], &[], &[short.to_string()],
+            KeyListModes { models: ListMode::Deny, ..KeyListModes::default() },
+        );
+        assert!(!check(&deny_short, suffixed, Some(("raccoon", "小浣熊", short))));
+
+        let deny_directed = KeyScope::from_lists_with_modes(
+            &[], &[], &[], &[suffixed.to_string()],
+            KeyListModes { models: ListMode::Deny, ..KeyListModes::default() },
+        );
+        assert!(!check(&deny_directed, suffixed, Some(("raccoon", "小浣熊", short))));
+        assert!(check(&deny_directed, short, None));
+        assert!(check(&deny_directed, other, Some(("other", "其他", short))));
     }
 }

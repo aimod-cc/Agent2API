@@ -164,3 +164,85 @@ fn prepare_falls_back_for_unlisted_model_but_respects_known_non_emulated_model()
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn prepare_distinguishes_budget_exceeded_unsupported_and_invalid_request() {
+    let small_profile = Profile::from_model(&json!({
+        "id": "glm-5.3-flash",
+        "toolEmulation": {
+            "protocol": "tagged_json_v1",
+            "maxPromptChars": 2048
+        }
+    }))
+    .unwrap();
+    assert_eq!(small_profile.max_prompt_chars(), 2048);
+
+    let mut huge_tools = sample_body();
+    huge_tools["tools"][0]["function"]["description"] = json!("x".repeat(2500));
+    let err = request::prepare(&huge_tools, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_budget_exceeded"));
+
+    let mut huge_prompt = sample_body();
+    huge_prompt["messages"][0]["content"] = json!("y".repeat(2200));
+    let err = request::prepare(&huge_prompt, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_budget_exceeded"));
+
+    let mut multi_choice = sample_body();
+    multi_choice["n"] = json!(2);
+    let err = request::prepare(&multi_choice, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_unsupported"));
+
+    let mut bad_role = sample_body();
+    bad_role["messages"][0]["role"] = json!("observer");
+    let err = request::prepare(&bad_role, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_unsupported"));
+
+    let mut bad_tool_type = sample_body();
+    bad_tool_type["tools"][0]["type"] = json!("computer_use");
+    let err = request::prepare(&bad_tool_type, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_unsupported"));
+
+    let mut bad_part = sample_body();
+    bad_part["messages"][0]["content"] = json!([{ "type": "input_audio", "data": "abc" }]);
+    let err = request::prepare(&bad_part, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_unsupported"));
+
+    let mut bad_args = sample_body();
+    bad_args["messages"] = json!([
+        { "role": "user", "content": "hi" },
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": { "name": "Bash", "arguments": "{broken" }
+            }]
+        }
+    ]);
+    let err = request::prepare(&bad_args, &small_profile).err().unwrap();
+    assert_eq!(err.code.as_deref(), Some("web_tools_invalid_request"));
+}
+
+#[test]
+fn estimate_request_chars_matches_prepared_prompt_and_skips_tool_choice_none() {
+    let body = sample_body();
+    let est = super::estimate_request_chars(&body).unwrap();
+    let prepared = request::prepare(&body, &test_profile()).unwrap().unwrap();
+    let actual_prompt_chars = prepared.body["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .chars()
+        .count();
+    assert_eq!(est.prompt_chars, Some(actual_prompt_chars));
+    assert!(est.tool_chars > 0);
+
+    let mut disabled = sample_body();
+    disabled["tool_choice"] = json!("none");
+    assert_eq!(super::estimate_request_chars(&disabled), None);
+
+    let no_tools = json!({
+        "model": "glm-5.3-flash",
+        "messages": [{ "role": "user", "content": "hello" }]
+    });
+    assert_eq!(super::estimate_request_chars(&no_tools), None);
+}

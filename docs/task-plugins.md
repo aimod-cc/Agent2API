@@ -471,6 +471,12 @@ export async function onAction(action, ctx) {
 
 ## 8. 协议与分发变更记录
 
+### 2027-01（3.8.0）：支持可选白名单创作者赞助入口（`funding`）
+
+- **变更内容**：`pack.json` 与 `@agent2api-task-plugin` 头部均新增可选 `funding` 字段（支持单个 URL、`{ "url", "label"? }` 或最多 3 条数组，仅放行 GitHub Sponsors、爱发电、Ko-fi、Buy Me a Coffee、Open Collective、Patreon、Liberapay、Polar 白名单）；社区自动收录在未声明时自动回退读取仓库 `.github/FUNDING.yml`。客户端仅在插件详情页底部展示「支持作者」入口，管理后台可随时按插件或仓库隐藏。
+- **生效版本**：主程序 `3.8.0` 及内置「Agent2API 插件制作」Skill（`1.0.18`）。
+- **兼容性与迁移**：**100% 向后兼容既有脚本与 `.zip` 包**，旧主程序自动忽略 `funding` 字段。
+
 ### 2026-12（3.7.7 之后）：`ctx.captcha.solve` 扩展至 10 款高频人机验证引擎
 
 - **变更内容**：`await ctx.captcha.solve(options)` 在原有阿里云 V2/V3、极验三代与阿里号码认证基础上，新增 7 款高频人机验证引擎：`tcaptcha`（腾讯验证码国内/国际版）、`geetest4`（极验四代）、`yidun`（网易易盾）、`dingxiang`（顶象）、`turnstile`（Cloudflare Turnstile）、`recaptcha`（Google reCAPTCHA v2）与 `hcaptcha`（hCaptcha），桌面端、网页端与移动端统一支持；对校验来源域名的引擎通过主程序受控独立承载页（`/api/plugin-captcha/frame/{engine}`）隔离渲染。

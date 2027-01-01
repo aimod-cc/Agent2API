@@ -380,8 +380,9 @@ export function AddAccountSheet({
       for (const field of visiblePrompts) {
         const key = field.key || field.name || ''
         if (!key) continue
+        const fallback = field.default ?? field.defaultValue
         if (inputs[key] !== undefined) payloadInputs[key] = inputs[key]
-        else if (field.defaultValue !== undefined) payloadInputs[key] = field.defaultValue
+        else if (fallback !== undefined) payloadInputs[key] = fallback
       }
       const flow = await startDynamicLogin({
         provider: selectedProvider,
@@ -408,8 +409,9 @@ export function AddAccountSheet({
       for (const field of visiblePrompts) {
         const key = field.key || field.name || ''
         if (!key) continue
+        const fallback = field.default ?? field.defaultValue
         if (inputs[key] !== undefined) payloadInputs[key] = inputs[key]
-        else if (field.defaultValue !== undefined) payloadInputs[key] = field.defaultValue
+        else if (fallback !== undefined) payloadInputs[key] = fallback
       }
 
       const buildFileFields = (
@@ -660,26 +662,119 @@ export function AddAccountSheet({
             ) : null}
 
             {isSmsMethod && currentMethod?.sms ? (
-              <MobileSmsLogin
-                key={`${selectedProvider}:${methodIndex}`}
-                provider={selectedProvider}
-                methodIndex={methodIndex}
-                config={currentMethod.sms}
-                remark={accountName}
-                disabled={Boolean(methodUnavailableReason)}
-                onFlowChange={setSmsFlow}
-                onSuccess={() => {
-                  activeFlowRef.current = ''
-                  store.toast(t('账号添加成功'), 'success')
-                  void store.refresh(true)
-                  onClose()
-                }}
-              />
+              <>
+                <MobileSmsLogin
+                  key={`${selectedProvider}:${methodIndex}`}
+                  provider={selectedProvider}
+                  methodIndex={methodIndex}
+                  config={currentMethod.sms}
+                  extraInputs={(() => {
+                    const out: Record<string, string> = {}
+                    for (const field of visiblePrompts) {
+                      const key = field.key || field.name || ''
+                      if (!key) continue
+                      const fallback = field.default ?? field.defaultValue
+                      if (inputs[key] !== undefined) out[key] = inputs[key]
+                      else if (fallback !== undefined) out[key] = fallback
+                    }
+                    return out
+                  })()}
+                  remark={accountName}
+                  disabled={Boolean(methodUnavailableReason)}
+                  onFlowChange={setSmsFlow}
+                  onSuccess={() => {
+                    activeFlowRef.current = ''
+                    store.toast(t('账号添加成功'), 'success')
+                    void store.refresh(true)
+                    onClose()
+                  }}
+                />
+                {visiblePrompts.map((field, idx) => {
+                  const key = field.key || field.name || `field_${idx}`
+                  const def = field.default ?? field.defaultValue ?? ''
+                  const val = inputs[key] !== undefined ? inputs[key] : def
+                  const desc = (field.description ?? field.hint ?? '').trim()
+                  const isOptional = field.optional === true || field.required === false
+                  const lockedField = Boolean(smsFlow) || Boolean(methodUnavailableReason)
+                  if (field.type === 'select' && field.options?.length) {
+                    const label = field.options.find(opt => opt.value === val)?.label
+                    return (
+                      <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--fc-text-secondary)' }}>
+                          {field.label || key}{isOptional ? ` (${t('可选')})` : ''}
+                        </span>
+                        <PickerTrigger
+                          valueLabel={label}
+                          placeholder={t('请选择')}
+                          disabled={lockedField}
+                          onClick={() => setSelectFieldOpen(key)}
+                          ariaLabel={field.label || key}
+                        />
+                        {desc ? <span style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', lineHeight: 1.5 }}>{desc}</span> : null}
+                        <PickerSheet
+                          open={selectFieldOpen === key}
+                          title={field.label || key}
+                          searchable={field.options.length > 8}
+                          options={field.options.map(opt => ({ value: opt.value, label: opt.label }))}
+                          value={val}
+                          onSelect={next => setInputs(prev => ({ ...prev, [key]: next }))}
+                          onClose={() => setSelectFieldOpen('')}
+                        />
+                      </div>
+                    )
+                  }
+                  return (
+                    <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--fc-text-secondary)' }}>
+                          {field.label || key}{isOptional ? ` (${t('可选')})` : ''}
+                        </span>
+                        {isOptional && !field.secret ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            {def && val !== def ? (
+                              <button
+                                type='button'
+                                disabled={lockedField}
+                                style={{ border: 0, background: 'transparent', padding: 0, fontSize: 11.5, color: 'var(--fc-primary)' }}
+                                onClick={() => setInputs(prev => ({ ...prev, [key]: def }))}
+                              >
+                                {t('恢复默认')}
+                              </button>
+                            ) : null}
+                            {val.length > 0 ? (
+                              <button
+                                type='button'
+                                disabled={lockedField}
+                                style={{ border: 0, background: 'transparent', padding: 0, fontSize: 11.5, color: 'var(--fc-text-secondary)' }}
+                                onClick={() => setInputs(prev => ({ ...prev, [key]: '' }))}
+                              >
+                                {t('清空')}
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                      <input
+                        type={field.secret || field.type === 'password' ? 'password' : 'text'}
+                        className='fc-input'
+                        disabled={lockedField}
+                        value={val}
+                        onChange={e => setInputs(prev => ({ ...prev, [key]: e.target.value }))}
+                        placeholder={field.placeholder || t('请输入 {label}', { label: field.label || key })}
+                      />
+                      {desc ? <span style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', lineHeight: 1.5 }}>{desc}</span> : null}
+                    </div>
+                  )
+                })}
+              </>
             ) : (
               <>
                 {visiblePrompts.map((field, idx) => {
                   const key = field.key || field.name || `field_${idx}`
-                  const val = inputs[key] ?? field.defaultValue ?? ''
+                  const def = field.default ?? field.defaultValue ?? ''
+                  const val = inputs[key] !== undefined ? inputs[key] : def
+                  const desc = (field.description ?? field.hint ?? '').trim()
+                  const isOptional = field.optional === true || field.required === false
                   if (field.type === 'select' && field.options?.length) {
                     const label = field.options.find(opt => opt.value === val)?.label
                     return (
@@ -755,9 +850,35 @@ export function AddAccountSheet({
                   }
                   return (
                     <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--fc-text-secondary)' }}>
-                        {field.label || key}
-                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--fc-text-secondary)' }}>
+                          {field.label || key}{isOptional ? ` (${t('可选')})` : ''}
+                        </span>
+                        {isOptional && !field.secret ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            {def && val !== def ? (
+                              <button
+                                type='button'
+                                disabled={busy || Boolean(methodUnavailableReason)}
+                                style={{ border: 0, background: 'transparent', padding: 0, fontSize: 11.5, color: 'var(--fc-primary)' }}
+                                onClick={() => setInputs(prev => ({ ...prev, [key]: def }))}
+                              >
+                                {t('恢复默认')}
+                              </button>
+                            ) : null}
+                            {val.length > 0 ? (
+                              <button
+                                type='button'
+                                disabled={busy || Boolean(methodUnavailableReason)}
+                                style={{ border: 0, background: 'transparent', padding: 0, fontSize: 11.5, color: 'var(--fc-text-secondary)' }}
+                                onClick={() => setInputs(prev => ({ ...prev, [key]: '' }))}
+                              >
+                                {t('清空')}
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
                       <input
                         type={field.secret || field.type === 'password' ? 'password' : 'text'}
                         className='fc-input'
@@ -769,6 +890,7 @@ export function AddAccountSheet({
                         }}
                         placeholder={field.placeholder || t('请输入 {label}', { label: field.label || key })}
                       />
+                      {desc ? <span style={{ fontSize: 11.5, color: 'var(--fc-text-secondary)', lineHeight: 1.5 }}>{desc}</span> : null}
                     </div>
                   )
                 })}

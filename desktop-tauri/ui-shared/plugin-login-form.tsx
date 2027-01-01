@@ -78,8 +78,32 @@ export function PluginLoginFields({ method, values, onChange, prefix, disabled, 
       placeholder={prompt.placeholder} secret={prompt.secret} resetKey={method.id} multiple={false}
       value={value} disabled={disabled} onChange={value => onChange(prompt.key, value)}
       onReading={value => onReading?.(value)} />
+    const showClearableActions = prompt.type === 'text' && !prompt.secret && prompt.optional
+    const hasDefault = typeof prompt.default === 'string' && prompt.default.length > 0
+    const showClear = showClearableActions && value.length > 0
+    const showRestoreDefault = showClearableActions && hasDefault && value !== prompt.default
     return <div key={`${method.id}:${prompt.key}`} className='plugin-login-field'>
-      <Label htmlFor={id}>{label}</Label>
+      {showClear || showRestoreDefault ? (
+        <div className='plugin-login-field-label'>
+          <Label htmlFor={id}>{label}</Label>
+          <div className='flex items-center gap-1'>
+            {showRestoreDefault ? (
+              <Button type='button' variant='ghost' size='xs' className='plugin-login-reveal text-primary hover:text-primary'
+                disabled={disabled} onClick={() => onChange(prompt.key, prompt.default || '')}>
+                {t('恢复默认')}
+              </Button>
+            ) : null}
+            {showClear ? (
+              <Button type='button' variant='ghost' size='xs' className='plugin-login-reveal'
+                disabled={disabled} onClick={() => onChange(prompt.key, '')}>
+                {t('清空')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <Label htmlFor={id}>{label}</Label>
+      )}
       {prompt.type === 'select' ? <SearchableSelect id={id} className='plugin-login-select' value={value}
         disabled={disabled || !prompt.options.length} onValueChange={value => onChange(prompt.key, value)}
         searchable={prompt.options.length > 8}
@@ -88,6 +112,7 @@ export function PluginLoginFields({ method, values, onChange, prefix, disabled, 
         : <Input id={id} value={value} type={prompt.secret ? 'password' : 'text'} disabled={disabled}
           autoComplete={prompt.secret ? 'new-password' : 'off'} autoCapitalize='none' spellCheck={false}
           placeholder={prompt.placeholder} onChange={event => onChange(prompt.key, event.currentTarget.value)} />}
+      {prompt.description ? <p className='plugin-login-note'>{prompt.description}</p> : null}
     </div>
   })}</div>
 }

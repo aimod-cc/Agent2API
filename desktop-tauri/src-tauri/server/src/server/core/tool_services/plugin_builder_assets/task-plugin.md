@@ -191,6 +191,12 @@ export async function onSchedule(ctx) {
 
 ## 6. Protocol & Distribution Changelog
 
+### `3.8.0`: Optional Allowlisted Creator `funding` Links
+
+- **What changed**: Scheduled task plugins accept optional `funding` in `pack.json` or the `@agent2api-task-plugin` header (string, `{ "url", "label"? }`, or up to 3 allowlisted sponsorship links: GitHub Sponsors, Afdian, Ko-fi, Buy Me a Coffee, Open Collective, Patreon, Liberapay, Polar), with `.github/FUNDING.yml` fallback during community discovery. Rendered inside the plugin details dialog only, respecting admin hide overrides (`fundingHidden`).
+- **Effective from**: Agent2API `3.8.0` (built-in Skill `1.0.18`).
+- **Compatibility & migration**: 100% backward-compatible; existing plugins require no changes and older hosts safely ignore `funding`.
+
 ### After `3.7.7`: 7 New Interactive CAPTCHA Engines in `ctx.captcha.solve`
 
 - **What changed**: Expanded `ctx.captcha.solve(options)` from 3 engines to 10 engines by adding `tcaptcha` (Tencent TCaptcha CN/Global), `geetest4` (GeeTest v4), `yidun` (NetEase YiDun), `dingxiang` (DingXiang), `turnstile` (Cloudflare Turnstile), `recaptcha` (Google reCAPTCHA v2), and `hcaptcha` (hCaptcha) across desktop, web, and mobile clients. Origin-sensitive widgets run in dedicated host-served isolated pages (`/api/plugin-captcha/frame/{engine}`).

@@ -231,6 +231,12 @@ For third-party distribution: keep `pack.json` (`"category": "local_collector"`,
 
 ## 5. Protocol Changelog
 
+### `3.8.0`: Optional Allowlisted Creator `funding` Links
+
+- **What changed**: Collector plugins accept optional `funding` in `pack.json` (string, `{ "url", "label"? }`, or up to 3 allowlisted sponsorship links across GitHub Sponsors, Afdian, Ko-fi, Buy Me a Coffee, Open Collective, Patreon, Liberapay, Polar), with `.github/FUNDING.yml` fallback during community discovery. Rendered inside the collector details dialog only, respecting admin hide overrides (`fundingHidden`).
+- **Effective from**: Agent2API `3.8.0` (built-in Skill `1.0.18`).
+- **Compatibility & migration**: 100% backward-compatible; existing collectors require no changes and older hosts safely ignore `funding`.
+
 ### After `3.7.6`: Optional `min_app_version` & Local-Client Compatibility Precheck
 
 - **What changed**: Added optional `"min_app_version"` (alias `"minAppVersion"`) in `pack.json` and per-release `abi` / `requires` / `minAppVersion` catalog prechecks. Unknown `collector.*` capabilities prompt upgrading the app (without setting `error: true` or hiding store items); non-`collector.*` capabilities (e.g. `http.v1`) remain strictly rejected. In remote desktop mode, the desktop client re-validates compatibility against its own local version and capability list before display and download.

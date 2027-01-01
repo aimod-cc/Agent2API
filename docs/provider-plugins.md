@@ -64,6 +64,7 @@ my-provider-plugin/
 
 字段约束：
 - `min_app_version`（可选，兼容 `minAppVersion`）：声明安装与运行此插件所需的最低主程序语义化版本；旧主程序会忽略该字段，新版主程序在版本过低时会明确引导升级主程序。**严禁在 `wasm.json` 中添加未支持的顶层字段**（`wasm.json` 保持严格 `deny_unknown_fields`）。
+- `funding`（可选，`3.8.0` 起生效）：声明作者赞助链接（支持单条 URL、`{ "url", "label"? }` 或最多 3 条数组），仅放行白名单主流赞助平台（GitHub Sponsors、爱发电、Ko-fi、Buy Me a Coffee、Open Collective、Patreon、Liberapay、Polar）；社区自动收录未声明时还会自动读取仓库 `.github/FUNDING.yml`。赞助入口仅展示在客户端插件详情页底部。
 - `id`：包唯一标识，仅允许小写字母、数字和连字符（`a-z`、`0-9`、`-`，≤ 64 字符），**不可与官方插件重名**。
 - `version`：合法的语义化版本（如 `0.1.0`、`0.1.0-beta.1`），须与 `Cargo.toml` 一致。
 - `protocol`：当前固定为 `1`。
@@ -310,6 +311,16 @@ my-demo-provider-0.1.0-wasm32-unknown-unknown.zip
 ---
 
 ## 六、协议变更记录
+
+### 2027-01（3.8.0）：白名单赞助入口（`funding`）、登录表单字段说明与一键清空、短信登录支持静态附加字段
+
+- **变更内容**：
+  - **`pack.json` 新增可选 `funding` 字段（并支持 `.github/FUNDING.yml` 回退）**：支持声明最多 3 条主流赞助平台白名单链接（GitHub Sponsors、爱发电、Ko-fi、Buy Me a Coffee、Open Collective、Patreon、Liberapay、Polar），在客户端插件详情页底部提供统一的「支持作者」入口，并受管理后台按插件/仓库维度的隐藏开关约束（`fundingHidden`）。
+  - **登录表单字段支持 `description`（别名 `hint`）与一键清空 / 恢复默认**：登录表单文本/下拉字段支持声明不超过 500 字符的说明文案展示在输入框下方；非敏感选填文本框在桌面端、网页端、移动端自动提供一键「清空」与「恢复默认」按钮。
+  - **短信登录（`login.sms.v1`）支持静态附加字段**：允许短信登录方式声明最多 8 项非敏感静态 `prompts`（禁止 `secret: true`、`dynamic_prompts`、`file` 及短信内置键 `phone`/`countryCode`/`code`/`name`/`ticket`/`captcha`/`methodIndex`），经校验后通过 `params.inputs` 透传给 `login.sms.send` 与 `login.sms.verify`（空时省略）；用户主动清空默认预填值时会原样传回空字符串 `""`。
+  - **社区邀请码行为规范**：禁止后台静默强绑邀请码；若插件包含作者邀请码，须通过登录表单的可见选填项（可设 `default` 默认预填并写明 `description`）交由用户自主决定，清空时不触发绑定且不影响正常使用。
+- **生效版本**：主程序 `3.8.0` 及内置「Agent2API 插件制作」Skill（`1.0.18`）。
+- **兼容性与迁移**：**100% 向后兼容既有官方与第三方插件**；旧主程序自动忽略 `pack.json.funding` 与字段 `description`。在短信登录中使用附加 `prompts` 的插件在 `< 3.8.0` 旧主程序上会被校验拒绝，建议在 `pack.json` 声明 `"min_app_version": "3.8.0"` 并先升级主程序。
 
 ### 2026-12（3.7.8 之后）：`verification.claim.v1` 签到/领取人机验证扩展至全部 10 款跨端内置引擎
 

@@ -15,6 +15,7 @@ import {
   cn,
 } from '@ui'
 import { PluginArtwork } from '../../../ui-shared/plugin-artwork'
+import { PluginFundingStrip, resolvePluginFunding } from '../../../ui-shared/plugins-details'
 import type { PluginSourceBadgeMeta } from '../../../ui-shared/plugins-store'
 import type { PluginNotes } from './plugins-notes'
 import type {
@@ -646,6 +647,11 @@ export function CollectorDetailDialog({
                     </div>
                   ) : null}
                 </section>
+                <PluginFundingStrip
+                  funding={resolvePluginFunding(targetStore?.funding, null, targetStore?.fundingHidden)}
+                  onOpenExternal={url => void openExternal(url)}
+                  t={t}
+                />
               </DialogBody>
 
               <DialogFooter className='shrink-0 flex items-center gap-2'>

@@ -42,6 +42,20 @@ impl Profile {
             && (1024..=1_000_000).contains(&profile.max_prompt_chars))
         .then_some(profile)
     }
+
+    pub fn max_prompt_chars(&self) -> usize {
+        self.max_prompt_chars
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RequestChars {
+    pub tool_chars: usize,
+    pub prompt_chars: Option<usize>,
+}
+
+pub fn estimate_request_chars(body: &Value) -> Option<RequestChars> {
+    request::estimate_chars(body)
 }
 
 pub fn advertise(model: &mut Value) {
@@ -116,6 +130,14 @@ pub fn wrap(
 
 pub(super) fn invalid(message: impl Into<String>) -> GatewayError {
     GatewayError::bad_request(message).with_code("web_tools_invalid_request")
+}
+
+pub(super) fn budget_exceeded(message: impl Into<String>) -> GatewayError {
+    GatewayError::bad_request(message).with_code("web_tools_budget_exceeded")
+}
+
+pub(super) fn unsupported(message: impl Into<String>) -> GatewayError {
+    GatewayError::bad_request(message).with_code("web_tools_unsupported")
 }
 
 pub(super) fn failed(message: impl Into<String>) -> GatewayError {

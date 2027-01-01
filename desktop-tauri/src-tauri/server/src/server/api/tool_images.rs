@@ -36,7 +36,7 @@ pub(super) fn validate_origin(headers: &HeaderMap) -> Result<(), GatewayError> {
 
 pub(super) fn authorize(job: &ImageJob, owner: &str, scope: Option<&KeyScope>) -> Result<(), GatewayError> {
     if job.owner != owner || !crate::server::core::key_scope::allows_provider(scope, &job.provider)
-        || !crate::server::core::key_scope::allows_model(scope, &job.model) {
+        || !crate::server::core::key_scope::allows_requested_model(scope, &job.model) {
         return Err(GatewayError::with_status(404, "图片任务不存在或无权访问").with_code("image_job_not_found"));
     }
     Ok(())

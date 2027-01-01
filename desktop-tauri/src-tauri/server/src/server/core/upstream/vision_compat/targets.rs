@@ -85,7 +85,7 @@ pub(super) fn resolve_all(service: &UpstreamService, ctx: &ProviderContext<'_>, 
             record(resolve_in_route(service, ctx, member_target, &target.model, needs, &routing));
         }
     } else {
-        if !key_scope::allows_model(ctx.key_scope, &target.model) {
+        if !key_scope::allows_requested_model(ctx.key_scope, &target.model) {
             return Err(GatewayError::with_status(403, "当前网关 Key 不允许所选视觉模型").with_code("vision_target_forbidden"));
         }
         for provider in routing.providers(catalog::forwarding_providers(&target.model)) {
@@ -127,9 +127,9 @@ fn resolve_in_route(service: &UpstreamService, ctx: &ProviderContext<'_>, mut ta
     let model_allowed = if let Some(group) = &routing.group {
         key_scope::allows_routing_group(ctx.key_scope, &group.id, &group.model)
     } else if request_model.is_empty() {
-        key_scope::allows_model(ctx.key_scope, &target.model)
+        key_scope::allows_requested_model(ctx.key_scope, &target.model)
     } else {
-        key_scope::allows_model(ctx.key_scope, request_model)
+        key_scope::allows_requested_model(ctx.key_scope, request_model)
     };
     if !model_allowed {
         return Err(GatewayError::with_status(403, "当前网关 Key 不允许所选视觉模型").with_code("vision_target_forbidden"));

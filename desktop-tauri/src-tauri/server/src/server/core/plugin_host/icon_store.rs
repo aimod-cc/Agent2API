@@ -441,6 +441,7 @@ mod tests {
             entry_present: true,
             protocol: 1,
             homepage: None,
+            funding: Vec::new(),
             icon,
             source: PackInstallSource::Local,
             wasm_origins: Vec::new(),

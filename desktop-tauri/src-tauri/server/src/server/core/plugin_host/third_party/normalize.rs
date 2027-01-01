@@ -275,6 +275,12 @@ pub(super) fn normalize_plugin_item_for_version(
         .filter(|value| net::validate_public_https_url(value).is_ok())
         .map(str::to_string)
         .or_else(|| repository.as_ref().map(|repo| format!("https://github.com/{repo}")));
+    let funding_hidden = item.get("fundingHidden").and_then(Value::as_bool).unwrap_or(false);
+    let funding = if funding_hidden {
+        Vec::new()
+    } else {
+        super::funding::parse_funding_value(item.get("funding"))
+    };
     let icon_source = item
         .get("icon")
         .and_then(Value::as_str)
@@ -469,6 +475,8 @@ pub(super) fn normalize_plugin_item_for_version(
         "verified": item.get("verified").and_then(Value::as_bool).unwrap_or(false),
         "repository": repository,
         "homepage": homepage,
+        "funding": funding,
+        "fundingHidden": funding_hidden,
         "icon": Value::Null,
         "iconSource": icon_source,
         "stars": item.get("stars").and_then(Value::as_u64).unwrap_or(0),

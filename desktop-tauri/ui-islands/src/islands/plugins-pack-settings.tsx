@@ -3,7 +3,10 @@ import { Alert, Badge, Button, DialogSection, Label, SearchInput, Switch } from 
 import { api, errorMessage, formatTime, pluginDescription, pluginName, toast } from './plugins-shared'
 import { downloadZipBase64, type ExportedPluginZip } from '../../../ui-shared/plugins'
 import type { PackProvider, PackSummary, PluginOperation, PluginUpdate, StorePlugin } from './plugins-types'
-import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
+import {
+  PluginDetailsDialog, PluginFundingStrip, PluginOriginsList, resolvePluginFunding, type PluginDetailsPane,
+} from '../../../ui-shared/plugins-details'
+import { openExternal } from './update-shared'
 import { requestPluginDiagnostics, usePluginLoadStatus } from '../../../ui-shared/plugin-startup-view'
 import { PluginDiagnosticsMenu, PluginStartupSummary } from '../../../ui-shared/plugins-startup-summary'
 import { pluginPhaseLabel } from '../../../ui-shared/plugin-startup'
@@ -60,6 +63,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
     ? pack.source.repository
     : store?.repository
   const origins = pack.wasmOrigins || []
+  const funding = resolvePluginFunding(store?.funding, pack.funding, store?.fundingHidden)
 
   const signatureSummary = pack.signed
     ? t('官方签名')
@@ -116,6 +120,7 @@ export function PluginPackSettingsDialog({ pack, store, update, operation, disab
       </div>
 
       <PluginPackExtras pack={pack} disabled={locked} />
+      <PluginFundingStrip funding={funding} onOpenExternal={openExternal} t={t} />
 
       {showProviders ? <DialogSection>
         <h3 className='m-0 flex items-baseline justify-between gap-3'>

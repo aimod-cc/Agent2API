@@ -201,7 +201,7 @@ fn validate_scope_for(
         };
         return Err(GatewayError::with_status(403, message));
     }
-    if models.iter().any(|model| !scope.allows_model(model)) {
+    if models.iter().any(|model| !scope.allows_requested_model(model)) {
         return Err(GatewayError::with_status(403, "保活模型链包含所选 API Key 未授权的模型"));
     }
     Ok(())

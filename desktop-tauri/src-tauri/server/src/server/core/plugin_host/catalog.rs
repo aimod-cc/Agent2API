@@ -1026,6 +1026,7 @@ mod tests {
             entry_present: true,
             protocol: 1,
             homepage: None,
+            funding: Vec::new(),
             icon: None,
             source: super::super::install::PackInstallSource::Official,
             wasm_origins: Vec::new(),

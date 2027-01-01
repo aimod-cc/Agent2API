@@ -17,6 +17,7 @@ type Props = {
   provider: string
   methodIndex: number
   config: SmsConfig
+  extraInputs?: Record<string, string>
   remark: string
   disabled?: boolean
   onFlowChange: (stateToken: string) => void
@@ -33,6 +34,7 @@ export function MobileSmsLogin({
   provider,
   methodIndex,
   config,
+  extraInputs,
   remark,
   disabled = false,
   onFlowChange,
@@ -182,12 +184,15 @@ export function MobileSmsLogin({
     return () => window.clearInterval(timer)
   }, [sms.retryAfterSeconds, active.id])
 
+  const extraInputsRef = useRef(extraInputs)
+  extraInputsRef.current = extraInputs
+
   const startFlow = useCallback(async (): Promise<boolean> => {
     if (starting || flow || disabled) return false
     setStarting(true)
     setError('')
     try {
-      const started = await startDynamicLogin({ provider, methodIndex, inputs: {} })
+      const started = await startDynamicLogin({ provider, methodIndex, inputs: extraInputsRef.current ?? {} })
       const state = started.state || started.flow || ''
       if (!state) throw new Error(t('启动登录失败'))
       callbacks.current.onFlowChange(state)

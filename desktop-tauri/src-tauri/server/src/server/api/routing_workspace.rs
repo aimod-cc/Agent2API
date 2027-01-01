@@ -499,7 +499,7 @@ fn resolve_sticky_candidates(
         };
     }
 
-    if scope.as_ref().is_some_and(|s| !s.allows_model(&entry.model)) {
+    if scope.as_ref().is_some_and(|s| !s.allows_requested_model(&entry.model)) {
         return StickyCandidatesResult {
             api_key_id: entry.api_key_id.clone(),
             api_key_name,

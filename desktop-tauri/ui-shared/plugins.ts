@@ -16,6 +16,12 @@ export type PackInstallSource =
   | { kind: 'github_repo'; repository: string }
   | { kind: 'local' }
 
+export type PluginFundingLink = {
+  url: string
+  label: string
+  platform?: string
+}
+
 export type PackSummary = {
   id: string
   name: string
@@ -33,6 +39,7 @@ export type PackSummary = {
   entryPresent: boolean
   protocol: number
   homepage?: string | null
+  funding?: PluginFundingLink[]
   icon?: string | null
   source?: PackInstallSource
   wasmOrigins?: string[]
@@ -72,6 +79,8 @@ export type StorePlugin = {
   reason?: string | null
   platforms: ReleasePlatform[]
   homepage?: string | null
+  funding?: PluginFundingLink[]
+  fundingHidden?: boolean
   icon?: string | null
   downloads?: number | null
   stars?: number | null

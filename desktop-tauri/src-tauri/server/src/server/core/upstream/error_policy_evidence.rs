@@ -936,4 +936,61 @@ mod tests {
         assert!(!body_decision.switches());
         assert!(!body_decision.deprioritizes());
     }
+
+    #[test]
+    fn web_tools_budget_and_unsupported_switch_without_cooldown_while_invalid_request_hard_stops() {
+        use crate::server::config::error_policy::{CooldownMode, ErrorAction};
+        let snapshot = ErrorPolicySnapshot::default();
+        for code in ["web_tools_budget_exceeded", "web_tools_unsupported"] {
+            let class = UpstreamErrorClass::Fatal {
+                status: 400,
+                message: code.into(),
+                upstream_code: None,
+            };
+            let body = json!({ "code": code, "message": code });
+            let decision = decide_with_declared(
+                &snapshot,
+                &DeclaredErrorPolicy::default(),
+                "glm-web",
+                "glm-5.3-flash",
+                &class,
+                400,
+                &body,
+                true,
+                false,
+            );
+            assert!(!decision.hard_stop, "{code} must not hard_stop");
+            assert!(decision.web_tools_incompatible, "{code} must mark web_tools_incompatible");
+            assert!(!decision.context_length_exceeded, "{code} must not mark context_length_exceeded");
+            assert_eq!(decision.action, ErrorAction::SwitchProvider);
+            assert_eq!(decision.rule.cooldown, CooldownMode::None);
+            assert_eq!(decision.scope, CooldownScope::Model);
+            assert!(decision.switches());
+            assert!(!decision.cooldown());
+            assert!(!decision.deprioritizes());
+        }
+
+        let invalid_class = UpstreamErrorClass::Fatal {
+            status: 400,
+            message: "web_tools_invalid_request".into(),
+            upstream_code: None,
+        };
+        let invalid_body = json!({ "code": "web_tools_invalid_request", "message": "web_tools_invalid_request" });
+        let invalid_decision = decide_with_declared(
+            &snapshot,
+            &DeclaredErrorPolicy::default(),
+            "glm-web",
+            "glm-5.3-flash",
+            &invalid_class,
+            400,
+            &invalid_body,
+            true,
+            false,
+        );
+        assert!(invalid_decision.hard_stop);
+        assert!(!invalid_decision.web_tools_incompatible);
+        assert!(!invalid_decision.context_length_exceeded);
+        assert_eq!(invalid_decision.action, ErrorAction::ReturnError);
+        assert!(!invalid_decision.switches());
+    }
 }

@@ -119,6 +119,8 @@ fn push_collector_store_item(
         "stars": item["stars"].as_u64().unwrap_or(0),
         "repository": item["repository"],
         "homepage": item["homepage"],
+        "funding": item.get("funding").cloned().unwrap_or_else(|| json!([])),
+        "fundingHidden": item.get("fundingHidden").and_then(Value::as_bool).unwrap_or(false),
         "page": item["page"],
         "notes": item["notes"],
         "publishedAt": item["publishedAt"],

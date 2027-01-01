@@ -15,6 +15,8 @@ pub struct RequestNeeds {
     #[serde(default)] pub tools: bool,
     #[serde(default)] pub images: bool,
     #[serde(default)] pub video: bool,
+    #[serde(default)] pub tool_chars: Option<usize>,
+    #[serde(default)] pub web_tool_prompt_chars: Option<usize>,
 }
 
 impl RequestNeeds {
@@ -35,6 +37,12 @@ impl RequestNeeds {
                 }
             }
         }
+        if needs.tools {
+            if let Some(chars) = crate::server::core::upstream::web_tools::estimate_request_chars(body) {
+                needs.tool_chars = (chars.tool_chars > 0).then_some(chars.tool_chars);
+                needs.web_tool_prompt_chars = chars.prompt_chars;
+            }
+        }
         needs
     }
 
@@ -45,6 +53,26 @@ impl RequestNeeds {
                 return Some(if item.get(key).and_then(Value::as_bool) == Some(false) {
                     format!("该模型不支持{label}，已跳过")
                 } else { format!("该模型的{label}能力未声明，请先在模型管理中确认") });
+            }
+        }
+        if self.tools {
+            let mode = item.get("toolCallingMode").and_then(Value::as_str);
+            let emulated = mode == Some("emulated")
+                || (mode != Some("disabled") && crate::server::config::web_tools::enabled());
+            if emulated {
+                if let Some(profile) = crate::server::core::upstream::web_tools::Profile::from_model(item) {
+                    let limit = profile.max_prompt_chars();
+                    if let Some(chars) = self.tool_chars.filter(|&chars| chars > limit) {
+                        return Some(format!(
+                            "工具声明约 {chars} 字符超出该成员网页工具预算 {limit}，已顺延"
+                        ));
+                    }
+                    if let Some(chars) = self.web_tool_prompt_chars.filter(|&chars| chars > limit) {
+                        return Some(format!(
+                            "网页工具请求约 {chars} 字符超出该成员预算 {limit}，已顺延"
+                        ));
+                    }
+                }
             }
         }
         None
@@ -334,21 +362,37 @@ pub fn project_with_vision(group: &RoutingGroup, accounts: &[Value], needs: &Req
 
 pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], needs: &RequestNeeds, scope: Option<&KeyScope>,
     vision: Option<&config::vision_compat::VisionSettings>, requested_model: Option<&str>) -> GroupProjection {
-    let mut result = GroupProjection::default();
-    let account_refs: Vec<&Value> = accounts.iter().collect();
-    let sorting = super::account_order::sorting_for_routing(&account_refs, crate::server::logging::now_ms());
-    let by_id: HashMap<_, _> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, account))).collect();
     let rules = model_rules::shared();
     let provider_ids: HashSet<String> = group.members.iter().map(|member| member.provider.clone()).collect();
     let custom_owners: HashMap<String, Option<Value>> = provider_ids.iter().map(|id| (id.clone(), custom_providers::get(id))).collect();
     let manifests: HashMap<_, _> = provider_ids.into_iter().map(|id| { let items = manifest(&id); (id, items) }).collect();
+    project_with_sources(group, accounts, needs, scope, vision, requested_model, &rules, &custom_owners, &manifests, provider_active)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_with_sources(
+    group: &RoutingGroup,
+    accounts: &[Value],
+    needs: &RequestNeeds,
+    scope: Option<&KeyScope>,
+    vision: Option<&config::vision_compat::VisionSettings>,
+    requested_model: Option<&str>,
+    rules: &model_rules::ModelRules,
+    custom_owners: &HashMap<String, Option<Value>>,
+    manifests: &HashMap<String, Vec<Value>>,
+    is_active: impl Fn(&str) -> bool,
+) -> GroupProjection {
+    let mut result = GroupProjection::default();
+    let account_refs: Vec<&Value> = accounts.iter().collect();
+    let sorting = super::account_order::sorting_for_routing(&account_refs, crate::server::logging::now_ms());
+    let by_id: HashMap<_, _> = accounts.iter().filter_map(|account| routing::account_id(account).map(|id| (id, account))).collect();
     for member in group.members.iter().filter(|member| member.included) {
         let owner = custom_owners.get(&member.provider).and_then(|entry| entry.as_ref());
         let items = manifests.get(&member.provider).map(Vec::as_slice).unwrap_or(&[]);
-        let resolved = bindings::resolve_member_with(&rules, owner, items, &member.provider, &member.model);
+        let resolved = bindings::resolve_member_with(rules, owner, items, &member.provider, &member.model);
         let active_aliases = match resolved.as_ref() {
             Some(entry) if !entry.enabled && !entry.is_alias => {
-                bindings::active_aliases_for_target(&rules, owner, items, &member.provider, &entry.upstream_model)
+                bindings::active_aliases_for_target(rules, owner, items, &member.provider, &entry.upstream_model)
             }
             _ => Vec::new(),
         };
@@ -356,7 +400,7 @@ pub fn project_with_vision_for_model(group: &RoutingGroup, accounts: &[Value], n
             member,
             resolved.as_ref(),
             &active_aliases,
-            provider_active(&member.provider),
+            is_active(&member.provider),
             needs,
             scope,
             vision,
@@ -836,5 +880,142 @@ mod tests {
         let item = json!({ "id": "glm-4.6/小浣熊", "object": "model" });
         assert!(match_public_group(&profiles, &item, "glm-4.6/小浣熊", true).is_none());
         assert!(match_public_group(&profiles, &item, "glm-4.6", false).is_some());
+    }
+
+    #[test]
+    fn web_tool_emulation_budget_blocks_only_emulated_member_in_projection() {
+        let group = RoutingGroup {
+            id: "grp-tools".into(),
+            name: "Tool Group".into(),
+            model: "tools-group".into(),
+            description: String::new(),
+            owned_by: None,
+            matchers: Vec::new(),
+            strategy: "order".into(),
+            sticky: "off".into(),
+            priority: None,
+            busy_policy: None,
+            members: vec![
+                config::RoutingMember {
+                    id: "m-web".into(),
+                    provider: "web-prov".into(),
+                    model: "glm-web".into(),
+                    included: true,
+                    accounts: vec!["a-web".into()],
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+                config::RoutingMember {
+                    id: "m-native".into(),
+                    provider: "native-prov".into(),
+                    model: "gpt-native".into(),
+                    included: true,
+                    accounts: vec!["a-native".into()],
+                    account_scope: None,
+                    excluded_accounts: Vec::new(),
+                    account_order_mode: None,
+                },
+            ],
+        };
+        let accounts = vec![
+            json!({ "id": "a-web", "provider": "web-prov", "enabled": true }),
+            json!({ "id": "a-native", "provider": "native-prov", "enabled": true }),
+        ];
+        let rules = model_rules::ModelRules::from_raw(&serde_json::Map::new());
+        let owners = HashMap::from([("web-prov".into(), None), ("native-prov".into(), None)]);
+        let manifests = HashMap::from([
+            (
+                "web-prov".into(),
+                vec![json!({
+                    "id": "glm-web",
+                    "supportsToolCall": true,
+                    "toolCallingMode": "emulated",
+                    "toolEmulation": { "protocol": "tagged_json_v1", "maxPromptChars": 16000 }
+                })],
+            ),
+            (
+                "native-prov".into(),
+                vec![json!({
+                    "id": "gpt-native",
+                    "supportsToolCall": true
+                })],
+            ),
+        ]);
+
+        let large_tool_body = json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "BigTool",
+                    "description": "d".repeat(17000),
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }]
+        });
+        let large_needs = RequestNeeds::from_body(&large_tool_body);
+        assert!(large_needs.tool_chars.is_some_and(|chars| chars > 16000));
+        let large = project_with_sources(&group, &accounts, &large_needs, None, None, None, &rules, &owners, &manifests, |_| true);
+        assert_eq!(large.accounts.len(), 1);
+        assert_eq!(large.accounts[0]["routingMemberId"], "m-native");
+        assert_eq!(large.blocked.len(), 1);
+        assert_eq!(large.blocked[0]["memberId"], "m-web");
+        assert!(large.blocked[0]["reason"].as_str().unwrap().contains("16000"));
+
+        let large_prompt_body = json!({
+            "messages": [{ "role": "user", "content": "u".repeat(17000) }],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "SmallTool",
+                    "description": "ok",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }]
+        });
+        let prompt_needs = RequestNeeds::from_body(&large_prompt_body);
+        assert!(prompt_needs.tool_chars.is_some_and(|chars| chars <= 16000));
+        assert!(prompt_needs.web_tool_prompt_chars.is_some_and(|chars| chars > 16000));
+        let prompt_proj = project_with_sources(&group, &accounts, &prompt_needs, None, None, None, &rules, &owners, &manifests, |_| true);
+        assert_eq!(prompt_proj.accounts.len(), 1);
+        assert_eq!(prompt_proj.accounts[0]["routingMemberId"], "m-native");
+        assert_eq!(prompt_proj.blocked.len(), 1);
+        assert_eq!(prompt_proj.blocked[0]["memberId"], "m-web");
+
+        let small_body = json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "SmallTool",
+                    "description": "ok",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }]
+        });
+        let small_needs = RequestNeeds::from_body(&small_body);
+        let small = project_with_sources(&group, &accounts, &small_needs, None, None, None, &rules, &owners, &manifests, |_| true);
+        assert_eq!(small.accounts.len(), 2);
+        assert!(small.blocked.is_empty());
+
+        let legacy: RequestNeeds = serde_json::from_value(json!({
+            "tools": true,
+            "images": false,
+            "video": true
+        }))
+        .unwrap();
+        assert!(legacy.tools && !legacy.images && legacy.video);
+        assert_eq!(legacy.tool_chars, None);
+        assert_eq!(legacy.web_tool_prompt_chars, None);
+
+        let partial: RequestNeeds = serde_json::from_value(json!({
+            "tools": true,
+            "toolChars": 20000
+        }))
+        .unwrap();
+        assert!(partial.tools);
+        assert_eq!(partial.tool_chars, Some(20000));
+        assert_eq!(partial.web_tool_prompt_chars, None);
     }
 }

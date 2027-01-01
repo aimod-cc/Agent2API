@@ -335,7 +335,7 @@ fn resolve_model(
         }
     }
     let requested = pipeline::resolve_image_model(state, payload, scope)?;
-    if !key_scope::allows_model(scope, &requested) {
+    if !key_scope::allows_requested_model(scope, &requested) {
         return Err(GatewayError::with_status(
             404,
             format!("模型 '{requested}' 不在这把网关 Key 的可用模型列表里"),

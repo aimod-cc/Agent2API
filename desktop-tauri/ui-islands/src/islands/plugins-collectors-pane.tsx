@@ -25,7 +25,7 @@ import type { PluginNotes } from './plugins-notes'
 import type { CollectorScope } from './plugins-rail'
 import type { PluginSortKey } from './plugins-toolbar'
 import { api, errorMessage, openAppUpdate, toast } from './plugins-shared'
-import { downloadZipBase64, type ExportedPluginZip } from '../../../ui-shared/plugins'
+import { downloadZipBase64, type ExportedPluginZip, type PluginFundingLink } from '../../../ui-shared/plugins'
 import { ScriptRepository } from '../../../ui-shared/plugins-script-catalog'
 import { CollectorDetailDialog } from './plugins-collector-detail-dialog'
 import { openExternal } from './update-shared'
@@ -76,6 +76,8 @@ export type StoreCollectorEntry = {
   stars?: number
   repository?: string | null
   homepage?: string | null
+  funding?: PluginFundingLink[]
+  fundingHidden?: boolean
   page?: string | null
   notes?: string | null
   publishedAt?: string | null

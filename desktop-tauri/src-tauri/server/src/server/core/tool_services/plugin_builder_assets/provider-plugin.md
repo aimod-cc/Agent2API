@@ -48,6 +48,7 @@
 - Set `"provider_category": "web"` for web-session / cookie-based providers (omit or `"agent"` for Agent CLI / IDE providers).
 - `id` must be lowercase alphanumeric + hyphens (`^[a-z0-9][a-z0-9-]*$`, ≤ 64 chars).
 - `min_app_version` (optional, alias `minAppVersion`): minimum Agent2API semver required to install/run this pack. Older hosts ignore unknown fields in `pack.json`, while hosts after `3.7.6` clearly prompt the user to upgrade the app. **Never put unsupported top-level fields in `wasm.json`** (`wasm.json` keeps strict `deny_unknown_fields`).
+- `funding` (optional, since `3.8.0`): string, `{ "url", "label"? }`, or array of up to 3 allowlisted sponsorship URLs (`github.com/sponsors/*`, `afdian.com` / `afdian.net`, `ko-fi.com`, `buymeacoffee.com`, `opencollective.com`, `patreon.com`, `liberapay.com`, `polar.sh`). Community discovery also falls back to `.github/FUNDING.yml` when `funding` is omitted. Shown inside the plugin details dialog only.
 
 ### `wasm.json`
 
@@ -181,6 +182,19 @@ cargo build --release --target wasm32-unknown-unknown
 Rename `target/wasm32-unknown-unknown/release/<crate>.wasm` to match `pack.json.entry["wasm32-unknown-unknown"]`, zip it together with `pack.json`, `wasm.json`, and `assets/` at ZIP root as `{id}-{version}-wasm32-unknown-unknown.zip`, and test via Agent2API **Plugins → More actions → Install from file**.
 
 ## 7. Protocol Change Log
+
+### `3.8.0` — Creator Funding Links, Login Prompt `description` & Clearable Optional Inputs, and Static SMS Login Prompts
+
+- **What changed**:
+  - **Allowlisted creator funding (`pack.json.funding` & `.github/FUNDING.yml`)**: `pack.json` accepts optional `funding` (string, `{ "url", "label"? }`, or up to 3 entries) restricted to mainstream sponsorship platforms (`GitHub Sponsors`, `Afdian`, `Ko-fi`, `Buy Me a Coffee`, `Open Collective`, `Patreon`, `Liberapay`, `Polar`); community discovery falls back to `.github/FUNDING.yml`. Displayed inside the plugin details dialog only, and subject to admin-side per-plugin/repo hide overrides (`fundingHidden`).
+  - **Login form prompt enhancements (`login.forms.v1`)**: `LoginPrompt` accepts optional `description` (alias `hint`, ≤ 500 chars) rendered beneath the input across desktop, web, and mobile. Non-secret optional text prompts (`optional: true`, `secret: false`) automatically expose one-click **Clear** (and **Restore Default** when `default` is set and modified/cleared).
+  - **Static optional prompts on SMS login (`login.sms.v1`)**: SMS login methods now allow up to **8** static non-secret `prompts` (no `dynamic_prompts`, no `file`, no `secret: true`, and no reserved SMS keys `phone`/`countryCode`/`code`/`name`/`ticket`/`captcha`/`methodIndex`). Validated values are passed via `params.inputs` to `login.sms.send` and `login.sms.verify` (omitted when empty). Clearing a pre-filled optional field sends `""` instead of re-injecting `default`.
+  - **Community conduct for referral codes**: Never silently force-bind referral codes in the background; expose them transparently via an optional login prompt with `default` + `description`, allowing users to edit or clear freely without affecting sign-in.
+- **Effective from**: Agent2API `3.8.0` (built-in Skill `1.0.18`).
+- **Compatibility & migration**:
+  - **Existing plugins**: 100% backward-compatible with no rebuild or manifest changes required (`protocol: 1`, `abi: 1`, and existing SMS `params` without prompts stay byte-identical).
+  - **Plugins using `pack.json.funding` or prompt `description` on older hosts (`< 3.8.0`)**: Safely ignored by older hosts without error.
+  - **Plugins declaring `prompts` on an SMS login method on older hosts (`< 3.8.0`)**: Rejected by older hosts (`< 3.8.0`) with HTTP 502; declare `"min_app_version": "3.8.0"` in `pack.json` and upgrade the host first.
 
 ### After `3.7.8` — Multi-Engine Check-In / Claim CAPTCHA (`verification.claim.v1`)
 

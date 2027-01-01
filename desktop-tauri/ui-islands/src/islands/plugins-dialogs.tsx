@@ -9,7 +9,9 @@ import { PluginInstallHistory, storeSourceLabel } from './plugins-cards'
 import { api, bridge, errorMessage, openAppUpdate, pluginDescription, pluginName } from './plugins-shared'
 import { UnifiedPluginInstallDialog, type PluginFileInstallModel, type UnifiedInstallTab } from './plugins-file-install'
 import type { UnifiedInstallTarget } from '../../../ui-shared/plugins-unified-install'
-import { PluginDetailsDialog, PluginOriginsList, type PluginDetailsPane } from '../../../ui-shared/plugins-details'
+import {
+  PluginDetailsDialog, PluginFundingStrip, PluginOriginsList, resolvePluginFunding, type PluginDetailsPane,
+} from '../../../ui-shared/plugins-details'
 import { PluginInstallButton } from '../../../ui-shared/plugins-store'
 import { PluginBatchDialog } from '../../../ui-shared/plugins-batch-view'
 import { PluginMissingDialog } from '../../../ui-shared/plugins-missing'
@@ -271,25 +273,31 @@ export function PluginsPageDialogs({
           const historyOp = operations.find(operation => operation.id === detailsItem.id)
           const notePreview = (detailsItem.notes || '').trim()
           const showHistory = Boolean(historyOp && !historyOp.active && (historyOp.done || historyOp.stage === 'failed' || historyOp.error || historyOp.hostError))
-          if (!notePreview && !showHistory) return undefined
+          const funding = resolvePluginFunding(detailsItem.funding, null, detailsItem.fundingHidden)
+          if (!notePreview && !showHistory && !funding.length) return undefined
           return (
-            <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
-              {notePreview ? (
-                <div className='flex flex-col gap-1.5 px-3.5 py-3'>
-                  <div className='text-[13px] font-semibold text-foreground'>
-                    {detailsItem.version ? `v${detailsItem.version} · ${t('更新日志')}` : t('更新日志')}
-                  </div>
-                  <p className='m-0 line-clamp-6 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-subtle'>
-                    {notePreview}
-                  </p>
+            <>
+              {notePreview || showHistory ? (
+                <div className='shrink-0 divide-y divide-hairline overflow-hidden rounded-md border border-border bg-surface-inset'>
+                  {notePreview ? (
+                    <div className='flex flex-col gap-1.5 px-3.5 py-3'>
+                      <div className='text-[13px] font-semibold text-foreground'>
+                        {detailsItem.version ? `v${detailsItem.version} · ${t('更新日志')}` : t('更新日志')}
+                      </div>
+                      <p className='m-0 line-clamp-6 whitespace-pre-wrap break-words text-[12px] leading-relaxed text-subtle'>
+                        {notePreview}
+                      </p>
+                    </div>
+                  ) : null}
+                  {showHistory ? (
+                    <div className='px-3.5 py-3'>
+                      <PluginInstallHistory operation={historyOp} />
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
-              {showHistory ? (
-                <div className='px-3.5 py-3'>
-                  <PluginInstallHistory operation={historyOp} />
-                </div>
-              ) : null}
-            </div>
+              <PluginFundingStrip funding={funding} onOpenExternal={openExternal} t={t} />
+            </>
           )
         })()}
         aboutActions={detailsItem.version ? (

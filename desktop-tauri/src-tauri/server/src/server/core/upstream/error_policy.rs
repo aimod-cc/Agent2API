@@ -23,6 +23,7 @@ pub(crate) struct ErrorDecision {
     pub floor_ms: u64,
     pub model: String,
     pub context_length_exceeded: bool,
+    pub web_tools_incompatible: bool,
 }
 
 impl ErrorDecision {
@@ -75,9 +76,15 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
     let mut kind = evidence::kind(provider, class, status, &code, &codes, &declared.classifications);
     let account_request_invalid =
         code == "account_request_invalid" || codes.iter().any(|cand| cand == "account_request_invalid");
+    let web_tools_incompatible = local
+        && matches!(
+            code.as_str(),
+            "web_tools_budget_exceeded" | "web_tools_unsupported"
+        );
     if (kind == ErrorKind::Unknown || (matches!(status, 400 | 403 | 409) && kind == ErrorKind::BadRequest))
         && !(local
             && (account_request_invalid
+                || web_tools_incompatible
                 || matches!(code.as_str(), "bad_params" | "plugin_request_too_large" | "web_tools_invalid_request")))
     {
         if let Some(inferred) = settings.infer_exception_kind(&declared.rules, status, &code_refs, provider, model) {
@@ -123,7 +130,7 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
     let account_model = matches!(code.as_str(), "account_model_unavailable" | "account_model_permissions_unknown" | "model_not_available_for_account");
     let hard_stop = explicit_stop
         || evidence::hard_stop(status, &code, &codes)
-        || (rule_source != RuleSource::Override && !account_request_invalid && classified.is_some_and(|c| c.hard_stop))
+        || (rule_source != RuleSource::Override && !account_request_invalid && !web_tools_incompatible && classified.is_some_and(|c| c.hard_stop))
         || local && matches!(code.as_str(), "bad_params" | "plugin_request_too_large" | "web_tools_invalid_request")
         || local && status == 501 && !account_model && !matches!(code.as_str(), "unsupported" | "no_method" | "not_implemented"
             | "route_not_supported" | "subscription_sharing_route_not_supported" | "subscription_sharing_unsupported_capability");
@@ -134,6 +141,11 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
     let mut action = if hard_stop { ErrorAction::ReturnError } else { rule.action };
     if context_length_exceeded && rule_source != RuleSource::Override {
         // 上游真实返回上下文超限时，优先跳过当前提供商改派其他渠道，同时不惩罚/降权原渠道（小上下文请求仍可正常使用）。
+        action = ErrorAction::SwitchProvider;
+        rule.cooldown = CooldownMode::None;
+        scope = CooldownScope::Model;
+    }
+    if web_tools_incompatible && rule_source != RuleSource::Override {
         action = ErrorAction::SwitchProvider;
         rule.cooldown = CooldownMode::None;
         scope = CooldownScope::Model;
@@ -179,7 +191,7 @@ pub(crate) fn decide_with_declared(snapshot: &config::ErrorPolicySnapshot, decla
         interval_ms, floor_ms: if matches!(kind, ErrorKind::RateLimit | ErrorKind::Quota) {
             settings.cooldown_floor_seconds.saturating_mul(1000)
         } else { 0 },
-        context_length_exceeded }
+        context_length_exceeded, web_tools_incompatible }
 }
 
 #[cfg(test)]
@@ -228,6 +240,8 @@ pub(super) fn attach(error: &mut GatewayError, decision: &ErrorDecision) {
 pub(crate) fn note(telemetry: &super::usage::RequestTelemetry, decision: &ErrorDecision, reason: Option<&str>) {
     let action = if decision.context_length_exceeded && decision.switches() {
         "上游返回上下文超限，已解除粘滞并顺延切换其他提供商（不冷却原渠道）"
+    } else if decision.web_tools_incompatible && decision.switches() {
+        "当前网页模拟工具渠道超出预算或不兼容，已解除粘滞并顺延切换其他提供商（不冷却原渠道）"
     } else {
         match decision.action {
             ErrorAction::SwitchAccount => "直接换账号", ErrorAction::RetryThenSwitch => "先重发，再换账号",

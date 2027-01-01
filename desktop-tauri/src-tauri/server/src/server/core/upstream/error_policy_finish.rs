@@ -124,7 +124,7 @@ pub(super) fn finish_failure(service: &UpstreamService, ctx: &ProviderContext<'_
     if ctx.pinned_account.is_some() || ctx.routing.requires_account() {
         ctx.telemetry.note_error_policy(json!({ "reason": "本次请求明确指定账号，未更换指定对象" })); return false;
     }
-    if decision.context_length_exceeded {
+    if decision.context_length_exceeded || decision.web_tools_incompatible {
         error_policy::exclude_context_exceeded_target(service, providers, keys, target, tried, ctx.pinned_account, &ctx.routing);
     } else if decision.skips_provider() {
         error_policy::exclude_provider(service, providers, keys.request_model(), &target.provider, tried, ctx.pinned_account, &ctx.routing);
@@ -266,7 +266,7 @@ pub(super) fn record_parallel_failure(
             }
         }
     }
-    let exclude_provider = if decision.context_length_exceeded {
+    let exclude_provider = if decision.context_length_exceeded || decision.web_tools_incompatible {
         error_policy::exclude_context_exceeded_target(
             service,
             providers,

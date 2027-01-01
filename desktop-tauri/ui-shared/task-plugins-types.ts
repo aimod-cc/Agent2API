@@ -1,4 +1,4 @@
-import type { PackInstallSource } from './plugins'
+import type { PackInstallSource, PluginFundingLink } from './plugins'
 
 export type TaskFieldType =
   | 'text'
@@ -88,6 +88,8 @@ export type TaskPluginStoreItem = {
   stars?: number | null
   repository?: string | null
   homepage: string | null
+  funding?: PluginFundingLink[]
+  fundingHidden?: boolean
   page: string | null
   notes: string | null
   publishedAt: string | null

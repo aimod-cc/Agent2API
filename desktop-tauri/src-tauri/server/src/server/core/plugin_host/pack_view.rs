@@ -28,6 +28,7 @@ struct CachedPackDisk {
     icon_stamp: Option<FileStamp>,
     manifest: Result<proto::PackManifest, String>,
     description: Option<String>,
+    funding: Vec<super::third_party::funding::FundingLink>,
     provider_category: super::ProviderCategory,
     compatibility_error: Option<String>,
     icon: Option<String>,
@@ -81,7 +82,7 @@ fn cached_pack_disk(dir: &Path) -> Arc<CachedPackDisk> {
 
     let text_result = std::fs::read_to_string(&pack_json_path)
         .map_err(|e| format!("读不到 pack.json（{}）: {e}", pack_json_path.display()));
-    let (manifest, description, provider_category) = match text_result {
+    let (manifest, description, funding, provider_category) = match text_result {
         Ok(text) => {
             let manifest = serde_json::from_str::<proto::PackManifest>(&text)
                 .map_err(|e| format!("pack.json 不是合法 JSON: {e}"));
@@ -90,14 +91,18 @@ fn cached_pack_disk(dir: &Path) -> Arc<CachedPackDisk> {
                 .as_ref()
                 .and_then(|value| value["description"].as_str())
                 .map(str::to_string);
+            let funding = raw
+                .as_ref()
+                .map(|value| super::third_party::funding::parse_funding_value(value.get("funding")))
+                .unwrap_or_default();
             let provider_category = raw
                 .as_ref()
                 .and_then(|value| value.get("provider_category").cloned())
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default();
-            (manifest, description, provider_category)
+            (manifest, description, funding, provider_category)
         }
-        Err(error) => (Err(error), None, super::ProviderCategory::default()),
+        Err(error) => (Err(error), None, Vec::new(), super::ProviderCategory::default()),
     };
     let compatibility_error = manifest
         .as_ref()
@@ -119,6 +124,7 @@ fn cached_pack_disk(dir: &Path) -> Arc<CachedPackDisk> {
         icon_stamp,
         manifest,
         description,
+        funding,
         provider_category,
         compatibility_error,
         icon,
@@ -196,6 +202,9 @@ pub struct PackSummary {
     pub protocol: u32,
     /// 包主页（可选）。
     pub homepage: Option<String>,
+    /// 经白名单校验的作者赞助链接（可选；空时省略）。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub funding: Vec<super::third_party::funding::FundingLink>,
     /// 包图标（可选，`data:image/png;base64,…` 形态；没有则为 null）。
     ///
     /// ── 为什么内联成 data URI 而不是给一个 URL ─────────────────
@@ -469,6 +478,7 @@ pub fn list_packs() -> Vec<PackSummary> {
                 entry_present: dir.join(&pack.entry).exists(),
                 protocol,
                 homepage,
+                funding: disk.funding.clone(),
                 icon: disk.icon.clone(),
                 source: pack.effective_source(),
                 wasm_origins: disk.wasm_origins.clone(),

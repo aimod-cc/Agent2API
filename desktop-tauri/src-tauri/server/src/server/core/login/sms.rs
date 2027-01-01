@@ -22,6 +22,7 @@ pub(crate) struct Session {
     flow: String,
     cleanup: std::sync::Arc<context::Cleanup>,
     config: SmsConfig,
+    extra_inputs: serde_json::Map<String, Value>,
     step: String,
     phone: String,
     country_code: String,
@@ -90,6 +91,7 @@ pub(crate) async fn start(
     method_index: u64,
     config: SmsConfig,
     proxy: Option<LoginProxySelection>,
+    extra_inputs: serde_json::Map<String, Value>,
 ) -> Result<Value, GatewayError> {
     let _reservation = limits::start()?;
     let flow = format!("sms_{}", nonce()?);
@@ -110,7 +112,7 @@ pub(crate) async fn start(
     let session = Session {
         flow: flow.clone(), cleanup: std::sync::Arc::new(context::Cleanup::default()),
         country_code: config.country_codes.first().map(|code| code.value.clone()).unwrap_or_default(),
-        config, step: nonce()?, phone: String::new(), ticket: Value::Null, challenge, message: String::new(),
+        config, extra_inputs, step: nonce()?, phone: String::new(), ticket: Value::Null, challenge, message: String::new(),
         sent: false, retry_at: 0, expires_at: 0, deadline: logging::now_ms() + LOGIN_TIMEOUT_MS as i64,
         verify_attempts: 0, cancel: cancel.clone(), _reservation,
     };
@@ -245,6 +247,9 @@ pub(crate) async fn submit(_state: &ServerState, task: &LoginTaskHandle, value: 
                 params["countryCode"] = json!(country);
                 params["ticket"] = session.ticket.clone();
                 params["captcha"] = input.captcha.clone();
+                if !session.extra_inputs.is_empty() {
+                    params["inputs"] = Value::Object(session.extra_inputs.clone());
+                }
                 Ok((phone, country.to_string(), session.config.resend_after_seconds))
             })?;
             let (allowed, retry_at) = limits::reserve(adapter.provider_id(), &country, &phone, cooldown)?;
@@ -342,6 +347,9 @@ pub(crate) async fn submit(_state: &ServerState, task: &LoginTaskHandle, value: 
                 }
                 session.verify_attempts += 1;
                 params["ticket"] = session.ticket.clone();
+                if !session.extra_inputs.is_empty() {
+                    params["inputs"] = Value::Object(session.extra_inputs.clone());
+                }
                 Ok(())
             })?;
             let value = match invoke(task, adapter.as_ref(), "login.sms.verify", &params).await {

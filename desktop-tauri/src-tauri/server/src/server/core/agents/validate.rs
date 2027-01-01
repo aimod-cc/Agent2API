@@ -307,22 +307,7 @@ pub fn credential(profile: &Profile) -> Result<Option<String>, String> {
 }
 
 fn model_allowed_in_scope(scope: &KeyScope, model: &str) -> bool {
-    if let Some((target_provider, inner_model)) =
-        crate::server::core::providers::catalog::split_provider_prefixed_model(model)
-    {
-        let label = crate::server::core::providers::label_of(&target_provider);
-        let suffix = label.trim();
-        let canonical_suffix = format!("{inner_model}/{suffix}");
-        let legacy_prefix = format!("{suffix}/{inner_model}");
-        let id_suffix = format!("{inner_model}/{target_provider}");
-        let id_prefix = format!("{target_provider}/{inner_model}");
-        crate::server::core::key_scope::allows_model_equivalents(
-            Some(scope),
-            &[model, &canonical_suffix, &legacy_prefix, &id_suffix, &id_prefix],
-        )
-    } else {
-        scope.allows_model(model)
-    }
+    scope.allows_requested_model(model)
 }
 
 pub fn gateway_credential(id: &str) -> Result<(String, Option<KeyScope>), String> {

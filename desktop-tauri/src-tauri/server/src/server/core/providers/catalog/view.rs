@@ -158,22 +158,9 @@ fn provider_prefixed_items(
             return;
         }
         let suffixed_id = format!("{raw_id}/{suffix}");
-        let legacy_prefixed_id = format!("{suffix}/{raw_id}");
-        let id_suffixed = format!("{raw_id}/{provider}");
-        let id_prefixed = format!("{provider}/{raw_id}");
-        let hermes_provider = crate::server::core::hermes_models::collapse_whitespace_hyphen(suffix);
-        let hermes_prefixed = (!hermes_provider.is_empty()).then(|| format!("{hermes_provider}/{raw_id}"));
-        let mut equivalents = vec![
-            suffixed_id.as_str(),
-            legacy_prefixed_id.as_str(),
-            id_suffixed.as_str(),
-            id_prefixed.as_str(),
-            raw_id.as_str(),
-        ];
-        if let Some(hermes_id) = hermes_prefixed.as_deref() {
-            equivalents.push(hermes_id);
-        }
-        if !key_scope::allows_model_equivalents(scope, &equivalents) {
+        let equivalents = key_scope::provider_model_equivalents(&suffixed_id, provider, &raw_id);
+        let equivalent_refs: Vec<&str> = equivalents.iter().map(String::as_str).collect();
+        if !key_scope::allows_model_equivalents(scope, &equivalent_refs) {
             return;
         }
         if !claimed.insert(suffixed_id.to_lowercase()) {

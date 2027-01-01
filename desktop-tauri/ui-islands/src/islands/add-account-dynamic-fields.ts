@@ -14,6 +14,7 @@ export type Prompt = {
   type: 'text' | 'select'
   label: string
   placeholder: string
+  description?: string
   optional: boolean
   secret: boolean
   default?: string
@@ -126,10 +127,15 @@ export function parsePrompt(value: unknown): Prompt {
   if (defaultValue !== undefined && prompt.type === 'select' && !options.some(option => option.value === defaultValue)) {
     throw new Error(t('插件返回了无效的登录字段，请更新插件或联系作者'))
   }
+  const rawDesc = textOf(prompt.description ?? prompt.hint).trim()
+  const description = rawDesc ? loginText(rawDesc) : undefined
   return {
     key, type: prompt.type, label: loginText(textOf(prompt.label) || key),
     placeholder: loginText(prompt.placeholder), optional: prompt.optional === true,
-    secret, options, ...(defaultValue === undefined ? {} : { default: defaultValue }), ...(when ? { when } : {}),
+    secret, options,
+    ...(description ? { description } : {}),
+    ...(defaultValue === undefined ? {} : { default: defaultValue }),
+    ...(when ? { when } : {}),
   }
 }
 

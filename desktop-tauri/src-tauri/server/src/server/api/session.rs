@@ -288,6 +288,9 @@ struct LoginPromptMetadata {
     label: String,
     #[serde(default)]
     placeholder: String,
+    /// 字段下方简短说明文字（可选；例如说明邀请码来源、用途及可清空规则）。
+    #[serde(default, alias = "hint", skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     #[serde(default)]
     optional: bool,
     // 只允许非敏感的静态默认值；凭证字段永远不下发 default/value。
@@ -391,10 +394,21 @@ async fn read_login_methods(
         }
         if matches!(method.kind, LoginMethodType::Sms) {
             if method.local_only || method.manual_callback || method.embedded_only || method.desktop_only
-                || method.dynamic_prompts || !method.prompts.is_empty()
+                || method.dynamic_prompts || method.file.is_some()
                 || method.browser_mode.as_deref().is_some_and(|mode| mode != "none")
             {
                 return Err(GatewayError::with_status(502, "短信登录不能声明浏览器、回调或额外动态表单"));
+            }
+            if method.prompts.len() > 8
+                || method.prompts.iter().any(|prompt| {
+                    prompt.secret
+                        || matches!(
+                            prompt.key.as_str(),
+                            "phone" | "countryCode" | "code" | "name" | "ticket" | "captcha" | "methodIndex"
+                        )
+                })
+            {
+                return Err(GatewayError::with_status(502, "短信登录附加字段仅支持最多 8 项非敏感静态字段，且不得占用内置键名"));
             }
             let sms = method.sms.as_mut().ok_or_else(|| GatewayError::with_status(502, "插件未提供短信登录声明"))?;
             if crate::server::core::plugin_host::wasm::owns(adapter.provider_id())
@@ -432,6 +446,15 @@ async fn read_login_methods(
             }
             prompt.label = login_text(&prompt.label);
             prompt.placeholder = login_text(&prompt.placeholder);
+            if let Some(desc) = prompt.description.take() {
+                let trimmed = desc.trim();
+                if trimmed.len() > 500 || trimmed.chars().any(|ch| ch.is_control() && ch != '\n') {
+                    return Err(GatewayError::with_status(502, "插件登录字段说明文案无效或过长"));
+                }
+                if !trimmed.is_empty() {
+                    prompt.description = Some(login_text(trimmed));
+                }
+            }
             for option in &mut prompt.options { option.label = login_text(&option.label); }
             if matches!(prompt.kind, LoginPromptType::Text) { prompt.options.clear(); }
             if matches!(prompt.kind, LoginPromptType::Select) && prompt.options.is_empty() {
@@ -693,9 +716,18 @@ pub async fn login_start(State(state): State<ServerState>, headers: HeaderMap, b
             return management_error(400, "凭据和本机导入方式应通过添加账号入口提交");
         }
         if matches!(method.kind, LoginMethodType::Sms) {
-            if request.get("inputs").is_some_and(|value| value.as_object().is_none_or(|object| !object.is_empty())) {
-                return management_error(400, "短信输入应提交到当前登录步骤");
-            }
+            let extra_inputs = if method.prompts.is_empty() {
+                if request.get("inputs").is_some_and(|value| value.as_object().is_none_or(|object| !object.is_empty())) {
+                    return management_error(400, "短信输入应提交到当前登录步骤");
+                }
+                serde_json::Map::new()
+            } else {
+                match checked_login_inputs(method, request.get("inputs")) {
+                    Ok(Value::Object(map)) => map,
+                    Ok(_) => serde_json::Map::new(),
+                    Err(error) => return management_error(error.status_code, error.message),
+                }
+            };
             let proxy = match checked_login_proxy(request.get("proxy")) {
                 Ok(proxy) => proxy,
                 Err(error) => return management_error(error.status_code, error.message),
@@ -703,7 +735,7 @@ pub async fn login_start(State(state): State<ServerState>, headers: HeaderMap, b
             let Some(config) = method.sms.clone() else {
                 return management_error(502, "插件未提供短信登录声明");
             };
-            return match crate::server::core::login::sms::start(&state, adapter, index, config, proxy).await {
+            return match crate::server::core::login::sms::start(&state, adapter, index, config, proxy, extra_inputs).await {
                 Ok(value) => ok_json(value),
                 Err(error) => management_error(error.status_code, error.message),
             };

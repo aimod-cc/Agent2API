@@ -362,6 +362,8 @@ export type DynamicLoginField = {
   optional?: boolean
   required?: boolean
   description?: string
+  hint?: string
+  default?: string
   defaultValue?: string
   options?: DynamicLoginPromptOption[]
   when?: { key: string; op?: 'eq' | 'neq'; value: string }

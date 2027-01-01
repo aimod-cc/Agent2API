@@ -320,6 +320,12 @@ node scripts/build.mjs --check-only
 
 ## 五、协议变更记录
 
+### 2027-01（3.8.0）：支持可选白名单创作者赞助入口（`funding`）
+
+- **变更内容**：`pack.json` 新增可选 `funding` 字段（支持单个 URL、`{ "url", "label"? }` 或最多 3 条数组，仅放行 GitHub Sponsors、爱发电、Ko-fi、Buy Me a Coffee、Open Collective、Patreon、Liberapay、Polar 白名单）；社区自动收录在未声明时自动回退读取仓库 `.github/FUNDING.yml`。客户端仅在采集插件详情页底部展示「支持作者」入口，管理后台可随时按插件或仓库隐藏。
+- **生效版本**：主程序 `3.8.0` 及内置「Agent2API 插件制作」Skill（`1.0.18`）。
+- **兼容性与迁移**：**100% 向后兼容旧插件**，旧主程序自动忽略 `funding` 字段，无需修改或重编。
+
 ### 2026-12（3.7.6 之后）：支持可选 `min_app_version` 与本机客户端兼容复检
 
 - **变更内容**：`pack.json` 新增可选 `"min_app_version"`（兼容 `"minAppVersion"`）；目录支持版本级 `abi`、`requires`、`minAppVersion` 预检。未知 `collector.*` 能力引导升级主程序（保留商店条目、不置 `error: true`、`updatable = false` 且不计入可更新数），任何非 `collector.*` 联网/提供商能力仍严词拒绝。远端桌面模式下，本机采集插件商店列表与下载前拦截会按**当前电脑客户端**的版本和只读能力集合重新复检。
