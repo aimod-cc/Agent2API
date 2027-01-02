@@ -312,6 +312,7 @@ pub async fn shutdown_all() -> Result<(), String> {
 
 /// 外层启动/退出协调传入同一绝对截止；不延长既有关闭窗口，也不超过55秒。
 pub async fn shutdown_all_until(requested: Instant) -> Result<(), String> {
+    crate::server::core::external_plugins::shutdown_all();
     let requested = requested.min(Instant::now() + TIMEOUT);
     let (deadline, targets, mut hosts, existing) = {
         let mut registry = table().lock().unwrap_or_else(|error| error.into_inner());

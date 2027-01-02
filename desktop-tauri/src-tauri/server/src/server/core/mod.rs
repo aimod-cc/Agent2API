@@ -107,6 +107,7 @@ pub mod debug_traffic;
 pub mod degrade;
 pub mod egress;
 pub mod endpoints;
+pub mod external_plugins;
 pub mod fingerprint;
 pub mod growth_scheduler;
 pub mod hermes_models;

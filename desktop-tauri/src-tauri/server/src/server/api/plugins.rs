@@ -6,13 +6,16 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::server::core::plugin_host;
+use crate::server::core::external_plugins;
 use crate::server::core::plugin_host::update::MAX_PACK_BYTES;
 use crate::server::errors::management_error;
 use crate::server::http::{ok_json, parse_body};
 
-const MAX_PACK_BASE64_BYTES: usize = (MAX_PACK_BYTES + 2) / 3 * 4;
+// 外部进程插件包上限 96 MiB（WASM 包仍在解码后按 24 MiB 校验）。
+const MAX_EXTERNAL_PACK_BYTES: usize = external_plugins::MAX_EXTERNAL_PACK_BYTES;
+const MAX_EXTERNAL_BASE64_BYTES: usize = (MAX_EXTERNAL_PACK_BYTES + 2) / 3 * 4;
 // 仅插件上传路由使用：96 MiB ZIP 的 base64 为 128 MiB，另留有限的 JSON 开销。
-pub(crate) const MAX_PACK_UPLOAD_BYTES: usize = MAX_PACK_BASE64_BYTES + 1024 * 1024;
+pub(crate) const MAX_PACK_UPLOAD_BYTES: usize = MAX_EXTERNAL_BASE64_BYTES + 1024 * 1024;
 const MAX_SCRIPT_ARCHIVE_BYTES: usize = plugin_host::script::MAX_PACKAGE_BYTES;
 const MAX_SCRIPT_ARCHIVE_BASE64_BYTES: usize = (MAX_SCRIPT_ARCHIVE_BYTES + 2) / 3 * 4;
 pub(crate) const MAX_SCRIPT_ARCHIVE_UPLOAD_BYTES: usize =
@@ -282,7 +285,7 @@ pub async fn save_settings(body: Bytes) -> Response {
 
 pub async fn progress() -> Response {
     let mut result = plugin_host::operations::snapshot();
-    result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+    result["maxPackBytes"] = json!(MAX_EXTERNAL_PACK_BYTES);
     ok_json(result)
 }
 
@@ -309,11 +312,48 @@ pub async fn install(
         Ok(bytes) => bytes,
         Err(error) => return management_error(400, error),
     };
-    if bytes.is_empty() || bytes.len() > MAX_PACK_BYTES {
-        return management_error(400, pack_size_error());
+    if bytes.is_empty() || bytes.len() > MAX_EXTERNAL_PACK_BYTES {
+        return management_error(400, upload_size_error());
     }
     let expected_id = query.expected_id.clone();
     let expected_version = query.expected_version.clone();
+    if external_plugins::looks_like_external_zip(&bytes) {
+        let external_bytes = bytes.clone();
+        let external_id = expected_id.clone();
+        let external_version = expected_version.clone();
+        let prepared = match tokio::task::spawn_blocking(move || {
+            external_plugins::prepare_zip(&external_bytes, external_id.as_deref(), external_version.as_deref())
+        })
+        .await
+        {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return management_error(400, error),
+            Err(error) => return management_error(500, format!("外部插件校验任务中断：{error}")),
+        };
+        let preview = external_plugins::preview(&prepared);
+        if query
+            .expected_sha256
+            .as_deref()
+            .is_some_and(|expected| preview["sha256"].as_str() != Some(expected))
+        {
+            return management_error(400, "插件包与预览时的内容不同，请重新选择文件");
+        }
+        if query.preview {
+            return ok_json(json!({ "preview": preview }));
+        }
+        let pack = match tokio::task::spawn_blocking(move || external_plugins::install_zip(prepared)).await {
+            Ok(Ok(pack)) => pack,
+            Ok(Err(error)) => return management_error(400, format!("安装失败：{error}")),
+            Err(error) => return management_error(500, format!("外部插件安装任务中断：{error}")),
+        };
+        let mut result = plugin_host::management_snapshot_with_packs(&plugin_host::list_packs());
+        result["pack"] = json!(pack);
+        result["installNotice"] = json!("外部进程插件已安装并启动");
+        return ok_json(result);
+    }
+    if bytes.len() > MAX_PACK_BYTES {
+        return management_error(400, pack_size_error());
+    }
     if crate::server::core::local_direct::manifest::looks_like_collector_zip(&bytes) {
         let prepared = match tokio::task::spawn_blocking(move || {
             crate::server::core::local_direct::manifest::prepare_zip_bytes(
@@ -429,6 +469,14 @@ pub async fn reload(body: Bytes) -> Response {
     };
     let id = payload["id"].as_str().unwrap_or("").trim();
     if id.is_empty() { return management_error(400, "缺少插件包 id"); }
+    if external_plugins::is_external_plugin(id) {
+        let id = id.to_string();
+        return match tokio::task::spawn_blocking(move || external_plugins::restart(&id)).await {
+            Ok(Ok(())) => ok_json(plugin_host::management_snapshot_with_packs(&plugin_host::list_packs())),
+            Ok(Err(error)) => management_error(400, error),
+            Err(error) => management_error(500, format!("外部插件重载任务中断：{error}")),
+        };
+    }
     change_pack(id, plugin_host::operations::PackChange::Reload).await
 }
 
@@ -455,6 +503,14 @@ pub async fn uninstall(body: Bytes) -> Response {
     if id.is_empty() {
         return management_error(400, "缺少插件包 id");
     }
+    if external_plugins::is_external_plugin(id) {
+        let id = id.to_string();
+        return match tokio::task::spawn_blocking(move || external_plugins::uninstall(&id)).await {
+            Ok(Ok(())) => ok_json(plugin_host::management_snapshot_with_packs(&plugin_host::list_packs())),
+            Ok(Err(error)) => management_error(400, error),
+            Err(error) => management_error(500, format!("外部插件卸载任务中断：{error}")),
+        };
+    }
     change_pack(id, plugin_host::operations::PackChange::Uninstall).await
 }
 
@@ -469,6 +525,14 @@ pub async fn set_enabled(body: Bytes) -> Response {
     };
     if id.is_empty() {
         return management_error(400, "缺少插件包 id");
+    }
+    if external_plugins::is_external_plugin(id) {
+        let id = id.to_string();
+        return match tokio::task::spawn_blocking(move || external_plugins::set_enabled(&id, enabled)).await {
+            Ok(Ok(())) => ok_json(plugin_host::management_snapshot_with_packs(&plugin_host::list_packs())),
+            Ok(Err(error)) => management_error(400, error),
+            Err(error) => management_error(500, format!("外部插件启停任务中断：{error}")),
+        };
     }
     change_pack(id, plugin_host::operations::PackChange::Enabled(enabled)).await
 }
@@ -571,18 +635,25 @@ fn pack_size_error() -> String {
     )
 }
 
+fn upload_size_error() -> String {
+    format!(
+        "插件包必须为非空且不超过 {} MiB 的 zip",
+        MAX_EXTERNAL_PACK_BYTES / (1024 * 1024)
+    )
+}
+
 fn pack_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
     if body.is_empty() {
         return Err("请求体是空的：请选择插件包 zip 后重试".to_string());
     }
     if body.starts_with(b"PK") {
-        if body.len() > MAX_PACK_BYTES {
-            return Err(pack_size_error());
+        if body.len() > MAX_EXTERNAL_PACK_BYTES {
+            return Err(upload_size_error());
         }
         return Ok(body.to_vec());
     }
     if body.len() > MAX_PACK_UPLOAD_BYTES {
-        return Err(pack_size_error());
+        return Err(upload_size_error());
     }
     let payload = parse_body(body).map_err(|_| "请求体既不是 zip 也不是 JSON".to_string())?;
     let encoded = payload
@@ -597,8 +668,8 @@ fn pack_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
         .unwrap_or(encoded)
         .trim();
     // decode 会先为输出分配内存；按编码长度与 padding 预检，实际字节仍在解码后复核。
-    if encoded.len() > MAX_PACK_BASE64_BYTES {
-        return Err(pack_size_error());
+    if encoded.len() > MAX_EXTERNAL_BASE64_BYTES {
+        return Err(upload_size_error());
     }
     let padding = encoded
         .bytes()
@@ -608,14 +679,14 @@ fn pack_bytes(body: &[u8]) -> Result<Vec<u8>, String> {
         .count();
     let estimated =
         (encoded.len() / 4 * 3 + encoded.len() % 4 * 3 / 4).saturating_sub(padding);
-    if estimated > MAX_PACK_BYTES {
-        return Err(pack_size_error());
+    if estimated > MAX_EXTERNAL_PACK_BYTES {
+        return Err(upload_size_error());
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|error| format!("插件包内容不是合法 base64：{error}"))?;
-    if bytes.is_empty() || bytes.len() > MAX_PACK_BYTES {
-        return Err(pack_size_error());
+    if bytes.is_empty() || bytes.len() > MAX_EXTERNAL_PACK_BYTES {
+        return Err(upload_size_error());
     }
     Ok(bytes)
 }

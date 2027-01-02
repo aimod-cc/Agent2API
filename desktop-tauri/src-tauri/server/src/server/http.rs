@@ -204,9 +204,13 @@ fn panel_router_inner(state: ServerState, include_health: bool) -> Router {
         //
         // 边界检查在 `plugin_host::resolve_ui_file`：只服务**已启用**包的
         // `ui/` 目录，`..` 与绝对路径一律拒绝。
+        //
+        // 外部进程类插件的页面把数据请求发到 `ui/api/...`（由宿主反向代理到插件本地服务），
+        // 因此该路由接受任意方法；`plugin_ui::serve` 对静态路径只放行 GET/HEAD，
+        // 对 `api/` 前缀才转发并保留原始方法。
         .route(
             "/plugins/{pack}/ui/{*rest}",
-            get(api::plugin_ui::serve),
+            axum::routing::any(api::plugin_ui::serve),
         )
         // ── 插件页的运行期资源（`/plugins/runtime/*`）──
         // iframe 里的插件页是独立文档：读不到宿主的 `ui/css/tokens.css`、拿不到

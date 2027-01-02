@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use crate::server::core::account_store::AccountStore;
 use crate::server::core::plugin_host::{self, PackInstallSource};
 use crate::server::core::plugin_host::update::MAX_PACK_BYTES;
+use crate::server::core::external_plugins::MAX_EXTERNAL_PACK_BYTES;
 use crate::server::core::task_state;
 
 #[derive(serde::Deserialize, Default)]
@@ -293,7 +294,7 @@ fn build_installed_list(
     result["scope"] = json!("installed");
     result["target"] = json!(plugin_host::host_target());
     result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
-    result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+    result["maxPackBytes"] = json!(MAX_EXTERNAL_PACK_BYTES);
     result["maxScriptPackBytes"] = json!(plugin_host::script::MAX_PACKAGE_BYTES);
     result["supportsPackPreview"] = json!(true);
     result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
@@ -354,7 +355,7 @@ fn build_scoped_list(
         )),
         "meta" => Some(finalize_conditional(
             json!({
-                "maxPackBytes": MAX_PACK_BYTES,
+        "maxPackBytes": MAX_EXTERNAL_PACK_BYTES,
                 "maxScriptPackBytes": plugin_host::script::MAX_PACKAGE_BYTES,
                 "supportsPackPreview": true,
             }),
@@ -382,7 +383,7 @@ pub(super) fn build_list_response(store: AccountStore, query: ListQuery) -> Valu
     let mut result = plugin_host::management_snapshot_with_packs(&packs);
     result["target"] = json!(plugin_host::host_target());
     result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
-    result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+    result["maxPackBytes"] = json!(MAX_EXTERNAL_PACK_BYTES);
     result["maxScriptPackBytes"] = json!(plugin_host::script::MAX_PACKAGE_BYTES);
     result["supportsPackPreview"] = json!(true);
     result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
