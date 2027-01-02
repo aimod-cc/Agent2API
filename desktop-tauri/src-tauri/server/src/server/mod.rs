@@ -822,7 +822,9 @@ impl ServerState {
         // 插件侧的网页登录回调地址同样要指向本机端口（LobsterAI / Accio 那几家
         // 的 `redirect_uri` 由插件自己拼），所以先登记端口再起宿主。
         core::plugin_host::set_loopback_port(port);
+        core::external_plugins::set_host_url(port);
         core::plugin_host::spawn_bootstrap(state.store.clone());
+        core::external_plugins::start_all_async();
 
         Ok(state)
     }

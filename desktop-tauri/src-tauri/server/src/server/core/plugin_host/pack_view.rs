@@ -405,7 +405,7 @@ pub fn list_packs() -> Vec<PackSummary> {
     let registry = PackRegistry::load();
     let scripts = super::script::runtime::display_owners();
     let owners = super::ownership::display_owners(&registry, &scripts);
-    registry
+    let mut packs: Vec<PackSummary> = registry
         .packs
         .iter()
         .map(|pack| {
@@ -486,7 +486,9 @@ pub fn list_packs() -> Vec<PackSummary> {
                 ui: Vec::new(),
             }
         })
-        .collect()
+        .collect();
+    packs.extend(crate::server::core::external_plugins::pack_summaries());
+    packs
 }
 
 /// 当前归属包的提供商图标；Wasm 单提供商包与插件卡片共用同一张图。

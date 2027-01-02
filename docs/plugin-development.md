@@ -1,6 +1,6 @@
 # Agent2API 插件开发总览
 
-Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与主程序解耦，支持本地导入测试、自定义源分发，或按规范发布到 GitHub 参与社区收录。
+Agent2API 通过三类独立沙箱插件扩展网关能力，另提供面向本地常驻进程 / 本地服务的**外部进程类插件**（不在 WASM/QuickJS 沙箱内，安装即代表信任）。所有插件均与主程序解耦，支持本地导入。
 
 ---
 
@@ -11,6 +11,7 @@ Agent2API 通过三类独立沙箱插件扩展网关能力。所有插件均与�
 | **提供商插件**<br>（Provider Plugin） | 接入新的 AI 服务、网页客户端或 Agent 账号体系（对话、模型目录、续期、余额、签到等） | Rust 编译为 `wasm32-unknown-unknown`（无 WASI 沙箱） | 仅允许访问 `wasm.json` 中声明的 HTTPS `origins` 白名单 | `{id}-{version}-wasm32-unknown-unknown.zip`（≤ 24 MiB） | [提供商插件开发指南](./provider-plugins.md) |
 | **定时任务插件**<br>（Scheduled Task Plugin） | 定时签到、账号保活、网页监控、自定义表单交互与消息通知 | 单文件 JavaScript（QuickJS-NG 隔离沙箱） | 仅允许访问声明的公网 `domains` 白名单，禁止内网地址 | 单文件 `.js`（≤ 256 KB）或 `{id}-{version}-task-script.zip`（≤ 2 MB） | [定时任务类插件制作指南](./task-plugins.md) |
 | **用量采集插件**<br>（Local Usage Collector） | 离线只读采集本机 AI 客户端（桌面端 / CLI / WSL）的本地对话与 Token 用量 | Rust 编译为 `wasm32-unknown-unknown`（无 WASI 沙箱） | **彻底断网**（禁止申请任何联网能力） | `{id}-{version}-wasm32-unknown-unknown.zip`（≤ 16 MiB） | [用量采集插件开发指南](./collector-plugins.md) |
+| **外部进程插件**<br>（External Process Plugin） | 本地常驻进程 / 本地服务（如本地代理或工具服务），可声明自定义 iframe 页面 | 任意本机可执行文件（不经 WASM/JS 沙箱，宿主管理生命周期） | 仅回环 `127.0.0.1:<port>`，页面与 API 经宿主反向代理 | ZIP（≤ 96 MiB，根目录 `external.json` + 平台入口 + 可选 `ui/`） | [外部进程插件说明](./external-process-plugins.md) |
 
 ---
 
