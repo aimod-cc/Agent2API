@@ -70,8 +70,10 @@ pub struct CreditSnapshot {
 ///
 /// 优先认带 `creditUsed` 的 `wallets[]`（如 CodeArts 合计钱包）；若没有可用的
 /// `creditUsed` 钱包，则回退提取非积分单位之外的剩余积分（排除百分比、货币、token、
-/// 次数、时长等非积分单位，支持 `totalLeft` / `available` / 单来源 / `wallets[].balance`），
-/// 记为 [`BALANCE_WALLET`]，由报表按相邻快照剩余余额的下降量累加消耗。
+/// 次数、时长等非积分单位，支持 `totalLeft` / `available` / 单来源 / `wallets[].balance`；
+/// 脚本插件顶层 `available: null`、余额只在 `quotaSources` / `windows` 里的形状，
+/// 在恰好一个有效积分源时也认），记为 [`BALANCE_WALLET`]，由报表按相邻快照剩余
+/// 余额的下降量累加消耗。
 /// 数值不是有限数的（NaN / 缺失）整条跳过，不写 0 进去冒充「用完了」。
 pub fn extract_wallets(usage: &Value) -> Vec<CreditSnapshot> {
     let mut out = Vec::new();
@@ -134,6 +136,19 @@ fn extract_remaining_balance(usage: &Value) -> Option<f64> {
     if let Some(value) = remaining {
         return Some(value);
     }
+    // 脚本插件（raccoon-plugin / trae-cn / codearts-plugin / officeace-plugin 等）的
+    // 归一化报告（`usageReport`）在插件没报顶层余额时恒写 `available: null`，数字只挂在
+    // `quotaSources[]` / `windows[]` 里 —— 而 `extract_remaining` 见到 `available` 键
+    // （哪怕值是 null）就提前返回，走不到它自己的兜底链，这些渠道永远记不上快照。
+    // 在「尊重显式 null」之前加一条白名单式窄回退：恰好一个有效积分源才认，认不出
+    // 仍走下面的显式 null / `wallets[]` 兜底，不扩大其余形状的语义。
+    // 只在 `available` **显式为 null** 时启用：脚本插件的报告恒带该键（null 或数字），
+    // 键缺省的形状留给原有兜底链，不为「缺省」再多开一条口子。
+    if matches!(fields.get("available"), Some(Value::Null)) {
+        if let Some(value) = single_script_credit_balance(fields) {
+            return Some(value);
+        }
+    }
     // 插件显式声明 `available: null`（如纯百分比/窗口制订阅）时尊重声明，不强行兜底。
     if matches!(fields.get("available"), Some(Value::Null)) {
         return None;
@@ -155,6 +170,82 @@ fn extract_remaining_balance(usage: &Value) -> Option<f64> {
         matched = true;
     }
     matched.then_some(sum)
+}
+
+/// 脚本插件窄回退：从 `quotaSources[]` / `windows[]` 里找**恰好一个**可统计的积分余额。
+///
+/// 判据与 `plugin_host/script/host/reports.mjs` 的 `buildQuotaSources` 产出对齐：
+///   - `quotaSources[]` 非空时只看它（它就是非 aside 窗口的派生视图），缺失或为空才
+///     回退原始 `windows[]`；两份数据同源，不混着数；
+///   - 排除 `localOnly` / `localEstimate`（本地估算不是上游余额）、`aside`（仅展示窗口）、
+///     `routingAside`（池窗口：`reports.mjs` 会把带 `pool` 的窗口改写成
+///     `aside: false` + `routingAside: true`，它因此会进 `quotaSources`，不排掉会把
+///     每日回满的池子当总余额记账）与 `unlimited`（无上限没有可差分余额）；
+///   - `quotaSources[]` 不带 `aside` / `routingAside` 标记（`buildQuotaSources` 只拷数值
+///     字段），按 `window:<key>` 回查同名 `windows` 项补齐这两条判据；
+///   - 候选按「有效积分源」过滤后必须**恰好一个**：多个来源分不清哪个是总余额，
+///     不猜也不相加；
+///   - 单位必须非空且不是百分比 / 货币 / token / 次数 / 时长。窗口的 `unit` 可能是
+///     空串（`buildQuotaSources` 对没申报单位的数字窗口就是空串）—— 空单位连计量
+///     口径都没有，宁可漏记也不把 token 数、调用次数当积分记进报表；
+///   - `remaining` 必须是有限数字：纯百分比窗口（只有 `remainingPercent`、
+///     `remaining` 为 null）只是比例，不能当余额；
+///   - 不排除带 `resetsAt` 的窗口：线上 trae-cn 的 `Credits`、codearts 的 `总积分` 这类
+///     真余额本身就带重置 / 到期时刻，按 rolling 排掉会把本次要修的渠道一起漏掉。
+fn single_script_credit_balance(fields: &serde_json::Map<String, Value>) -> Option<f64> {
+    let windows = fields.get("windows").and_then(Value::as_array);
+    // 池窗口在 windows 里挂着 routingAside / aside 标记，quotaSources 的 id 是
+    // `window:<key>`，按 key 回查就能把进了 quotaSources 的池窗口也排掉。
+    let mut pool_keys: Vec<&str> = Vec::new();
+    for window in windows.into_iter().flatten() {
+        let Some(window) = window.as_object() else { continue };
+        let pooled = window.get("routingAside").and_then(Value::as_bool) == Some(true)
+            || window.get("aside").and_then(Value::as_bool) == Some(true);
+        if pooled {
+            if let Some(key) = window.get("key").and_then(Value::as_str) {
+                pool_keys.push(key);
+            }
+        }
+    }
+    let valid = |row: &serde_json::Map<String, Value>| -> Option<f64> {
+        if row.get("localOnly").and_then(Value::as_bool) == Some(true)
+            || row.get("localEstimate").and_then(Value::as_bool) == Some(true)
+            || row.get("aside").and_then(Value::as_bool) == Some(true)
+            || row.get("routingAside").and_then(Value::as_bool) == Some(true)
+            || row.get("unlimited").and_then(Value::as_bool) == Some(true)
+        {
+            return None;
+        }
+        let unit = row.get("unit").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if unit.is_empty() || is_non_credit_unit(unit) {
+            return None;
+        }
+        finite(row.get("remaining"))
+    };
+    let rows: &[Value] = match fields.get("quotaSources").and_then(Value::as_array) {
+        Some(sources) if !sources.is_empty() => sources,
+        _ => windows?,
+    };
+    let mut found: Option<f64> = None;
+    for row in rows {
+        let Some(row) = row.as_object() else { continue };
+        let from_pool = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| id.strip_prefix("window:"))
+            .is_some_and(|key| pool_keys.contains(&key));
+        if from_pool {
+            continue;
+        }
+        if let Some(value) = valid(row) {
+            // 已经认过一条：再冒出第二条有效积分源就分不清谁是总余额，整条放弃。
+            if found.is_some() {
+                return None;
+            }
+            found = Some(value);
+        }
+    }
+    found
 }
 
 fn is_non_credit_unit(unit: &str) -> bool {
@@ -1324,6 +1415,150 @@ mod tests {
             {"type": "reward_points", "displayName": "奖励积分", "balance": 50.5},
         ]});
         assert_eq!(extract_wallets(&raccoon), vec![snap(BALANCE_WALLET, 0.0, 150.5, 0.0)]);
+    }
+
+    #[test]
+    fn script_plugin_quota_sources_fill_the_balance_snapshot() {
+        // 线上 raccoon-plugin 形状：顶层 available 恒为 null，余额只在 quotaSources 里
+        // （windows 的 Daily pool 是 aside 展示窗口，不进 quotaSources）
+        let raccoon = json!({
+            "available": null,
+            "quotaSources": [{
+                "id": "window:script:Credits", "label": "Credits", "provider": "raccoon-plugin",
+                "unit": "credits", "remaining": 599.0, "total": 22400.0, "used": 21801.0,
+            }],
+            "windows": [
+                { "key": "script:Daily pool", "label": "Daily pool · 每日", "remainingPercent": 97.3, "unit": "%", "aside": true },
+                { "key": "script:Credits", "label": "Credits", "remaining": 599.0, "unit": "credits", "aside": false },
+            ],
+        });
+        assert_eq!(extract_wallets(&raccoon), vec![snap(BALANCE_WALLET, 0.0, 599.0, 0.0)]);
+
+        // 池窗口被宿主改写成 routingAside 后也会进 quotaSources（isPoolRow 分支）：
+        // 按 window:<key> 回查 windows 排掉池窗口，剩下的唯一 Credits 照取
+        let raccoon_pool_promoted = json!({
+            "available": null,
+            "quotaSources": [
+                { "id": "window:script:Daily pool", "label": "Daily pool", "unit": "credits", "remaining": 500.0 },
+                { "id": "window:script:Credits", "label": "Credits", "unit": "credits", "remaining": 599.0 },
+            ],
+            "windows": [
+                { "key": "script:Daily pool", "label": "Daily pool", "remaining": 500.0, "unit": "credits", "aside": false, "routingAside": true },
+                { "key": "script:Credits", "label": "Credits", "remaining": 599.0, "unit": "credits", "aside": false },
+            ],
+        });
+        assert_eq!(extract_wallets(&raccoon_pool_promoted), vec![snap(BALANCE_WALLET, 0.0, 599.0, 0.0)]);
+
+        // codearts-plugin 同形状：中文窗口名（window:script:总积分）也照取
+        let codearts = json!({
+            "available": null,
+            "quotaSources": [{
+                "id": "window:script:总积分", "label": "总积分", "provider": "codearts-plugin",
+                "unit": "credits", "remaining": 5172.5, "total": 8500.0, "used": 3327.5,
+            }],
+        });
+        assert_eq!(extract_wallets(&codearts), vec![snap(BALANCE_WALLET, 0.0, 5172.5, 0.0)]);
+
+        // officeace-plugin：quotaSources 是唯一有效积分源，aside 窗口不参与计数
+        let officeace = json!({
+            "available": null,
+            "quotaSources": [{ "id": "window:script:Doc", "remaining": 88.0, "unit": "积分" }],
+            "windows": [
+                { "remaining": 5.0, "unit": "积分", "aside": true },
+                { "remainingPercent": 42.0, "unit": "%", "aside": true },
+                { "remaining": 88.0, "unit": "积分", "aside": false },
+            ],
+        });
+        assert_eq!(extract_wallets(&officeace), vec![snap(BALANCE_WALLET, 0.0, 88.0, 0.0)]);
+
+        // 只有 windows（quotaSources 缺失）时同样生效：两条 aside 窗口被跳过、唯一非 aside 窗口被取
+        let officeace_windows_only = json!({
+            "available": null,
+            "windows": [
+                { "remaining": 5.0, "unit": "积分", "aside": true },
+                { "remainingPercent": 42.0, "unit": "%", "aside": true },
+                { "remaining": 88.0, "unit": "积分", "aside": false },
+            ],
+        });
+        assert_eq!(extract_wallets(&officeace_windows_only), vec![snap(BALANCE_WALLET, 0.0, 88.0, 0.0)]);
+
+        // meoo：顶层 available 是数字，主路径优先，quotaSources 里有几条都不影响
+        let meoo = json!({
+            "available": 1475.0,
+            "quotaSources": [
+                { "id": "window:script:A", "remaining": 100.0, "unit": "积分" },
+                { "id": "window:script:B", "remaining": 200.0, "unit": "积分" },
+                { "id": "window:script:C", "remaining": 300.0, "unit": "积分" },
+            ],
+        });
+        assert_eq!(extract_wallets(&meoo), vec![snap(BALANCE_WALLET, 0.0, 1475.0, 0.0)]);
+
+        // workbuddy：totalLeft 主路径回归不受影响
+        let workbuddy = json!({"credits": [{"remain": 10.0, "total": 20.0}], "totalLeft": 10.0});
+        assert_eq!(extract_wallets(&workbuddy), vec![snap(BALANCE_WALLET, 0.0, 10.0, 0.0)]);
+
+        // available 键缺省（非脚本插件形状）不经新回退：extract_remaining 的单来源
+        // 兜底本来就认这类，行为维持原状
+        let available_absent = json!({
+            "quotaSources": [{ "id": "window:script:Credits", "remaining": 42.0, "unit": "credits" }],
+        });
+        assert_eq!(extract_wallets(&available_absent), vec![snap(BALANCE_WALLET, 0.0, 42.0, 0.0)]);
+    }
+
+    #[test]
+    fn script_plugin_credit_fallback_refuses_ambiguous_or_non_credit_sources() {
+        // zcode-plugin：多来源且单位全是空串 —— 计量口径都没申报，不猜、不相加
+        let zcode = json!({
+            "available": null,
+            "quotaSources": [
+                { "id": "window:script:A", "remaining": 10.0, "unit": "" },
+                { "id": "window:script:B", "remaining": 20.0, "unit": "" },
+                { "id": "window:script:C", "remaining": 30.0, "unit": "" },
+            ],
+        });
+        assert!(extract_wallets(&zcode).is_empty());
+
+        // 纯百分比窗口（remaining 为 null、只有 remainingPercent）不能当余额
+        let percent_only = json!({
+            "available": null,
+            "quotaSources": [{ "id": "window:script:5h", "unit": "%", "remainingPercent": 90.0 }],
+            "windows": [{ "remaining": null, "remainingPercent": 90.0, "unit": "%", "aside": false }],
+        });
+        assert!(extract_wallets(&percent_only).is_empty());
+
+        // 空单位 + 单窗口同理：剩余数字可能是 token 数或调用次数，不记
+        let empty_unit_window = json!({
+            "available": null,
+            "windows": [{ "remaining": 123_456.0, "unit": "", "aside": false }],
+        });
+        assert!(extract_wallets(&empty_unit_window).is_empty());
+
+        // 非积分单位（token）的来源不参与计数
+        let non_credit_units = json!({
+            "available": null,
+            "quotaSources": [{ "id": "window:script:Tokens", "remaining": 1000.0, "unit": "tokens" }],
+        });
+        assert!(extract_wallets(&non_credit_units).is_empty());
+
+        // 两条有效积分源分不清哪个是总余额：不猜也不相加
+        let two_valid = json!({
+            "available": null,
+            "quotaSources": [
+                { "id": "window:script:Credits", "remaining": 599.0, "unit": "credits" },
+                { "id": "window:script:Doc", "remaining": 88.0, "unit": "积分" },
+            ],
+        });
+        assert!(extract_wallets(&two_valid).is_empty());
+
+        // 本地估算来源（localOnly / localEstimate）不参与计数，唯一有效积分源照取
+        let with_local = json!({
+            "available": null,
+            "quotaSources": [
+                { "id": "local", "label": "本地用量保护", "localOnly": true, "localEstimate": true },
+                { "id": "window:script:Credits", "remaining": 42.0, "unit": "credits" },
+            ],
+        });
+        assert_eq!(extract_wallets(&with_local), vec![snap(BALANCE_WALLET, 0.0, 42.0, 0.0)]);
     }
 
     #[test]
